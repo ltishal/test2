@@ -2,6 +2,11 @@
 import re
 from hashlib import sha256
 
+from engine.combat import award_victory, hostile
+from engine.economy import COINS, coin_mentions, wallet
+from engine.quests import quest_name, quest_steps_open
+from engine.turn_protocol import grounded_event
+
 
 ACHIEVEMENT_XP = {"decisive_clue": 15, "serious_obstacle": 75,
                   "hard_obstacle": 200, "epic_obstacle": 500}
@@ -68,3 +73,114 @@ def apply_achievement(state, proposals, previous_facts, reply, result):
         state["xp"] += ACHIEVEMENT_XP[kind]
         recorded.extend((event_key, story_key))
         return
+
+
+def _apply_conditional_rewards(merged, newly_completed, outcomes, latest):
+    changes = {}
+    controlled = any(quest.get("reward_condition") for quest in newly_completed.values())
+    quests = {quest.get("id"): quest for quest in merged["quests"]
+              if isinstance(quest.get("id"), str) and quest.get("reward_condition")}
+    for event in outcomes if isinstance(outcomes, list) else []:
+        if not isinstance(event, dict) or not isinstance(event.get("id"), str):
+            continue
+        quest = quests.get(event["id"])
+        if not quest or quest.get("status") != "completed" or quest_steps_open(quest):
+            continue
+        controlled = True
+        if quest.get("reward_status") in ("paid", "denied"):
+            continue
+        outcome = event.get("outcome")
+        if outcome not in ("met", "unmet") or not grounded_event(event.get("evidence"), latest):
+            continue
+        quest["reward_status"] = "paid" if outcome == "met" else "denied"
+        quest["reward_evidence"] = event["evidence"]
+        rewards = quest.get("rewards")
+        if outcome == "met" and isinstance(rewards, dict):
+            for key in ("xp", "gold", "silver", "copper"):
+                amount = rewards.get(key)
+                if type(amount) is int and amount > 0:
+                    changes[key] = changes.get(key, 0) + amount
+    return changes, controlled
+
+
+def settle_rewards(merged, current, old_quests, *, outcomes, latest, achievements, result,
+                   npc_outcome, letter_rejected, new_character, wallet_evidence):
+    # Ordinary rewards use the already recorded quest contract.
+    merged["xp"] = max(0, int(current.get("xp", 0) or 0))
+    paid = set(saved_keys(current.get("quest_xp_awards")))
+    paid_ids = set(saved_keys(current.get("quest_xp_paid_ids")))
+    quests_by_name = {quest_name(quest): quest for quest in merged["quests"]}
+    old_completed = {quest_name(quest) for quest in old_quests
+                     if isinstance(quest, dict) and quest.get("status") == "completed"}
+    newly_completed = {
+        name: quest for name, quest in quests_by_name.items()
+        if name and name not in old_completed and quest.get("status") == "completed" and not quest_steps_open(quest)
+    }
+    quest_awards, controls_wallet = _apply_conditional_rewards(
+        merged, newly_completed, outcomes, latest,
+    )
+    for name, quest in newly_completed.items():
+        reward = quest.get("rewards")
+        quest_id = quest.get("id")
+        if (quest.get("reward_condition") or not isinstance(reward, dict)
+                or name in paid or isinstance(quest_id, str) and quest_id in paid_ids):
+            continue
+        for currency in (*COINS, "xp"):
+            amount = reward.get(currency)
+            if type(amount) is int and amount > 0:
+                quest_awards[currency] = quest_awards.get(currency, 0) + amount
+        paid.add(name)
+        if isinstance(quest_id, str):
+            paid_ids.add(quest_id)
+    merged["xp"] += quest_awards.get("xp", 0)
+    # Combat XP uses the same table for an engine attack or confirmed narrative damage against a hostile.
+    if npc_outcome and npc_outcome["hp_before"] > 0 and npc_outcome["hp_after"] == 0:
+        prior_target = next((entry for entry in current.get("world_entities") or []
+                             if isinstance(entry, dict) and entry.get("id") == npc_outcome["id"]), None)
+        target = next((entry for entry in merged["world_entities"] if entry["id"] == npc_outcome["id"]), None)
+        if prior_target and target and hostile(prior_target):
+            award_victory(merged, target)
+    achievements_allowed = not (new_character or letter_rejected or newly_completed or quest_awards)
+    apply_achievement(merged, achievements if achievements_allowed else None, current.get("facts") or [], latest, result)
+    # Purchases and exchanges already changed current. Outside them, a matched
+    # coin find may add money; narration cannot directly credit a reward.
+    found_coins = []
+    if grounded_event(wallet_evidence, latest):
+        for clause in re.split(r"[.!?;\n]+", wallet_evidence):
+            if (re.search(r"\b(?:находишь|находите|наш[её]л[аи]?|нашли|подбираешь|подбираете)\b", clause, re.I)
+                    and not re.search(r"\b(?:не|если|мог\w*|награду|награда)\b", clause, re.I)):
+                found_coins.extend(coin_mentions(clause))
+    for currency, balance in wallet(current).items():
+        proposed = merged.get(currency)
+        award = quest_awards.get(currency, 0)
+        if new_character:
+            continue
+        grounded_find = type(proposed) is int and (currency, proposed - balance) in found_coins
+        if letter_rejected or controls_wallet or newly_completed or award:
+            merged[currency] = balance + award
+        elif type(proposed) is int and proposed > balance and not grounded_find:
+            merged[currency] = balance
+    merged["quest_xp_awards"] = sorted(paid)
+    merged["quest_xp_paid_ids"] = sorted(paid_ids)
+
+
+LEVEL_THRESHOLDS = {2: 100, 3: 250, 4: 500, 5: 1000, 6: 2000,
+                   7: 3500, 8: 5500, 9: 8000, 10: 12000}
+
+
+def level_for_xp(xp):
+    level = 1
+    for target, threshold in LEVEL_THRESHOLDS.items():
+        if xp >= threshold:
+            level = target
+    if xp >= LEVEL_THRESHOLDS[10]:
+        level = 10 + (xp - LEVEL_THRESHOLDS[10]) // 5000
+    return min(20, level)
+
+
+def xp_threshold_for_level(level):
+    if level <= 1:
+        return LEVEL_THRESHOLDS[2]
+    if level <= 9:
+        return LEVEL_THRESHOLDS[level + 1]
+    return 12000 + (level - 9) * 5000

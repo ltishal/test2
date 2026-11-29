@@ -13,7 +13,13 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
+from campaign import facts_context
+from engine.combat import combat_turn
+from engine.constructor import learned_spell_from_story
+from engine.quests import quest_context
+from engine.state import narrated_letter_transfer
 from engine.turn_protocol import START, END
+from engine.turns import _synchronize_recap
 
 
 class InlineIntegrationTest(unittest.TestCase):
@@ -285,12 +291,12 @@ class InlineIntegrationTest(unittest.TestCase):
                      world_entities=[{'id': 'ash', 'name': 'Ясень', 'kind': 'creature', 'location': 'Двор',
                                       'hp': 8, 'max_hp': 8, 'threat': 'minor'}])
         rolls = iter((20, 2, 7, 4, 1))
-        fought, reply = self.m.combat_turn(state, '/cast', 'Отзвук цапли | Ясень', roller=lambda *_: next(rolls))
+        fought, reply = combat_turn(state, '/cast', 'Отзвук цапли | Ясень', roller=lambda *_: next(rolls))
         self.assertIn('7+5', reply)
         self.assertIn('4, гром', reply)
         self.assertEqual((fought['mana'], fought['world_entities'][0]['hp']), (5, 4))
         unfinished = story.replace('приём освоен', 'приём не освоен').replace('приём изучен', 'приём не изучен')
-        self.assertEqual(self.m.learned_spell_from_story(unfinished, 'Вера'), [])
+        self.assertEqual(learned_spell_from_story(unfinished, 'Вера'), [])
 
     def test_state_extraction_retries_lighthouse_and_preserves_unsaved_draft(self):
         quest = {'id': 'lens', 'name': 'Линза маяка', 'giver': 'Мирон-оружейник',
@@ -332,7 +338,7 @@ class InlineIntegrationTest(unittest.TestCase):
         self.assertEqual((saved['revision'], state['gold'], state['xp']), (1, 2, 0))
         self.assertEqual(state['inventory'][0]['name'], 'Отметка с белой цаплей')
         self.assertEqual([stage['done'] for stage in state['quests'][0]['stages']], [True, False])
-        context = self.m._quest_context([{**quest, 'status': 'completed'}], [])
+        context = quest_context([{**quest, 'status': 'completed'}], [])
         self.assertEqual((context[0]['giver'], context[0]['location']), (quest['giver'], quest['location']))
 
     def test_unicode_metadata_is_hidden_and_committed(self):
@@ -896,7 +902,7 @@ class InlineIntegrationTest(unittest.TestCase):
                    {'role': 'assistant', 'content': 'Ты выпускаешь стрелу в мишень. Стрела врезается в манекен.'}]
         updated = self.m.extract_state(history, state, inline_delta={})
         self.assertEqual(updated['inventory'][1]['quantity'], 19)
-        self.assertEqual(self.m._synchronize_recap('В инвентаре осталось 18 обычных стрел.', updated,
+        self.assertEqual(_synchronize_recap('В инвентаре осталось 18 обычных стрел.', updated,
                                                    {'check': {'ammo': 'arrow'}}),
                          'В инвентаре осталось 19 обычных стрел.')
         reply = 'Восемь часов спустя отдых завершён. Текущие HP по листу: **17 из 24**.'
@@ -904,7 +910,7 @@ class InlineIntegrationTest(unittest.TestCase):
         history[-1]['content'] = reply
         rested = self.m.extract_state(history, {**updated, 'world_minute': 60}, inline_delta={})
         self.assertEqual((rested['world_minute'], rested['hp']), (540, 24))
-        self.assertIn('**24/24**', self.m._synchronize_recap(reply, rested, None))
+        self.assertIn('**24/24**', _synchronize_recap(reply, rested, None))
 
     def test_alpha51_named_npc_attack_against_armor_binds_and_resolves(self):
         from campaign import roll_result, rules_result
@@ -1013,7 +1019,7 @@ class InlineIntegrationTest(unittest.TestCase):
         noise = [{'id': 'npc-action:mill-' + str(i), 'kind': 'npc_action', 'subject': 'Мельник',
                   'status': 'confirmed', 'detail': 'Мельник осматривает мельницу и боковой лаз.'}
                  for i in range(35)]
-        context = self.m.facts_context([reunion, {**reunion, 'id': 'same-witness'}] + noise,
+        context = facts_context([reunion, {**reunion, 'id': 'same-witness'}] + noise,
                                        'Осматриваю боковой лаз у мельницы.')
         self.assertEqual(sum(fact['detail'] == reunion['detail'] for fact in context), 1)
         self.assertLessEqual(len(context), 12)
@@ -1113,7 +1119,7 @@ class InlineIntegrationTest(unittest.TestCase):
     def test_alpha511_health_recap_only_corrects_hero_hp(self):
         story = ('У гоблина HP: 3/8. У его союзника текущее здоровье: 2/8. '
                  'Текущие HP по листу: **17 из 24**. Текущее здоровье героя: 17/24.')
-        updated = self.m._synchronize_recap(story, {'hp': 24, 'max_hp': 24}, None)
+        updated = _synchronize_recap(story, {'hp': 24, 'max_hp': 24}, None)
         self.assertEqual(updated, ('У гоблина HP: 3/8. У его союзника текущее здоровье: 2/8. '
                                    'Текущие HP по листу: **24/24**. Текущее здоровье героя: 24/24.'))
 
@@ -1154,9 +1160,9 @@ class InlineIntegrationTest(unittest.TestCase):
         explicit = 'Передаю запечатанное письмо стражу Орену.'
         merchant = 'Торговец Орен принимает запечатанное письмо.'
         guard = 'Орен (страж) принимает запечатанное письмо.'
-        self.assertIsNone(self.m.narrated_letter_transfer([letter], ambiguous, merchant, candidates, 'Двор'))
-        self.assertIsNone(self.m.narrated_letter_transfer([letter], explicit, merchant, candidates, 'Двор'))
-        transfer = self.m.narrated_letter_transfer([letter], explicit, guard, candidates, 'Двор')
+        self.assertIsNone(narrated_letter_transfer([letter], ambiguous, merchant, candidates, 'Двор'))
+        self.assertIsNone(narrated_letter_transfer([letter], explicit, merchant, candidates, 'Двор'))
+        transfer = narrated_letter_transfer([letter], explicit, guard, candidates, 'Двор')
         self.assertEqual(transfer['holder_id'], 'guard')
 
     def test_rejected_letter_does_not_complete_quest_or_pay(self):

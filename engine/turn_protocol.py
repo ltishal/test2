@@ -115,3 +115,10 @@ PROTOCOL_PROMPT = '''
 Если ход сложный и не можешь надёжно сформировать полный JSON, верни null: сервер применит прежний способ обновления.
 Не показывай служебные поля в повествовании. Не придумывай результат серверного броска, HP после него, опыт и уровень.
 '''
+
+
+def grounded_event(evidence, latest):
+    if not isinstance(evidence, str):
+        return False
+    phrase = evidence.strip()
+    return len(phrase) >= 5 and phrase in latest
