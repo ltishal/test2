@@ -42,6 +42,7 @@ from engine.api_budget import ApiBudget, BudgetExceeded, estimated_units
 from engine.constructor import (CONSTRUCTOR_PROMPT, TYPES, apply_blueprints, apply_character_blueprints, recipe_matches,
                                 attach_item_blueprints, attach_learned_spell, constructor_context, equipment_blueprints, unrecorded_weapon_receipt,
                                 learn_blueprint, learned_spell_from_story, recipes)
+from engine.rewards import apply_achievement, saved_keys
 from engine.turn_protocol import DeltaStream, PROTOCOL_PROMPT, validate_delta
 from engine.world import (NPC_CONTINUITY_PROMPT, WORLD_PROMPT, world_context, merge_entities, npc_damage,
                           bind_damage_target, apply_npc_damage, combat_ready, sync_life, restore_scene_people,
@@ -50,7 +51,8 @@ from engine.world import (NPC_CONTINUITY_PROMPT, WORLD_PROMPT, world_context, me
 from engine.effects import (EFFECT_PROMPT, PASSIVE_OBSERVATION, resolve_effects, effect_context, check_bonus,
                             complete_hero_damage, control_restriction, hero_incapacitated, STATS, descriptive_damage)
 from engine.combat import (ARMOR, COMBAT_PROMPT, WEAPONS, combat_context, combat_status, combat_turn, hero_defense, narrated_attacker,
-                           profile, safe_ability, narrated_weapon, narrated_ranged_check, bind_ranged_weapon, adjust_damage, SHOT_EVENT)
+                           profile, safe_ability, narrated_weapon, narrated_ranged_check, bind_ranged_weapon, adjust_damage, SHOT_EVENT,
+                           award_victory, hostile)
 from engine.economy import (TRADE_PROMPT, COINS, apply_exchange, apply_purchase, current_offers, coin_mentions,
                             confirmed_purchase, exchange_from_story, merge_offers, trade_key, wallet, wallet_text, settle_offer, PURCHASE_CANCELLED, item_key, same_item, grounded as trade_grounded)
 
@@ -58,7 +60,7 @@ from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-11-28.world-alpha5.1.10"
+APP_REVISION = "2026-11-28.world-alpha5.2.0"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -498,7 +500,7 @@ DC 5/8/10/12 — низкая сложность, 15 — средняя, 18/20/2
 Спасбросок делает каждая цель. DC = 8 + мод Телосложения героя + мастерство. Огонь, кислота и молния — Ловкость, холод и яд — Телосложение. Уточни неизвестную стихию. Игрок бросает за цели по очереди. Назови цель и команду отдельно, например /roll 1d20+2. При неизвестном модификаторе используй +0. Затем запроси один /roll 2d6 на урон: весь при провале, половину с округлением вниз при успехе. Сначала дождись бросков, затем опиши результат и потрать одно применение. Если заряд потрачен, сообщи до бросков. Если целей нет, спасбросок не нужен. Атака героя не бросается.
 
 XP И ЛИСТ
-Обычные действия, в том числе открытие двери, сами по себе дают 0 XP, как и отдельный удар, успешный бросок или промежуточный этап. Одно достижение учитывай один раз. За реальную угрозу — по силе: 10–25 / 50–100 / 150–250 / 500–1000 / 1500–2500 / 3000–5000 XP. Победа без убийства даёт половину. За серьёзное препятствие вне боя 50–100, сложное 150–250, эпическое 500+, за решающую зацепку 10–20. За квест выдай обещанную награду на завершении, исключив дубли за тот же результат. Укажи новую награду отдельной строкой в конце: +50 XP. Для задания укажи его точное название из листа: +50 XP — квест «Название». При обсуждении уже полученного опыта не начинай строку со знака плюс. При отсутствии награды пропусти строку. XP и уровень считает сервер. Если в листе есть next_upgrade_level, предложи улучшения для этого уровня: одну характеристику на +1 и новое или улучшенное умение. Дождись явного выбора игрока. После выбора начни отдельную строку с «Повышение до уровня N:» (N — номер уровня), назови характеристику, умение и, если герой получил или улучшил навык, его название и новый бонус. За ход разрешай одно повышение. Пока игрок выбирает, не применяй бонусы.
+Опыт, уровень и фактическую выплату считает сервер. Обычные действия, отдельные удары, проверки и промежуточные этапы сами по себе не дают XP. Опиши совершённое достижение и исход квеста. Суммы оговорённой награды называй когда стороны договариваются об условиях. Фактические начисления покажет сервер в итогах хода. Если в листе есть next_upgrade_level, предложи улучшения для этого уровня: одну характеристику на +1 и новое или улучшенное умение. Дождись явного выбора игрока. После выбора начни отдельную строку с «Повышение до уровня N:» (N — номер уровня), назови характеристику, умение и, если герой получил или улучшил навык, его название и новый бонус. За ход разрешай одно повышение. Пока игрок выбирает, не применяй бонусы.
 Письма, записи, карты и слухи — в заметки. Физический экземпляр письма, расписки или накладной, который можно вручить, учитывай также в инвентаре. Золотые, серебряные и медные монеты — разные суммы, сохраняй названную валюту. В рассказе дай суть документа. У квеста есть цель, этапы и награда: main 200–500 XP, side 50–150, personal 80–200, faction 100–250. Завершённый квест закрой; если это цепочка, открой следующий. После описания нового героя создай лист с расой, классом, предысторией, характеристиками и навыками, затем начни сцену.
 """
 
@@ -604,7 +606,7 @@ CHARACTER_CREATION_RULES = """
 # непосредственно перед ответом, поэтому оно и задаёт длину.
 LENGTH_NOTE = """
 [ФОРМАТ ОТВЕТА — ГЛАВНОЕ ПРАВИЛО ЭТОГО ХОДА]
-Подбирай длину по сцене. Ориентиры в токенах: простое действие 50–150, диалог 150–400, исследование 300–600, бой 300–700, поворот истории 600–1200, кульминация 1000–2000. Описывай только значимые детали и последствия. Для ожидающей проверки запроси бросок и оставь исход открытым. Награду (+50 XP — квест «Название») вынеси в последнюю строку. По запросу листа дай блок [[ЛИСТ]] и короткое продолжение.
+Подбирай длину по сцене. Ориентиры в токенах: простое действие 50–150, диалог 150–400, исследование 300–600, бой 300–700, поворот истории 600–1200, кульминация 1000–2000. Описывай только значимые детали и последствия. Для ожидающей проверки запроси бросок и оставь исход открытым. По запросу листа дай блок [[ЛИСТ]] и короткое продолжение.
 У NPC свои цели и ограниченные знания. Мир развивается и без героя, а последствия могут проявляться позднее. Мирные сцены могут оставаться мирными. Игрок может сменить цель или оставить прежний сюжет. Оставляй мысли и решения героя игроку. Числа механик бери из подтверждённых результатов сервера.
 """
 
@@ -625,7 +627,8 @@ def narration_budget(action):
 STATE_EXTRACT_PROMPT = """
 Игровые часы. При создании верни world_minute — минута первого дня 0..1439. В обычном ходе верни elapsed: {minutes,evidence}, где minutes — только новые фактически прошедшие минуты, evidence — дословная фраза из новой реплики. Если явно указан час в конце действия, верни clock_end: {evidence} с точной фразой о текущем времени или завершённом прибытии. Не бери час из обещания, прошлого или расписания. Если roll_result.check.clock_spent указан, прежняя длительность уже учтена. Если время относится к отдельному предшествующему действию, например дороге до места проверки, верни elapsed.before_check: true. Верни elapsed.additional: true только для нового, явно дополнительного интервала после броска, с цитатой именно о дополнительных минутах. При wait_plan конец ожидания определён сервером.
 События. Для новых обещанных встреч, ответов, возвращений и уже отправленных важных посыльных верни schedule: [{id,title,location,in_minutes,evidence}]. Используй стабильный id, название с именем или ролью участника, и срок от конца текущего хода. Если участник отправился или взялся ответить, а срок не назван, верни check_in: true вместо in_minutes. Сервер назначит время проверки известий. evidence — цитата о принятом поручении или состоявшейся отправке. Не записывай неподтверждённые предложения как события. Для нового конкретного исхода события верни resolve_events: [{id,outcome,evidence}], при явной досрочной отмене или прибытии добавь early: true. Не создавай повторно то же поручение, если новость лишь задержалась.
-Награда квеста. Запиши согласованные монеты в rewards. Если в карточке уже есть часть награды, добавь недостающий номинал с суммой и полем reward_terms_evidence прямо в записи квеста. Это дословная фраза из новой реплики мастера, где названы награда за этот квест, сумма и валюта. Уже записанные суммы сохраняй. Сервер начисляет их при завершении обычного квеста, поэтому не включай эти суммы в изменения кошелька. stages — условия завершения; reward_condition — отдельное условие выплаты из исходного предложения, если оно есть. Сохраняй его и суммы rewards при принятии и позже. При завершении условного задания или новой подтверждённой информации о награде верни reward_outcomes: [{id,outcome,evidence}], outcome — met, unmet или pending. evidence — дословная фраза о том, что условие выполнено или не выполнено. Не меняй золото, серебро, медь и XP при расчёте условной награды: сервер начисляет согласованные суммы. Если точного подтверждения нет, используй pending. Условие выплаты не входит в stages и не определяет status. Если цель выполнена, отметь этапы и завершение даже при outcome: unmet или pending. Оставляй pending при неопределённости, unmet только при установленном несоблюдении условия.
+Достижения вне боя. Предлагай achievement_events: [{kind,source_id,evidence}] без суммы. kind obstacle — окончательное преодоление серьёзной опасности после успешной серверной проверки. source_id — ID текущей проверки. kind decisive_clue — новая решающая улика, подтверждённая новым facts; source_id — ID факта, evidence — дословный факт из повествования. Не предлагай обычное взаимодействие, повтор, промежуточный этап или достижение, уже оплаченное квестом.
+Награда квеста. Согласованные XP и монеты записывай в rewards при предложении или принятии квеста. Условия сохранённого активного квеста фиксированы. Сервер начисляет их при завершении обычного квеста, поэтому не включай эти суммы в изменения кошелька. stages — условия завершения; reward_condition — отдельное условие выплаты из исходного предложения, если оно есть. Сохраняй его и суммы rewards при принятии и позже. При завершении условного задания или новой подтверждённой информации о награде верни reward_outcomes: [{id,outcome,evidence}], outcome — met, unmet или pending. evidence — дословная фраза о том, что условие выполнено или не выполнено. Не меняй золото, серебро, медь и XP при расчёте условной награды: сервер начисляет согласованные суммы. Если точного подтверждения нет, используй pending. Условие выплаты не входит в stages и не определяет status. Если цель выполнена, отметь этапы и завершение даже при outcome: unmet или pending. Оставляй pending при неопределённости, unmet только при установленном несоблюдении условия.
 
 Сохраняй канон кампании. Для новой сцены или изменений верни scene: {location,time,participants,goal,situation}. Указывай устойчивое название локации. participants — только те, кто сейчас рядом. При смене локации обнови участников, цель и обстановку сцены. Возвращай только изменения. Для подтверждённых событий, показаний, версий и владения уликами верни обновления facts: [{id,subject,detail,source,holder,status}]. Устойчивый id привязан к одному факту или предмету, сохрани его при уточнении и передаче. status: confirmed, reported, suspected или resolved. Для значимого действия NPC, которое действительно произошло в новой сцене, верни npc_actions: [{id,actor,location,evidence}]. Дай одному действию устойчивый ID. evidence — дословная фраза, где рассказчик описал действие, а не слова о том, что кто-то якобы сделал. Записывай уходы, прибытия, принятые поручения и важные передачи. Показания и догадки пиши отдельно в facts. Не повторяй прежнее действие при пересказе. Для передачи физической улики обнови holder и inventory_remove в том же ходе. Для новой объявленной команды /roll верни pending_check: {kind,title,target,effect,ability}; kind — check, attack, save, damage, heal или initiative. effect только hero_damage для урона персонажу игрока или hero_heal для его лечения. Для урона NPC effect опусти. Формулу и DC сервер получает из реплики. Для ожидающей проверки верни cancel_check: {evidence}, если проверка явно отменена или прежнее действие заменено и новая реплика подтверждает, что проверка больше не нужна. Если объявлена новая проверка, верни её отдельно в pending_check.
 Для завершённого отдыха верни rest_event: {kind,evidence}, где kind — short_rest или long_rest, evidence — фраза из новой реплики о завершении отдыха. Для состоявшегося использования умения без отдельного броска верни ability_event: {name,evidence}, где name совпадает с карточкой и evidence описывает применение в этом ходе. Дыхание дракона и Второе дыхание с проверкой расходует сервер. При изменении описания существующего умения сохраняй текущие заряды.
@@ -633,7 +636,7 @@ STATE_EXTRACT_PROMPT = """
 
 Обнови лист RPG по последнему ходу. Верни строго JSON только изменённых полей, {} при отсутствии изменений.
 Для выстрела из лука или арбалета объявляй один /roll на попадание и указывай точную цель из сцены. Сервер фиксирует результат и расход одного боеприпаса. При наличии world_target_id сервер также вычисляет урон. Если есть ranged_result, следуй ему и npc_rule_effect. Не объявляй бросок урона при промахе или если сервер уже рассчитал урон. Не меняй количество боеприпасов в дельте.
-Меняй состояние только по новому результату в последней реплике мастера. Предыдущие реплики и пересказ старых событий служат контекстом. Лист уже учитывает прошлые удары, лечение, покупки и расходы. Изменяй кошелёк и инвентарь лишь при реальном новом обмене, расходе или находке. Пересказ, проверка числа, предложения и суммы до прошлого обмена ничего не меняют. Для существующего героя верни hp_delta (отрицательный урон или положительное лечение) только за новый результат, и hp_event: короткая дословная фраза из последнего ответа, где этот урон или лечение произошли, а не где обсуждается итоговое здоровье. На запросе броска, сверке или пересказе не возвращай hp_delta. При создании используй hp и max_hp. Для изменений инвентаря или монет у существующего героя верни resource_events: {"inventory":"дословная фраза нового получения, траты или передачи", "wallet":"дословная фраза новой оплаты"}. Укажи только затронутые группы. Цифры в пересказе или сверке не являются событиями. xp, xp_next, level, level_pending, xp_event_ids считает сервер.
+Меняй состояние только по новому результату в последней реплике мастера. Предыдущие реплики и пересказ старых событий служат контекстом. Лист уже учитывает прошлые удары, лечение, покупки и расходы. Изменяй кошелёк и инвентарь лишь при реальном новом обмене, расходе или находке. Для кошелька при находке процитируй, что герой нашёл монеты, с точной суммой каждого номинала. Пересказ, проверка числа, предложения и суммы до прошлого обмена ничего не меняют. Для существующего героя верни hp_delta (отрицательный урон или положительное лечение) только за новый результат, и hp_event: короткая дословная фраза из последнего ответа, где этот урон или лечение произошли, а не где обсуждается итоговое здоровье. На запросе броска, сверке или пересказе не возвращай hp_delta. При создании используй hp и max_hp. Для изменений инвентаря или монет у существующего героя верни resource_events: {"inventory":"дословная фраза нового получения, траты или передачи", "wallet":"дословная фраза новой оплаты"}. Укажи только затронутые группы. Цифры в пересказе или сверке не являются событиями. xp, xp_next, level, level_pending, xp_event_ids считает сервер.
 Имя, раса, класс и предыстория меняются только по событию. Поля: name, race, class, background, hp, max_hp, gold, silver, copper, stats {str,dex,con,int,wis,cha}. HP не выше max_hp. Базовые характеристики, владения, навыки и умения назначай при создании, беря их из блока [[ЛИСТ]]: строка «📊» — характеристики, «❤️» — hp, уровень, опыт и кошелёк, «🛡» — владения, «🗣» — языки, «🎯» — навыки с суммарным бонусом, «⚡» — активные умения с uses_max, uses_left и recharge (short_rest, long_rest или day), «🌀» — пассивные и постоянные эффекты с recharge passive и без uses_max, «🎒» — инвентарь. Значки и метки [[ЛИСТ]] в лист не переноси. Название умения бери из блока как есть, включая числовой эффект. Инвентарь, кошелёк и характеристики из блока переноси сразу, в том же ходе. Навык {name,bonus,source}; умение {name,description,uses_max,uses_left,recharge}. Трать применения по событию и восстанавливай по отдыху. Для Дыхания дракона спиши одно применение после разрешения урона, а не пока мастер ждёт бросок. Сохраняй полное описание эффекта при изменении только зарядов. Активное умение «без ограничений» передавай с recharge: "unlimited", без uses_max и uses_left. Пассивный эффект передавай с recharge: "passive". Не используй отрицательные заряды, Markdown и HTML-сущности в названии.
 Для передачи физической вещи из инвентаря персонажа используй item_transfers: [{id,quantity,holder,evidence}]. id — точный ID из инвентаря, holder — имя получателя, evidence — цитата о состоявшейся передаче в этой реплике. Не используй одновременно inventory_remove для той же передачи.
 Изменённую запись коллекции возвращай целиком с прежним id или именем. inventory содержит только добавленные или изменённые вещи. Для удаления верни inventory_remove: [{"name":"точное имя из листа","quantity":1}]. Удаляй за фактический расход, передачу или потерю. Для замены старого названия новым явно удали старую запись. Количество у изменённого предмета указывай итоговое. notes — содержание документов, писем, слухов и записей. Полученный физический документ также добавь в inventory, при вручении удали его из inventory. Заметка {id,type,title,content,source,date,unread}; type: note, letter, document, notification, rumor или journal.
@@ -915,7 +918,7 @@ def _merge_quests(old, changes, latest):
         if not isinstance(change, dict) or not _quest_name(change):
             continue
         change = dict(change)
-        reward_terms = change.pop("reward_terms_evidence", None)
+        change.pop("reward_terms_evidence", None)
         name = _quest_name(change)
         index = next((i for i, quest in enumerate(merged)
                       if (change.get("id") and quest.get("id") == change["id"])
@@ -923,6 +926,8 @@ def _merge_quests(old, changes, latest):
         if index is None:
             item = {**change, "id": change.get("id") or uuid4().hex}
             item.pop("reward_status", None)
+            if item.get("status") == "completed":
+                item.pop("rewards", None)
             if isinstance(item.get("reward_condition"), str) and item["reward_condition"].strip():
                 item["reward_condition"] = item["reward_condition"].strip()[:360]
                 item["reward_status"] = "pending"
@@ -948,22 +953,10 @@ def _merge_quests(old, changes, latest):
             updated.pop("reward_status", None)
         if previous.get("status") in {"completed", "failed"}:
             updated["status"] = previous["status"]
-        saved_rewards = previous.get("rewards")
-        if saved_rewards:
-            updated["rewards"] = saved_rewards
-            proposed_rewards = change.get("rewards")
-            if (previous.get("status") in {"offered", "active"}
-                    and isinstance(saved_rewards, dict) and isinstance(proposed_rewards, dict)
-                    and _grounded_event(reward_terms, latest)):
-                mentioned = coin_mentions(reward_terms)
-                missing_coins = {
-                    coin: amount for coin, amount in mentioned
-                    if coin not in saved_rewards
-                    and type(proposed_rewards.get(coin)) is int
-                    and proposed_rewards[coin] == amount
-                    and sum(other == coin for other, _ in mentioned) == 1
-                }
-                updated["rewards"] = {**saved_rewards, **missing_coins}
+        if "rewards" in previous or previous.get("status") != "offered" or updated.get("status") == "completed":
+            updated.pop("rewards", None)
+            if "rewards" in previous:
+                updated["rewards"] = previous["rewards"]
         previous_stages = previous.get("stages")
         changed_stages = change.get("stages")
         if isinstance(previous_stages, list) and previous_stages:
@@ -1093,15 +1086,6 @@ def xp_threshold_for_level(level):
     return 12000 + (level - 9) * 5000
 
 
-XP_EVENT_RE = re.compile(
-    r"^[ \t]*(?:\*\*)?\+[ \t]*(\d{1,7})[ \t]*XP(?:\*\*)?"
-    r"(?:[ \t]+[—–-][ \t]+[^\r\n]+|[.])?[ \t]*$", re.IGNORECASE | re.MULTILINE
-)
-INLINE_XP_EVENT_RE = re.compile(
-    r"[.!?][ \t]+(?:\*\*)?\+[ \t]*(\d{1,7})[ \t]*XP(?:\*\*)?\.?\s*\Z",
-    re.IGNORECASE,
-)
-QUEST_AWARD_RE = re.compile(r"[—–-][ \t]+квест[ \t]+«([^»\r\n]+)»[.!]?[ \t]*$", re.IGNORECASE)
 LEVEL_UPGRADE_RE = re.compile(r"^(?:\*\*)?Повышение до уровня[ \t]+(\d{1,2})(?:\*\*)?:", re.IGNORECASE | re.MULTILINE)
 
 
@@ -1111,26 +1095,6 @@ def message_event_id(message, index):
         return event_id
     raw = f"{index}\0{message.get('role','')}\0{message.get('content','')}"
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
-
-
-def _awards_in_reply(text, allow_inline=False):
-    lines = [line.strip().replace("**", "") for line in text.splitlines()]
-    last = lines[-1] if lines else ""
-    quest = QUEST_AWARD_RE.search(last)
-    if quest and not last.startswith("+"):
-        inline = re.search(r"[.!?]\s+\+\s*(\d{1,7})\s*XP\s*$", last[:quest.start()], re.I)
-        if inline and allow_inline:
-            return [(int(inline[1]), _quest_name(quest[1]))]
-    matches = [(int(match[1]), _quest_name(quest[1]) if (quest := QUEST_AWARD_RE.search(match[0])) else "")
-               for match in XP_EVENT_RE.finditer(text)]
-    inline = INLINE_XP_EVENT_RE.search(text) if allow_inline else None
-    if inline:
-        matches.append((int(inline[1]), ""))
-    if matches and len(lines) >= 2 and not matches[-1][1]:
-        heading = re.fullmatch(r"Квест «([^»]+)» заверш[её]н[.!]?", lines[-2], re.I)
-        if heading:
-            matches[-1] = (matches[-1][0], _quest_name(heading[1]))
-    return matches
 
 
 def _item_name(item):
@@ -1624,34 +1588,6 @@ def extract_state(messages, current_state, turn_id=None, result=None, *, inline_
     last_event_id = message_event_id(last_reply, last_index) if last_reply else None
     if last_event_id and current.get("last_state_event_id") == last_event_id:
         return current
-    current.setdefault("xp_event_ids", [])
-    if not isinstance(current.get("xp_event_ids"), list):
-        current["xp_event_ids"] = []
-
-    # On legacy saves, mark historical XP-bearing lines as already seen, except
-    # the latest assistant message (which may be the just-finished turn).
-    if "xp_event_ids" not in (current_state or {}):
-        for index, m in enumerate(messages):
-            if m.get("role") == "assistant" and XP_EVENT_RE.search(m.get("content", "")) and index != (len(messages) - 1):
-                current["xp_event_ids"].append(message_event_id(m, index))
-
-    known_events = {event for event in current["xp_event_ids"] if isinstance(event, str)}
-    awarded_messages = []
-    for index, message in enumerate(messages):
-        if message.get("role") != "assistant":
-            continue
-        awards = _awards_in_reply(message.get("content", ""), allow_inline=index == last_index)
-        if awards:
-            awarded_messages.append((message_event_id(message, index), awards))
-
-    if len(known_events) >= 500:
-        first_known = next((i for i, (event_id, _) in enumerate(awarded_messages)
-                            if event_id in known_events), 0)
-        known_events.update(event_id for event_id, _ in awarded_messages[:first_known])
-
-    fresh_events = [(event_id, amount) for event_id, amount in awarded_messages
-                    if event_id not in known_events]
-
     latest = last_reply.get("content", "") if last_reply else ""
     action_turn = messages[-2] if last_reply and len(messages) >= 2 else None
     action = action_turn.get("content", "") if action_turn and action_turn.get("role") == "user" else ""
@@ -1768,6 +1704,7 @@ def extract_state(messages, current_state, turn_id=None, result=None, *, inline_
     scheduled = new_state.pop("schedule", None)
     resolved_events = new_state.pop("resolve_events", None)
     reward_outcomes = new_state.pop("reward_outcomes", None)
+    achievements = new_state.pop("achievement_events", None)
     campaign_scene = merge_scene(current.get("scene"), new_state.pop("scene", None))
     campaign_scene = dict(campaign_scene)
     history = messages[:max(0, last_index - 1)]
@@ -2100,7 +2037,7 @@ def extract_state(messages, current_state, turn_id=None, result=None, *, inline_
     merged["pending_check"] = next_check
     for k, v in new_state.items():
         if v is not None and k not in {"inventory_remove", "level_upgrade", "level_history", "hp_delta", "hp_event",
-                                          "quests", "quest_xp_awards", "quest_xp_paid_ids", "last_state_event_id"}:
+                                          "quests", "quest_xp_awards", "quest_xp_paid_ids", "xp_event_ids", "last_state_event_id"}:
             merged[k] = v
     if isinstance(current.get("stats"), dict) and isinstance(new_state.get("stats"), dict):
         merged["stats"] = {**current["stats"], **new_state["stats"]}
@@ -2150,17 +2087,12 @@ def extract_state(messages, current_state, turn_id=None, result=None, *, inline_
                     updated_items.append(item)
                 new_items = updated_items
             merged[f] = list(new_items) + [item for item in old if ident(item) not in seen]
-    # Server-authoritative XP: only explicit new rewards, never double-counted.
-    xp = max(0, int(current.get("xp", 0) or 0))
-    processed = [event for event in current["xp_event_ids"] if isinstance(event, str)]
-    paid = current.get("quest_xp_awards")
-    paid = {name for name in paid if isinstance(name, str)} if isinstance(paid, list) else set()
-    paid_ids = current.get("quest_xp_paid_ids")
-    paid_ids = {value for value in paid_ids if isinstance(value, str)} if isinstance(paid_ids, list) else set()
+    # Ordinary rewards use the already recorded quest contract.
+    merged["xp"] = max(0, int(current.get("xp", 0) or 0))
+    paid = set(saved_keys(current.get("quest_xp_awards")))
+    paid_ids = set(saved_keys(current.get("quest_xp_paid_ids")))
     quests_by_name = {_quest_name(quest): quest for quest in merged["quests"]}
-    paid_ids.update(quest["id"] for name, quest in quests_by_name.items()
-                    if name in paid and isinstance(quest.get("id"), str))
-    old_completed = {_quest_name(quest) for quest in old_quests or []
+    old_completed = {_quest_name(quest) for quest in old_quests
                      if isinstance(quest, dict) and quest.get("status") == "completed"}
     newly_completed = {
         name: quest for name, quest in quests_by_name.items()
@@ -2169,59 +2101,52 @@ def extract_state(messages, current_state, turn_id=None, result=None, *, inline_
     quest_awards, controls_wallet = _apply_conditional_rewards(
         merged, newly_completed, reward_outcomes, latest,
     )
-    xp += quest_awards.get("xp", 0)
-    for event_id, awards in fresh_events:
-        processed.append(event_id)
-        if letter_rejected and event_id == last_event_id:
-            continue
-        for amount, name in awards:
-            if not name and event_id == last_event_id and controls_wallet:
-                continue
-            if not name and event_id == last_event_id and len(newly_completed) == 1:
-                candidate, quest = next(iter(newly_completed.items()))
-                reward = quest.get("rewards")
-                if isinstance(reward, dict) and reward.get("xp") == amount:
-                    name = candidate
-            if name:
-                quest = quests_by_name.get(name)
-                if (name in paid or not quest or quest.get("reward_condition") or str(quest.get("id", "")) in paid_ids
-                        or quest.get("status") != "completed"
-                        or _quest_steps_open(quest)):
-                    continue
-                reward = quest.get("rewards")
-                promised = reward.get("xp") if isinstance(reward, dict) else None
-                if type(promised) is int and promised > 0:
-                    amount = promised
-                paid.add(name)
-                if isinstance(quest.get("id"), str):
-                    paid_ids.add(quest["id"])
-            xp += amount
     for name, quest in newly_completed.items():
         reward = quest.get("rewards")
-        if quest.get("reward_condition") or not isinstance(reward, dict):
+        quest_id = quest.get("id")
+        if (quest.get("reward_condition") or not isinstance(reward, dict)
+                or name in paid or isinstance(quest_id, str) and quest_id in paid_ids):
             continue
-        for currency in COINS:
+        for currency in (*COINS, "xp"):
             amount = reward.get(currency)
             if type(amount) is int and amount > 0:
                 quest_awards[currency] = quest_awards.get(currency, 0) + amount
-        promised = reward.get("xp")
-        if (name not in paid and str(quest.get("id", "")) not in paid_ids
-                and type(promised) is int and promised > 0):
-            xp += promised
-            paid.add(name)
-            if isinstance(quest.get("id"), str):
-                paid_ids.add(quest["id"])
-    # Server trades already updated current. A model balance may include the quest award.
+        paid.add(name)
+        if isinstance(quest_id, str):
+            paid_ids.add(quest_id)
+    merged["xp"] += quest_awards.get("xp", 0)
+    # Combat XP uses the same table for an engine attack or confirmed narrative damage against a hostile.
+    if npc_outcome and npc_outcome["hp_before"] > 0 and npc_outcome["hp_after"] == 0:
+        prior_target = next((entry for entry in current.get("world_entities") or []
+                             if isinstance(entry, dict) and entry.get("id") == npc_outcome["id"]), None)
+        target = next((entry for entry in merged["world_entities"] if entry["id"] == npc_outcome["id"]), None)
+        if prior_target and target and hostile(prior_target):
+            award_victory(merged, target)
+    achievements_allowed = not (new_character or letter_rejected or newly_completed or quest_awards)
+    apply_achievement(merged, achievements if achievements_allowed else None, current.get("facts") or [], latest, result)
+    # Purchases and exchanges already changed current. Outside them, a matched
+    # coin find may add money; narration cannot directly credit a reward.
+    wallet_evidence = resources.get("wallet")
+    found_coins = []
+    if _grounded_event(wallet_evidence, latest):
+        for clause in re.split(r"[.!?;\n]+", wallet_evidence):
+            if (re.search(r"\b(?:находишь|находите|наш[её]л[аи]?|нашли|подбираешь|подбираете)\b", clause, re.I)
+                    and not re.search(r"\b(?:не|если|мог\w*|награду|награда)\b", clause, re.I)):
+                found_coins.extend(coin_mentions(clause))
     for currency, balance in wallet(current).items():
+        proposed = merged.get(currency)
         award = quest_awards.get(currency, 0)
-        if letter_rejected or controls_wallet or award:
+        if new_character:
+            continue
+        grounded_find = type(proposed) is int and (currency, proposed - balance) in found_coins
+        if letter_rejected or controls_wallet or newly_completed or award:
             merged[currency] = balance + award
+        elif type(proposed) is int and proposed > balance and not grounded_find:
+            merged[currency] = balance
     merged["quest_xp_awards"] = sorted(paid)
     merged["quest_xp_paid_ids"] = sorted(paid_ids)
     if last_event_id:
         merged["last_state_event_id"] = last_event_id
-    merged["xp"] = xp
-    merged["xp_event_ids"] = processed
     # Protect core scalar values from blank/null model output.
     for f in ("name", "race", "class", "background", "position"):
         if not merged.get(f) and current.get(f):
@@ -2843,7 +2768,7 @@ def api_chat():
                  "Обещанному событию назначай срок проверки, если можешь; не обещай заведомо неизвестное прибытие. "
                  "Не отправляй игрока снова проверять уже проверенное место без нового повода. "
                  "Если reward_condition задано, разделяй завершение и право на оплату: сообщи, исполнено ли условие, "
-                 "а подтверждение фактической выплаты оставь серверу. Не добавляй XP или монеты по такому квесту.")
+                 "а подтверждение фактической выплаты оставь серверу. Начисление XP и монет по любому квесту показывает сервер.")
     length_note = "" if setup_turn else "\n\n" + turn_rule + "\n\n" + LENGTH_NOTE
     state_note = STATE_NOTE_SETUP if setup_turn else STATE_NOTE
     messages = messages[:1] + [{

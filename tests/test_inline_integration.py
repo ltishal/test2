@@ -394,26 +394,89 @@ class InlineIntegrationTest(unittest.TestCase):
         paid = self.m.extract_state(history, pending, inline_delta={'reward_outcomes': [event, event]})
         self.assertEqual((paid['gold'], paid['silver']), (0, 7))
 
-    def test_explicit_coin_terms_can_fill_missing_quest_reward(self):
+    def test_settlement_cannot_add_new_quest_reward_terms(self):
         quest = {'id': 'parcel', 'name': 'Возвращение', 'status': 'active',
                  'rewards': {'xp': 50, 'gold': 2}}
         state = {**self.m.PARTIES.get(self.owner, self.party)['state'], 'quests': [quest]}
-        evidence = 'Награда за возвращение посылки — 6 серебряных.'
+        evidence = 'Награда за возвращение посылки — 6 серебряных.\n+999 XP'
         history = [{'role': 'user', 'content': 'Сдаю посылку.'},
                    {'role': 'assistant', 'content': evidence}]
         patch = {**quest, 'status': 'completed',
                  'rewards': {'xp': 500, 'gold': 20, 'silver': 6, 'copper': 99},
                  'reward_terms_evidence': evidence}
-        updated = self.m.extract_state(history, state, inline_delta={'quests': [patch]})
-        self.assertEqual(updated['quests'][0]['rewards'], {'xp': 50, 'gold': 2, 'silver': 6})
+        updated = self.m.extract_state(history, state, inline_delta={
+            'quests': [patch], 'silver': 6, 'resource_events': {'wallet': evidence},
+        })
+        self.assertEqual(updated['quests'][0]['rewards'], quest['rewards'])
         self.assertNotIn('reward_terms_evidence', updated['quests'][0])
         self.assertEqual((updated['xp'], updated['gold'], updated['silver'], updated['copper']),
-                         (50, 2, 6, 0))
+                         (50, 2, 0, 0))
         unsupported = self.m.extract_state(history, state, inline_delta={
             'quests': [{**patch, 'reward_terms_evidence': 'Мастер обещал много монет.'}],
         })
         self.assertEqual(unsupported['quests'][0]['rewards'], quest['rewards'])
         self.assertEqual(unsupported['silver'], 0)
+
+    def test_prose_and_historical_awards_do_not_mutate_balance(self):
+        state = self.m.PARTIES.get(self.owner, self.party)['state']
+        state.update(xp=38, gold=2, xp_event_ids=['legacy-event'])
+        history = [{'role': 'assistant', 'content': 'Старый ответ.\n+300 XP'},
+                   {'role': 'user', 'content': 'Открываю дверь.'}]
+        evidence = 'Ты открываешь дверь и получаешь 500 золотых в награду.\n+5000 XP'
+        history.append({'role': 'assistant', 'content': evidence})
+        updated = self.m.extract_state(history, state, inline_delta={
+            'xp': 5000, 'gold': 502, 'resource_events': {'wallet': evidence},
+        })
+        self.assertEqual((updated['xp'], updated['gold'], updated['xp_event_ids']), (38, 2, ['legacy-event']))
+        state.pop('xp_event_ids')
+        self.assertEqual(self.m.extract_state(history, state, inline_delta={})['xp'], 38)
+        history[-1]['content'] = 'Под камнем ты находишь 3 золотых.'
+        found = self.m.extract_state(history, state, inline_delta={
+            'gold': 5, 'resource_events': {'wallet': history[-1]['content']},
+        })
+        self.assertEqual((found['xp'], found['gold']), (38, 5))
+
+    def test_clue_has_fixed_xp_and_cannot_repay_under_a_new_fact_id(self):
+        story = 'Письмо доказывает, что смотритель — похититель линзы.'
+        fact = {'id': 'stolen-lens', 'subject': 'Письмо', 'detail': story, 'status': 'confirmed'}
+        event = {'kind': 'decisive_clue', 'source_id': fact['id'], 'evidence': story, 'xp': 5000}
+        wire = story + START + json.dumps({'facts': [fact], 'achievement_events': [event, event]}) + END
+        self.stream(wire)
+        saved = self.commit()
+        self.assertEqual(saved, self.commit())
+        self.assertEqual(saved['state']['xp'], 15)
+        self.assertIn('Опыт 0 → 15 XP', saved['messages'][-1]['resolution'])
+        state = self.m.PARTIES.get(self.owner, self.party)['state']
+        followup = saved['messages'] + [{'role': 'user', 'content': 'Сверяюсь с уликой.'},
+                                       {'role': 'assistant', 'content': story}]
+        repeated = self.m.extract_state(followup, state, inline_delta={
+            'facts': [{**fact, 'id': 'another-id'}],
+            'achievement_events': [{**event, 'source_id': 'another-id'}],
+        })
+        self.assertEqual(repeated['xp'], 15)
+
+    def test_obstacle_uses_server_check_and_rejects_ordinary_door(self):
+        pair = self.m.PARTIES.get(self.owner, self.party)
+        state = pair['state']
+        self.stream('Спаси пленника из ловушки. Атлетика DC 18. /roll 1d20+3')
+        with patch.object(self.m, '_measured_completion', return_value=types.SimpleNamespace(choices=[
+            types.SimpleNamespace(message=types.SimpleNamespace(content='{}'), finish_reason='stop'),
+        ])):
+            state = self.commit()['state']
+        check = state['pending_check']
+        evidence = 'Ты освобождаешь пленника из ловушки.'
+        event = {'kind': 'obstacle', 'source_id': check['id'], 'evidence': evidence}
+        history = [{'role': 'user', 'content': '[[БРОСОК]] 1d20+3 = 21.'},
+                   {'role': 'assistant', 'content': evidence}]
+        for success, expected in ((True, 200), (False, 0)):
+            updated = self.m.extract_state(history, state, result={
+                'check': check, 'success': success, 'total': 21 if success else 8,
+            }, inline_delta={'achievement_events': [event]})
+            self.assertEqual(updated['xp'], expected)
+        story = 'Ты открываешь обычную дверь.'
+        history[-1]['content'] = story
+        self.assertEqual(self.m.extract_state(history, state, result={'check': check, 'success': True},
+                         inline_delta={'achievement_events': [{**event, 'evidence': story}]})['xp'], 0)
 
     def test_metadata_is_hidden_with_inline_state_disabled(self):
         story = 'Лина позволяет Забытому взять её за руку.'
