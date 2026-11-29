@@ -989,9 +989,10 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                     updated_items.append(item)
                 new_items = updated_items
             merged[f] = list(new_items) + [item for item in old if ident(item) not in seen]
+    quest_notes = []
     if not letter_rejected:
-        apply_quest_events(merged, quest_inventory, quest_events, action, latest, result, npc_outcome,
-                           previous_location=previous_location)
+        quest_notes = apply_quest_events(merged, quest_inventory, quest_events, action, latest, result, npc_outcome,
+                                         previous_location=previous_location, previous_quests=old_quests)
     settle_rewards(
         merged, current, old_quests, outcomes=reward_outcomes, latest=latest,
         achievements=achievements, result=result, npc_outcome=npc_outcome,
@@ -1101,5 +1102,5 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
             if isinstance(stat, str) and stat in STATS and check.get("kind") in ("check", "attack", "save"):
                 check["stat"] = stat
                 check["effect_bonus"] = check_bonus(merged, stat)
-    merged["effect_log"] = [*(merged.get("effect_log") or []), *design_log]
+    merged["effect_log"] = [*(merged.get("effect_log") or []), *design_log, *quest_notes]
     return merged

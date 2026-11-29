@@ -359,13 +359,16 @@ def encounter_position(value):
 
 def entry_roles(entry):
     fields = str(entry.get('role') or '') or ' '.join(str(entry.get(field, '')) for field in ('traits', 'description'))
-    return {NPC_ROLES[role.casefold()] for role in re.findall(rf'\b{ROLE_WORD}\b', fields)}
+    roles = {NPC_ROLES[role.casefold()] for role in re.findall(rf'\b{ROLE_WORD}\b', fields)}
+    if title := npc_title_and_name(entry.get('name'))[0]:
+        roles.add(title)
+    return roles
 
 
 def npc_title_and_name(value):
     name = key(value)
     prefix = re.fullmatch(rf'({ROLE_WORD}) (.+)', name)
-    suffix = re.fullmatch(rf'(.+?)(?: \(({ROLE_WORD})\)|-({ROLE_WORD}))', name)
+    suffix = re.fullmatch(rf'(.+?)(?: \(({ROLE_WORD})\)|(?:-|,\s*)({ROLE_WORD}))', name)
     if prefix:
         return NPC_ROLES[prefix[1]], prefix[2]
     if suffix:
