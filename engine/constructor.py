@@ -176,14 +176,15 @@ ITEM_RECEIPT = re.compile(
 NAMED_WEAPON = r'[А-ЯЁ][а-яё-]{2,30}(?: [а-яё-]{2,24}){0,2} (?i:клинок|меч|кинжал|лук|арбалет|топор)'
 WEAPON_HANDOFF = re.compile(
     rf'\b(?:(?i:вручает|переда[её]т|протягивает|отда[её]т) (?i:тебе|вам)\s+({NAMED_WEAPON})\b'
-    rf'|(?i:снимает|бер[её]т|поднимает)\s+({NAMED_WEAPON})\b[^.!?]{{0,100}}\b'
-    r'(?i:и вкладывает (?:его |е[её] )?(?:тебе|вам) в (?:ладонь|руку))\b)'
+    rf'|(?i:снимает|бер[её]т|поднимает)\s+(?:(?i:готовый)\s+)?({NAMED_WEAPON})\b[^.!?]{{0,100}}\b'
+    r'(?i:и (?:вкладывает (?:его |е[её] )?(?:тебе|вам) в (?:ладонь|руку)'
+    r'|(?:вручает|переда[её]т|отда[её]т) (?:его |е[её] )?(?:тебе|вам)))\b)'
 )
 
 
 def equipment_receipts(reply):
     for sentence in re.split(r'[.!?;\n]+', re.sub(r'[*_`]', '', reply)):
-        if re.search(r'\b(?:если|не|уже|может|мог\w*\s+бы|готов\w*|позже)\b', sentence, re.I):
+        if re.search(r'\b(?:если|не|уже|может|мог\w*\s+бы|готов(?:а|ы)?|позже)\b', sentence, re.I):
             continue
         for match in ITEM_RECEIPT.finditer(sentence):
             yield match[1] or match[2], sentence.strip()
@@ -218,8 +219,9 @@ def attach_item_blueprints(state, reply=''):
 
 WEAPON_DICE = re.compile(r'\b(\d{1,2}d\d{1,2}(?:[+-]\d{1,2})?)\s+физическ\w*\s+урон', re.I)
 WEAPON_STAT = re.compile(r'\b(ловкост\w*|сил[ауыой])\b', re.I)
-WEAPON_RULES = re.compile(r'\bправила (?:клинка|оружия|меча|кинжала|лука|арбалета|топора) '
-                          r'подтверждены\s*:([^.!?\n]{1,220})', re.I)
+WEAPON_RULES = re.compile(r'\b(?:правила (?:клинка|оружия|меча|кинжала|лука|арбалета|топора) подтверждены'
+                          r'|подтвержда\w* (?:прежние )?правила|клинок\s*[-—–])'
+                          r'\s*:?([^.!?\n]{1,220})', re.I)
 
 
 def equipment_blueprints(world_patches, inventory, reply):

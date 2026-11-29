@@ -1,7 +1,199 @@
 """Quest records, progression and model context."""
 import json
 import random
+import re
+from copy import deepcopy
 from uuid import uuid4
+
+from engine.turn_protocol import grounded_event
+from engine.world import entry_roles, key, records
+
+
+NPC_EVENTS = {
+    "receive_item": r"вруч\w*|переда\w*|отда\w*|протягива\w*|получ[аи]\w*",
+    "deliver_item": r"принима\w*|приня\w*|забира\w*|получи\w*|переда\w*|вруча\w*",
+    "present_item": r"сверя\w*|проверя\w*|осматрива\w*|подтвержда\w*|предъявля\w*",
+    "report": r"принима\w*|подтвержда\w*|выслушива\w*|докладыва\w*",
+}
+EVENT_TYPES = {*NPC_EVENTS, "visit", "check_passed", "defeat"}
+UNCONFIRMED = re.compile(r"\b(?:если|возможно|якобы|мог\w*|уже)\b|\bне\s+(?:прин\w*|вруч\w*|перед\w*|провер\w*|подтверд\w*)", re.I)
+
+
+def _value(record, field):
+    value = record.get(field)
+    return value.strip()[:160] if isinstance(value, str) else ""
+
+
+def _formal_stages(value):
+    if not isinstance(value, list) or not 1 <= len(value) <= 12:
+        return []
+    stages = []
+    for row in value:
+        if not isinstance(row, dict) or not _value(row, "text") or not isinstance(row.get("condition"), dict):
+            return []
+        condition = row["condition"]
+        kind = _value(condition, "event")
+        required = ("item",) if kind.endswith("_item") else {"visit": ("location",),
+                    "check_passed": ("check_title",), "defeat": ("target_id",)}.get(kind, ())
+        if kind not in EVENT_TYPES or any(not _value(condition, field) for field in required):
+            return []
+        if kind in NPC_EVENTS and not (_value(condition, "npc_id")
+                                       or (_value(condition, "npc") and _value(condition, "location"))):
+            return []
+        cleaned = {field: _value(condition, field) for field in (
+            "event", "npc_id", "npc", "role", "item", "location", "check_title", "target_id",
+        ) if _value(condition, field)}
+        stages.append({"id": uuid4().hex, "text": _value(row, "text"), "done": False, "condition": cleaned})
+    return stages
+
+
+def active_quest_items(quests):
+    """Return canonical names of items managed by an open formal quest."""
+    return {key(stage["condition"]["item"])
+            for quest in quests if isinstance(quest, dict) and quest.get("event_driven")
+            and quest.get("status") in {"offered", "active"}
+            for stage in quest.get("stages", []) if stage.get("condition", {}).get("item")}
+
+
+def _mentioned(label, evidence):
+    words = re.findall(r"[а-яa-z]{3,}", key(label))
+    content = evidence.casefold().replace("ё", "е")
+    return bool(words) and all(re.search(r"\b" + re.escape(word[:-1] if len(word) > 3 else word) + r"[а-яa-z]{0,4}\b",
+                                         content) for word in words)
+
+
+def _participant(state, condition, proposal, evidence, locations):
+    npc_id = _value(proposal, "npc_id")
+    location = key(condition.get("location") or proposal.get("location"))
+    if location and location not in locations:
+        return ""
+    candidates = [npc for npc in records(state) if npc["kind"] == "npc"
+                  and key(npc.get("location")) in locations
+                  and (not location or key(npc.get("location")) == location)
+                  and (not condition.get("npc_id") or npc["id"] == condition["npc_id"])
+                  and (not condition.get("npc") or key(npc["name"]) == key(condition["npc"]))
+                  and (not condition.get("role") or key(condition["role"]) in entry_roles(npc))]
+    if len(candidates) != 1:
+        return ""
+    npc = candidates[0]
+    location = key(npc.get("location"))
+    if npc_id:
+        if npc["id"] != npc_id:
+            return ""
+    elif key(proposal.get("npc")) != key(npc["name"]) or key(proposal.get("location")) != location:
+        return ""
+    npc_id = npc["id"]
+    homonyms = [other for other in records(state) if other["id"] != npc_id and other.get("kind") == "npc"
+                and key(other["name"]) == key(npc["name"])]
+    roles = entry_roles(npc)
+    if any(_mentioned(role, evidence) for other in homonyms for role in entry_roles(other) - roles):
+        return ""
+    matched = _mentioned(npc["name"], evidence) and (
+        not any(key(other.get("location")) == location for other in homonyms)
+        or any(_mentioned(role, evidence) for role in roles)
+    )
+    return npc_id if matched else ""
+
+
+def apply_quest_events(state, previous_inventory, proposals, action, reply, result, npc_outcome, *, previous_location=None):
+    """Apply confirmed events in order and commit their item effects with quest progress."""
+    if not isinstance(proposals, list):
+        return
+    quests = {quest["id"]: quest for quest in state["quests"] if quest.get("event_driven") and quest.get("id")}
+    inventory = state.get("inventory")
+    if not isinstance(inventory, list):
+        inventory = []
+    state["inventory"] = inventory
+    scene_location = key((state.get("scene") or {}).get("location"))
+    locations = {scene_location, key(previous_location)} - {""}
+    owned = {}
+    for item in previous_inventory:
+        name = key(item.get("name") if isinstance(item, dict) else item)
+        count = item.get("quantity", 1) if isinstance(item, dict) else 1
+        if name and type(count) is int and count > 0:
+            owned[name] = owned.get(name, 0) + count
+    for event in proposals[:16]:
+        if not isinstance(event, dict):
+            continue
+        quest = quests.get(_value(event, "quest_id"))
+        evidence = event.get("evidence")
+        if not quest or not grounded_event(evidence, reply) or len(evidence) > 600 or UNCONFIRMED.search(evidence):
+            continue
+        event_type = _value(event, "event")
+        if event_type == "accept" and quest["status"] == "offered":
+            if (_mentioned(quest["name"], action)
+                    and re.search(r"\b(?:принимаю|соглашаюсь|берусь)\b", action, re.I)
+                    and not re.search(r"\bне\s+(?:принимаю|соглашаюсь|берусь)\b", action, re.I)
+                    and re.search(r"\b(?:принят\w*|соглас\w*|договорил\w*|подтвержда\w*)\b", evidence, re.I)):
+                quest["status"] = "active"
+            continue
+        if event_type == "abandon" and quest["status"] in {"offered", "active"}:
+            if (_mentioned(quest["name"], action)
+                    and re.search(r"\b(?:отказываюсь\s+от|бросаю)\b", action, re.I)
+                    and not re.search(r"\bне\s+(?:отказываюсь|бросаю)\b", action, re.I)
+                    and re.search(r"\b(?:отказ\w*|прекращ\w*)\b", evidence, re.I)):
+                quest["status"] = "failed"
+            continue
+        if quest["status"] != "active":
+            continue
+        stage = next((stage for stage in quest["stages"] if not stage["done"]), None)
+        if not stage or stage["id"] != _value(event, "stage_id"):
+            continue
+        if any(old.get("event", {}).get("evidence", "").strip() == evidence.strip()
+               for old in quest["stages"] if old["done"]):
+            continue
+        condition = stage["condition"]
+        if event_type != condition["event"]:
+            continue
+        allowed_locations = {scene_location} if event_type == "visit" else locations
+        if condition.get("location") and key(condition["location"]) not in allowed_locations:
+            continue
+        npc_id = ""
+        if event_type in NPC_EVENTS:
+            npc_id = _participant(state, condition, event, evidence, locations)
+            if (not npc_id
+                    or not re.search(r"\b(?:" + NPC_EVENTS[event_type] + r")\b", evidence, re.I)):
+                continue
+        if event_type == "visit" and not re.search(r"\b(?:прибыва\w*|вход\w*|добира\w*|оказал\w*)\b", evidence, re.I):
+            continue
+        if event_type == "check_passed":
+            check = (result or {}).get("check") or {}
+            if ((result or {}).get("success") is not True or check.get("id") != _value(event, "check_id")
+                    or key(check.get("title")) != key(condition["check_title"])):
+                continue
+        if event_type == "defeat" and not (
+                npc_outcome and npc_outcome["id"] == condition["target_id"]
+                and npc_outcome["hp_before"] > 0 and npc_outcome["hp_after"] == 0):
+            continue
+        item_name = condition.get("item")
+        if item_name:
+            item_key = key(item_name)
+            if not _mentioned(item_name, evidence) or key(event.get("item")) != item_key:
+                continue
+            items = [row for row in inventory if isinstance(row, dict) and key(row.get("name")) == item_key]
+            if event_type == "receive_item":
+                if not items:
+                    inventory.append({"id": uuid4().hex, "name": item_name, "quantity": 1})
+                owned[item_key] = max(1, owned.get(item_key, 0))
+            elif not owned.get(item_key):
+                continue
+            elif event_type == "deliver_item":
+                owned[item_key] -= 1
+                for row in items[:1]:
+                    quantity = row.get("quantity", 1)
+                    quantity = quantity if type(quantity) is int and quantity > 0 else 1
+                    if owned[item_key]:
+                        inventory[inventory.index(row)] = {**row, "quantity": min(quantity, owned[item_key])}
+                    else:
+                        inventory.remove(row)
+        if npc_id:
+            condition.setdefault("npc_id", npc_id)
+        stage["done"] = True
+        stage["event"] = {"type": event_type, "evidence": evidence.strip(),
+                          **({"npc_id": npc_id} if npc_id else {})}
+        quest["current_stage"] = sum(stage["done"] for stage in quest["stages"])
+        if not quest_steps_open(quest):
+            quest["status"] = "completed"
 
 
 def normalize_quest(q):
@@ -18,6 +210,28 @@ def normalize_quest(q):
     return None
 
 
+def apply_combat_quest_events(updated, state, query, reply):
+    quests = updated.get("quests") or []
+    prior_hp = {entity["id"]: entity.get("hp") for entity in records(state)}
+    for entity in records(updated):
+        target = entity["id"]
+        before = prior_hp.get(target)
+        if not (type(before) is int and before > 0 and entity.get("hp") == 0):
+            continue
+        events = []
+        for quest in quests:
+            if not quest.get("event_driven") or quest.get("status") != "active":
+                continue
+            stage = next((stage for stage in quest["stages"] if not stage["done"]), None)
+            if stage and stage["condition"].get("event") == "defeat" and stage["condition"]["target_id"] == target:
+                events.append({"quest_id": quest["id"], "stage_id": stage["id"], "event": "defeat",
+                               "evidence": next((line for line in reply.splitlines()
+                                                 if entity["name"] in line and "0/" in line), "")})
+        if events:
+            apply_quest_events(updated, state.get("inventory") or [], events, query, reply, None,
+                               {"id": target, "hp_before": before, "hp_after": 0})
+
+
 def quest_name(quest):
     name = quest.get("name") if isinstance(quest, dict) else quest
     return " ".join(name.casefold().split()) if isinstance(name, str) else ""
@@ -29,19 +243,31 @@ def quest_steps_open(quest):
 
 
 def merge_quests(old, changes):
-    merged = [quest for value in old if (quest := normalize_quest(value))]
+    merged = [deepcopy(quest) if quest.get("event_driven") else quest
+              for value in old if (quest := normalize_quest(value))]
     for change in changes:
         if not isinstance(change, dict) or not quest_name(change):
             continue
         change = dict(change)
         change.pop("reward_terms_evidence", None)
         name = quest_name(change)
-        index = next((i for i, quest in enumerate(merged)
-                      if (change.get("id") and quest.get("id") == change["id"])
-                      or quest_name(quest) == name), None)
+        ident = _value(change, "id")
+        index = next((i for i, quest in enumerate(merged) if ident and quest.get("id") == ident), None)
+        if index is None and not ident:
+            matches = [i for i, quest in enumerate(merged)
+                       if quest.get("status") in {"offered", "active"} and quest_name(quest) == name]
+            index = matches[0] if len(matches) == 1 else None
         if index is None:
             item = {**change, "id": change.get("id") or uuid4().hex}
             item.pop("reward_status", None)
+            item.pop("event_driven", None)
+            stages = _formal_stages(item.get("stages"))
+            staged_rows = item.get("stages")
+            if (not stages and isinstance(staged_rows, list)
+                    and any(isinstance(row, dict) and "condition" in row for row in staged_rows)):
+                continue
+            if stages:
+                item.update(stages=stages, status="offered", current_stage=0, event_driven=True)
             if item.get("status") == "completed":
                 item.pop("rewards", None)
             if isinstance(item.get("reward_condition"), str) and item["reward_condition"].strip():
@@ -54,6 +280,9 @@ def merge_quests(old, changes):
             merged.insert(0, item)
             continue
         previous = merged.pop(index)
+        if previous.get("event_driven"):
+            merged.insert(0, previous)
+            continue
         updated = {**previous, **change, "id": previous.get("id") or change.get("id")}
         if previous.get("reward_condition"):
             updated["reward_condition"] = previous["reward_condition"]
@@ -79,12 +308,15 @@ def merge_quests(old, changes):
             def stage_key(stage):
                 return quest_name(stage.get("text")) if isinstance(stage, dict) else ""
 
-            patches = {stage_key(stage): stage for stage in (changed_stages or [])
-                       if stage_key(stage)} if isinstance(changed_stages, list) else {}
+            patches = [stage for stage in changed_stages if stage_key(stage)] if isinstance(changed_stages, list) else []
             stages = []
             for stage in previous_stages:
                 key = stage_key(stage)
-                patch = patches.pop(key, None)
+                stage_id = stage.get("id") if isinstance(stage, dict) else None
+                patch = next((row for row in patches if stage_id and row.get("id") == stage_id), None)
+                if patch is None:
+                    patch = next((row for row in patches if stage_key(row) == key
+                                  and not (stage_id and row.get("id"))), None)
                 if key:
                     stage = dict(stage)
                     stage["id"] = stage.get("id") or uuid4().hex
@@ -96,7 +328,6 @@ def merge_quests(old, changes):
                 and quest_steps_open(updated)):
             updated["status"] = "active"
         merged.insert(0, updated)
-    # Older versions could assign multiple IDs to the same quest.
     seen = set()
     result = []
     for quest in merged:
@@ -105,18 +336,19 @@ def merge_quests(old, changes):
                 and isinstance(stages, list) and stages
                 and all(isinstance(stage, dict) and stage.get("done") is True for stage in stages)):
             quest = {**quest, "status": "completed"}
-        name = quest_name(quest)
-        if name and name in seen:
+        identity = quest.get("id") or quest_name(quest)
+        if identity and identity in seen:
             continue
-        seen.add(name)
+        seen.add(identity)
         result.append(quest)
     return result
 
 
-def quest_context(quests, awarded):
+def quest_context(quests, awarded, awarded_ids=None):
     if not isinstance(quests, list):
         return []
     awarded = set(awarded) if isinstance(awarded, list) and all(isinstance(name, str) for name in awarded) else set()
+    awarded_ids = set(awarded_ids) if isinstance(awarded_ids, list) and all(isinstance(i, str) for i in awarded_ids) else set()
     result = []
     for quest in quests:
         if not isinstance(quest, dict) or not isinstance(quest.get("name"), str):
@@ -140,16 +372,20 @@ def quest_context(quests, awarded):
             entry["reward_status"] = quest.get("reward_status", "pending")
         if quest.get("id"):
             entry["id"] = quest["id"]
-        if quest_name(quest) in awarded:
+        if quest.get("id") in awarded_ids or (status == "completed" and quest_name(quest) in awarded):
             entry["xp_paid"] = True
         if status in {"offered", "active"} and isinstance(stages, list):
             entry["open"] = [stage["text"][:130] for stage in stages
                              if isinstance(stage, dict) and not stage.get("done")
                              and isinstance(stage.get("text"), str)][:4]
+            if quest.get("event_driven"):
+                entry["steps"] = [{field: stage[field] for field in ("id", "text", "condition")}
+                                  for stage in stages if not stage["done"]][:4]
+                entry.pop("open", None)
         result.append(entry)
     result.sort(key=lambda q: q["status"] in {"completed", "failed"})
     excerpt = []
-    budget = 1550
+    budget = 2800
     for quest in result[:6]:
         size = len(json.dumps(quest, ensure_ascii=False))
         if size <= budget:

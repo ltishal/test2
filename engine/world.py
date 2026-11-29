@@ -467,6 +467,11 @@ def restore_scene_people(entities, scene, reply, previous_scene=None, hero_name=
             if place and len(matching) == 1 and not matching[0].get('location'):
                 matching[0]['location'] = place
             continue
+        # A turn may end at a different place than the conversation it describes.
+        # A name and role alone do not establish a new encounter or relocation.
+        if not place and len(same_role) == 1 and not re.search(
+                r'\b(?:другой|другая|второй|вторая|т[её]зка)\b', clause, re.I):
+            continue
         # Repair a previous fallback assignment when a direct encounter identifies a unique role.
         direct = re.search(r'\b(?:встреча\w*|видишь|стоит|дежурит|на посту)\b', clause, re.I)
         if place and direct and len(same_role) == 1:

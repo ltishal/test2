@@ -24,8 +24,8 @@ from engine.effects import (
     EFFECT_PROMPT, PASSIVE_OBSERVATION, control_restriction, effect_context, hero_incapacitated,
 )
 from engine.equipment import ammo_available, item_spec, require_ammo
-from engine.quests import quest_context
-from engine.rewards import level_for_xp, xp_threshold_for_level
+from engine.quests import apply_combat_quest_events, quest_context
+from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
 from engine.state import (
     DEFAULT_STATE, STATE_EXTRACT_PROMPT, STATE_FIELDS, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable,
     _inventory_with_ids, _item_name, _next_upgrade_level, _recent_event_outcomes, message_event_id,
@@ -216,6 +216,12 @@ def _engine_command(state, query, check):
         raise ValueError(restriction)
     if command in {"/attack", "/cast", "/guard", "/retreat"}:
         updated, reply = combat_turn(state, command, argument)
+        apply_combat_quest_events(updated, state, query, reply)
+        quests = updated.get("quests") or []
+        if quests != (state.get("quests") or []):
+            settle_rewards(updated, {**state, "xp": updated["xp"]}, state["quests"],
+                           outcomes=None, latest=reply, achievements=None, result=None,
+                           npc_outcome=None, letter_rejected=False, new_character=False, wallet_evidence=None)
         if updated.get("xp") != state.get("xp"):
             level = level_for_xp(updated["xp"])
             old_level = state.get("level", 1)
@@ -359,7 +365,8 @@ def prepare_narration(messages, game_state, action, check, result, *,
     next_upgrade_level = _next_upgrade_level(game_state)
     if next_upgrade_level is not None:
         state_context["next_upgrade_level"] = next_upgrade_level
-    quests = quest_context(game_state.get("quests"), game_state.get("quest_xp_awards") or [])
+    quests = quest_context(game_state.get("quests"), game_state.get("quest_xp_awards"),
+                           game_state.get("quest_xp_paid_ids"))
     if quests:
         state_context["quests"] = quests
     abilities = normalize_abilities(game_state.get("abilities"))

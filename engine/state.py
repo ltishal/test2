@@ -30,7 +30,7 @@ from engine.effects import (
     effect_context, hero_incapacitated, resolve_effects,
 )
 from engine.equipment import ammo_kind, consume_ammo, equipment_spec
-from engine.quests import merge_quests
+from engine.quests import active_quest_items, apply_quest_events, merge_quests
 from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
 from engine.turn_protocol import grounded_event, validate_delta
 from engine.world import (
@@ -56,7 +56,9 @@ STATE_EXTRACT_PROMPT = """
 Имя, раса, класс и предыстория меняются только по событию. Поля: name, race, class, background, hp, max_hp, gold, silver, copper, stats {str,dex,con,int,wis,cha}. HP не выше max_hp. Базовые характеристики, владения, навыки и умения назначай при создании, беря их из блока [[ЛИСТ]]: строка «📊» — характеристики, «❤️» — hp, уровень, опыт и кошелёк, «🛡» — владения, «🗣» — языки, «🎯» — навыки с суммарным бонусом, «⚡» — активные умения с uses_max, uses_left и recharge (short_rest, long_rest или day), «🌀» — пассивные и постоянные эффекты с recharge passive и без uses_max, «🎒» — инвентарь. Значки и метки [[ЛИСТ]] в лист не переноси. Название умения бери из блока как есть, включая числовой эффект. Инвентарь, кошелёк и характеристики из блока переноси сразу, в том же ходе. Навык {name,bonus,source}; умение {name,description,uses_max,uses_left,recharge}. Трать применения по событию и восстанавливай по отдыху. Для Дыхания дракона спиши одно применение после разрешения урона, а не пока мастер ждёт бросок. Сохраняй полное описание эффекта при изменении только зарядов. Активное умение «без ограничений» передавай с recharge: "unlimited", без uses_max и uses_left. Пассивный эффект передавай с recharge: "passive". Не используй отрицательные заряды, Markdown и HTML-сущности в названии.
 Для передачи физической вещи из инвентаря персонажа используй item_transfers: [{id,quantity,holder,evidence}]. id — точный ID из инвентаря, holder — имя получателя, evidence — цитата о состоявшейся передаче в этой реплике. Не используй одновременно inventory_remove для той же передачи.
 Изменённую запись коллекции возвращай целиком с прежним id или именем. inventory содержит только добавленные или изменённые вещи. Для удаления верни inventory_remove: [{"name":"точное имя из листа","quantity":1}]. Удаляй за фактический расход, передачу или потерю. Для замены старого названия новым явно удали старую запись. Количество у изменённого предмета указывай итоговое. notes — содержание документов, писем, слухов и записей. Полученный физический документ также добавь в inventory, при вручении удали его из inventory. Заметка {id,type,title,content,source,date,unread}; type: note, letter, document, notification, rumor или journal.
-Квест {id,name,type,status,chain,chain_order,stages,current_stage,rewards,giver,location}; stages — объекты {text,done}; rewards — объект {xp,gold,silver,copper,items,reputation}. Записывай окончательно предложенные условия со статусом offered, принятые — active. Сохраняй id, название, этапы и награду. Отмечай каждый фактически выполненный этап по отдельности. Закрывай квест после выполнения всех оговорённых этапов, включая сдачу, только если она входила в задачу. Если квест официально закрыли с неполным результатом, верни failed и сохрани невыполненные пункты. Исправляй явно отменённое закрытие с прежним id.
+Квест {id,name,type,status,chain,chain_order,stages,current_stage,rewards,giver,location}. Для нового задания записывай offered с отдельным устойчивым id, даже если название совпадает с другим заданием. Для каждого этапа запиши {text,condition:{event,...}}. Типы event: receive_item (NPC вручает предмет герою), deliver_item (NPC принимает предмет), present_item (NPC проверяет предъявленный предмет без изъятия), report (NPC принимает доклад), visit (герой прибыл), check_passed (успешная серверная проверка), defeat (подтверждённая победа). Для первых четырёх condition нужен npc_id из энциклопедии или npc (точное имя) и location (точная локация), role если есть тёзки. Для *_item нужен item: одно неизменное каноническое название предмета. Для visit нужна location, для check_passed — check_title, для defeat — target_id. Если типовое условие не выражает задачу, сохрани обычные stages {text,done} по прежним правилам.
+Для квеста с steps передавай quest_events:[{quest_id,event,stage_id,npc_id,item,check_id,evidence}]. При согласии игрока сначала добавь event:accept с quest_id и цитатой о принятии. При явном отказе игрока верни event:abandon и цитату об отказе. Затем, в порядке событий, передай фактически выполненные этапы с точными stage_id из контекста. Для сделки с NPC укажи его ID и процитируй имя и совершённое действие. Для передачи и предъявления укажи ещё item, для проверки — check_id. Цитата должна быть дословной, описывать состоявшееся действие в этом ходе, включая название предмета. Не ставь done, completed и не добавляй или списывай предмет отдельно, если это делает quest_events. Сервер сам сменит статус и выплатит награду. Если нужный NPC впервые встретился в этом ходе и его ID ещё неизвестен, укажи npc и location вместо npc_id.
+Квесты без формальных условий обновляй прежним способом. Передавай тот же id квеста и этапа, сохраняй исходные названия и награду. Закрывай квест после выполнения всех оговорённых этапов, включая сдачу.
 Временные поля по сцене: conditions, position, cover, weapon_in_hand, restrained, dc_modifier, dc_modifier_reasons. Отрази уже совершённое перемещение даже перед запросом броска. При смене сцены обнови cover: "нет", если герой покинул прежнее укрытие без нового. При пустых руках верни weapon_in_hand: "". Если условия прошли, верни пустой список; при отсутствии помех — 0 и []. Связи {name,attitude,note}; faction_clocks {name,progress,max,goal}. При обучении или событии в мире обновляй skills и abilities даже после создания героя.
 Повышение передавай отдельным полем level_upgrade только когда игрок явно выбрал улучшения и мастер подтвердил их в последнем ответе строкой «Повышение до уровня N:». Формат: {"level_upgrade":{"level":2,"stat":"str","ability":{"name":"Рывок","description":"...","uses_max":1,"uses_left":1,"recharge":"short_rest"},"skills":[{"name":"Атлетика","bonus":4,"source":"Воин"}]}}. Используй next_upgrade_level из листа. Для улучшения существующего умения передай его точное имя и новый максимум, сервер сохранит число потраченных зарядов. skills включай, если выбран или улучшен навык. Не дублируй бонусы повышения в других полях JSON. level_history записывает сервер.
 """
@@ -590,6 +592,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     scheduled = new_state.pop("schedule", None)
     resolved_events = new_state.pop("resolve_events", None)
     reward_outcomes = new_state.pop("reward_outcomes", None)
+    quest_events = new_state.pop("quest_events", None)
+    quest_inventory = deepcopy(current["inventory"]) if isinstance(current.get("inventory"), list) else []
     achievements = new_state.pop("achievement_events", None)
     campaign_scene = merge_scene(current.get("scene"), new_state.pop("scene", None))
     campaign_scene = dict(campaign_scene)
@@ -774,13 +778,25 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     letter_transfer = None
     if not new_character:
         items = _inventory_with_ids(current.get("inventory"))
-        letter_ids = {item["id"] for item in items if SEALED_LETTER.search(_item_name(item))}
+        managed_items = active_quest_items(current.get("quests") or [])
+        managed_ids = {item["id"] for item in items if world_key(item.get("name")) in managed_items}
+
+        def quest_item(item):
+            return (world_key(item.get("name") if isinstance(item, dict) else item) in managed_items
+                    or (isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in managed_ids))
+
+        for field in ("inventory", "inventory_remove"):
+            if isinstance(new_state.get(field), list):
+                new_state[field] = [item for item in new_state[field] if not quest_item(item)]
+        letter_ids = {item["id"] for item in items if SEALED_LETTER.search(_item_name(item)) and not quest_item(item)}
         transfers = transfers if isinstance(transfers, list) else []
+        transfers = [event for event in transfers if not quest_item(event)]
         proposed_letter = any(isinstance(event, dict) and isinstance(event.get("id"), str)
                               and event["id"] in letter_ids for event in transfers)
         protect_letter = letter_ids and (LETTER_HANDOFF.search(action) or proposed_letter)
         if protect_letter:
-            letter_transfer = narrated_letter_transfer(items, action, latest, entities, campaign_scene.get("location"))
+            letter_transfer = narrated_letter_transfer([item for item in items if not quest_item(item)], action, latest,
+                                                      entities, campaign_scene.get("location"))
             transfers = [event for event in transfers if not isinstance(event, dict)
                          or not isinstance(event.get("id"), str) or event["id"] not in letter_ids]
             if letter_transfer:
@@ -973,6 +989,9 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                     updated_items.append(item)
                 new_items = updated_items
             merged[f] = list(new_items) + [item for item in old if ident(item) not in seen]
+    if not letter_rejected:
+        apply_quest_events(merged, quest_inventory, quest_events, action, latest, result, npc_outcome,
+                           previous_location=previous_location)
     settle_rewards(
         merged, current, old_quests, outcomes=reward_outcomes, latest=latest,
         achievements=achievements, result=result, npc_outcome=npc_outcome,

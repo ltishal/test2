@@ -109,21 +109,22 @@ def settle_rewards(merged, current, old_quests, *, outcomes, latest, achievement
     merged["xp"] = max(0, int(current.get("xp", 0) or 0))
     paid = set(saved_keys(current.get("quest_xp_awards")))
     paid_ids = set(saved_keys(current.get("quest_xp_paid_ids")))
-    quests_by_name = {quest_name(quest): quest for quest in merged["quests"]}
-    old_completed = {quest_name(quest) for quest in old_quests
+    old_completed = {quest.get("id") or quest_name(quest) for quest in old_quests
                      if isinstance(quest, dict) and quest.get("status") == "completed"}
     newly_completed = {
-        name: quest for name, quest in quests_by_name.items()
-        if name and name not in old_completed and quest.get("status") == "completed" and not quest_steps_open(quest)
+        quest.get("id") or quest_name(quest): quest for quest in merged["quests"]
+        if (quest.get("id") or quest_name(quest)) not in old_completed
+        and quest.get("status") == "completed" and not quest_steps_open(quest)
     }
     quest_awards, controls_wallet = _apply_conditional_rewards(
         merged, newly_completed, outcomes, latest,
     )
-    for name, quest in newly_completed.items():
+    for quest in newly_completed.values():
         reward = quest.get("rewards")
         quest_id = quest.get("id")
+        name = quest_name(quest)
         if (quest.get("reward_condition") or not isinstance(reward, dict)
-                or name in paid or isinstance(quest_id, str) and quest_id in paid_ids):
+                or (quest_id in paid_ids if isinstance(quest_id, str) else name in paid)):
             continue
         for currency in (*COINS, "xp"):
             amount = reward.get(currency)

@@ -350,6 +350,137 @@ class InlineIntegrationTest(unittest.TestCase):
         self.assertEqual(saved['state']['scene']['location'], 'Таверна')
         self.assertEqual(saved['messages'][-1]['content'], story)
 
+    def test_lighthouse_events_link_inventory_stages_and_payout_by_id(self):
+        workshop, lighthouse = 'Мастерская Кедровой Гавани', 'Маяк Кедровой Гавани'
+        actors = [
+            {'id': 'smith', 'name': 'Мирон', 'role': 'оружейник', 'location': workshop, 'kind': 'npc'},
+            {'id': 'guard', 'name': 'Мирон', 'role': 'страж', 'location': workshop, 'kind': 'npc'},
+            {'id': 'nora', 'name': 'Нора', 'location': lighthouse, 'kind': 'npc'},
+        ]
+        contract = {'id': 'lens', 'name': 'Линза маяка', 'status': 'offered',
+                    'rewards': {'gold': 7, 'xp': 40}, 'stages': [
+            {'text': 'Забрать линзу', 'condition': {'event': 'receive_item', 'item': 'линза', 'npc_id': 'smith'}},
+            {'text': 'Передать линзу', 'condition': {'event': 'deliver_item', 'item': 'линза', 'npc_id': 'nora'}},
+            {'text': 'Получить карточку', 'condition': {'event': 'receive_item', 'item': 'карточка', 'npc_id': 'nora'}},
+            {'text': 'Сдать карточку', 'condition': {'event': 'present_item', 'item': 'карточка', 'npc_id': 'smith'}},
+        ]}
+        self.party = uuid4().hex
+        self.m.PARTIES.create(self.owner, self.party, self.m.DEFAULT_STATE | {
+            'name': 'Василиса', 'race': 'человек', 'class': 'следопыт', 'gold': 2,
+            'scene': {'location': workshop}, 'world_entities': actors,
+        }, [])
+        self.data.update(party_id=self.party)
+
+        def play(action, story, delta):
+            self.data.update(action={'content': action}, request_id=uuid4().hex)
+            self.stream(story + START + json.dumps(delta, ensure_ascii=False) + END)
+            saved = self.commit()
+            self.assertEqual(saved, self.commit())
+            self.data.update(revision=saved['revision'])
+            return saved['state']
+
+        state = play('Слушаю.', 'Мирон предлагает поручение «Линза маяка».', {'quests': [contract]})
+        stages = state['quests'][0]['stages']
+        self.assertEqual(state['quests'][0]['status'], 'offered')
+        self.assertEqual(len({row['id'] for row in stages}), 4)
+
+        def event(index, npc, evidence):
+            stage = stages[index]
+            return {'quest_id': 'lens', 'stage_id': stage['id'], 'event': stage['condition']['event'],
+                    'item': stage['condition']['item'], 'npc_id': npc, 'evidence': evidence}
+
+        accept = 'Поручение принято.'
+        receipt = 'Оружейник Мирон передаёт тебе линзу.'
+        forged = {**contract, 'status': 'completed', 'stages': [{**row, 'done': True} for row in stages]}
+        street = 'Улицы Кедровой Гавани'
+        state = play('Принимаю «Линзу маяка» и выхожу на улицу.', f'{accept} {receipt} Ты выходишь на улицу.',
+                     {'quests': [forged], 'scene': {'location': street}, 'quest_events': [
+            {'quest_id': 'lens', 'event': 'accept', 'evidence': accept}, event(0, 'smith', receipt),
+        ]})
+        self.assertEqual(state['quests'][0]['status'], 'active')
+        self.assertEqual([row['done'] for row in state['quests'][0]['stages']], [True, False, False, False])
+        self.assertEqual([row['name'] for row in state['inventory']], ['линза'])
+
+        delivery, proof = 'Нора принимает линзу.', 'Нора вручает тебе карточку.'
+        state = play('Передаю линзу и беру карточку.', f'{delivery} {proof}',
+                     {'scene': {'location': lighthouse}, 'quest_events': [
+                         event(2, 'nora', proof), event(1, 'nora', delivery), event(2, 'nora', proof),
+                     ]})
+        self.assertEqual([row['name'] for row in state['inventory']], ['карточка'])
+        self.assertEqual((state['gold'], state['xp']), (2, 0))
+
+        check = 'Страж Мирон проверяет карточку.'
+        state = play('Показываю карточку стражу.', check, {
+            'scene': {'location': workshop}, 'inventory_remove': [{'name': 'карточка', 'quantity': 1}],
+            'resource_events': {'inventory': check}, 'quest_events': [event(3, 'guard', check), event(3, 'smith', check)],
+        })
+        self.assertEqual(state['quests'][0]['status'], 'active')
+        self.assertEqual((state['gold'], state['xp']), (2, 0))
+        self.assertEqual([row['name'] for row in state['inventory']], ['карточка'])
+        check = 'Оружейник Мирон сверяет карточку с журналом.'
+        state = play('Предъявляю карточку оружейнику.', check, {'quest_events': [event(3, 'smith', check)]})
+        self.assertEqual(state['quests'][0]['status'], 'completed')
+        self.assertEqual(state['quests'][0]['stages'][-1]['event']['npc_id'], 'smith')
+        self.assertEqual((state['gold'], state['xp']), (9, 40))
+        self.assertEqual([row['name'] for row in state['inventory']], ['карточка'])
+        next_job = {**contract, 'id': 'second-lens'}
+        state = play('Слушаю новое поручение.', 'Мирон предлагает новую «Линзу маяка».', {'quests': [next_job]})
+        self.assertEqual({q['id']: q['status'] for q in state['quests']},
+                         {'lens': 'completed', 'second-lens': 'offered'})
+
+    def test_existing_smith_stays_in_workshop_when_hero_leaves_on_same_turn(self):
+        gate, shop = 'Ворота Кедровой Гавани', 'Мастерская оружейника в Кедровой Гавани'
+        before = {**self.m.DEFAULT_STATE, 'name': 'Василиса', 'race': 'человек', 'class': 'следопыт',
+                  'scene': {'location': shop}, 'world_entities': [
+                      {'id': 'guard', 'kind': 'npc', 'name': 'Мирон', 'location': gate, 'description': 'Страж у ворот.'},
+                      {'id': 'smith', 'kind': 'npc', 'name': 'Мирон', 'location': shop, 'description': 'Оружейник.'},
+                  ]}
+        story = ('Мирон-оружейник подтверждает условия: линзу нужно передать Норе на маяке. '
+                 'Ты выходишь из мастерской и направляешься по улицам к маяку; Нору пока не встретила.')
+        state = self.m.extract_state([{'role': 'assistant', 'content': story}], before,
+                                     inline_delta={'scene': {'location': 'Улицы Кедровой Гавани'}})
+        self.assertCountEqual([(person['id'], person['location']) for person in state['world_entities']],
+                              [('guard', gate), ('smith', shop)])
+
+    def test_repeatable_title_pays_for_distinct_quest_ids(self):
+        quest = {'id': 'first-job', 'name': 'Доставка', 'status': 'completed',
+                 'rewards': {'gold': 7, 'xp': 40}, 'stages': [{'id': 'done', 'text': 'Сдать', 'done': True}]}
+        second = {**quest, 'id': 'second-job', 'status': 'active',
+                  'stages': [{'id': 'new-stage', 'text': 'Сдать', 'done': False}]}
+        before = {**self.m.DEFAULT_STATE, 'race': 'человек', 'class': 'следопыт', 'gold': 9, 'xp': 40,
+                  'quests': [quest, second], 'quest_xp_awards': ['доставка'], 'quest_xp_paid_ids': ['first-job']}
+        finished = {**second, 'status': 'completed', 'stages': [{'id': 'new-stage', 'text': 'Сдача принята', 'done': True}]}
+        updated = self.m.extract_state([{'role': 'assistant', 'content': 'Мирон принимает посылку.'}], before,
+                                       inline_delta={'quests': [finished]})
+        self.assertEqual((updated['gold'], updated['xp']), (16, 80))
+        self.assertCountEqual(updated['quest_xp_paid_ids'], ['first-job', 'second-job'])
+
+    def test_live_weapon_transfer_with_pronoun_keeps_recipe(self):
+        story = ('Мирон снимает готовый Кедровый клинок со стойки и передаёт его тебе бесплатно. '
+                 'Он подтверждает прежние правила: клинок наносит **1d6 физического урона от Ловкости**.')
+        self.stream(story + START + '{}' + END)
+        state = self.commit()['state']
+        self.assertEqual(state['inventory'][0]['recipe_id'], state['constructor'][0]['id'])
+        self.assertEqual(state['constructor'][0]['mechanics']['stat'], 'dex')
+        self.assertIn('Экипировано', self.m._engine_command(state, '/equip Кедровый клинок', None)[1])
+
+    def test_combat_quest_uses_server_defeat_from_attack(self):
+        quest = {'id': 'hunt', 'name': 'Охота', 'event_driven': True, 'status': 'active',
+                 'rewards': {'gold': 7, 'xp': 40}, 'stages': [
+                     {'id': 'hunt-stage', 'text': 'Победить волка', 'done': False,
+                      'condition': {'event': 'defeat', 'target_id': 'wolf'}},
+                 ]}
+        state = {**self.m.DEFAULT_STATE, 'race': 'человек', 'class': 'воин', 'name': 'Василиса',
+                 'gold': 2, 'hp': 30, 'max_hp': 30, 'scene': {'location': 'Двор'}, 'quests': [quest],
+                 'world_entities': [{'id': 'wolf', 'kind': 'creature', 'name': 'Волк',
+                                     'location': 'Двор', 'threat': 'minor', 'hp': 1, 'max_hp': 8}]}
+        with patch('engine.combat.randint', side_effect=lambda lower, upper: upper):
+            updated, _ = self.m._engine_command(state, '/attack Волк', None)
+        self.assertEqual(updated['quests'][0]['status'], 'completed')
+        self.assertEqual(updated['quests'][0]['stages'][0]['event']['type'], 'defeat')
+        self.assertEqual((updated['gold'], updated['xp']), (9, 65))
+        self.assertEqual(state['quests'][0]['status'], 'active')
+
     def test_quest_coins_are_committed_once_alongside_xp(self):
         quest = {
             'id': 'parcel', 'name': 'Возвращение', 'status': 'active',
