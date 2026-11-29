@@ -464,6 +464,19 @@ class InlineIntegrationTest(unittest.TestCase):
         self.assertEqual(state['constructor'][0]['mechanics']['stat'], 'dex')
         self.assertIn('Экипировано', self.m._engine_command(state, '/equip Кедровый клинок', None)[1])
 
+    def test_live_weapon_handoff_and_abbreviated_named_rules(self):
+        story = ('Мирон снимает Кедровый клинок с верстака и вкладывает рукоятью вперёд в протянутую руку. '
+                 'Подарок принят; платить не нужно.\n\nПравила Кедрового клинка подтверждены: '
+                 'простое лёгкое оружие ближнего боя, урон **1d6 физического**, атака использует **Ловкость**.')
+        self.stream(story + START + '{}' + END)
+        state = self.commit()['state']
+        item, = state['inventory']
+        recipe, = state['constructor']
+        self.assertEqual(item['recipe_id'], recipe['id'])
+        self.assertEqual(recipe['mechanics']['dice'], '1d6')
+        self.assertEqual(recipe['mechanics']['stat'], 'dex')
+        self.assertIn('Экипировано', self.m._engine_command(state, '/equip Кедровый клинок', None)[1])
+
     def test_live_watch_quest_reconciles_acceptance_and_report_when_events_are_missing(self):
         location = 'Северная башня'
         quest = {'id': 'dozor_alla', 'name': 'Дозор', 'status': 'offered',
@@ -526,8 +539,6 @@ class InlineIntegrationTest(unittest.TestCase):
                  'scene': {'location': shop}, 'world_entities': [
                      {'id': 'smith', 'kind': 'npc', 'name': 'Мирон, оружейник', 'location': shop},
                      {'id': 'guard', 'kind': 'npc', 'name': 'Мирон, стражник', 'location': shop},
-                     {'id': 'nora', 'kind': 'npc', 'name': 'Нора', 'role': 'смотрительница',
-                      'location': lighthouse},
                  ]}
         history = []
 
@@ -538,13 +549,16 @@ class InlineIntegrationTest(unittest.TestCase):
             return state
 
         step('Слушаю предложение.', 'Оружейник Мирон предлагает «Линзу маяка».', {'quests': [quest]})
-        step('Принимаю поручение «Линза маяка».', 'Поручение принято. Линза остаётся на полке.')
+        step('Принимаю поручение «Линза маяка».', '— Хорошо, Рада. Поручение за вами, — отвечает Мирон.')
         self.assertEqual(state['quests'][0]['status'], 'active')
         step('У верстака принимаю линзу у оружейника Мирона.',
              'Мирон снимает линзу с полки и передаёт её Раде.')
         self.assertEqual([item['name'] for item in state['inventory']], ['Линза маяка'])
-        step('Передаю линзу Норе на маяке.', 'Смотрительница Нора принимает линзу.',
+        step('Передаю линзу смотрительнице Норе на маяке.', 'Нора принимает **Линзу маяка** из рук Рады.',
              {'scene': {'location': lighthouse}})
+        nora, = [item for item in state['world_entities'] if item['name'] == 'Нора']
+        self.assertEqual((nora['location'], nora['role']), (lighthouse, 'смотрительница'))
+        self.assertEqual(state['quests'][0]['stages'][1]['event']['npc_id'], nora['id'])
         self.assertEqual(state['inventory'], [])
         step('Принимаю карточку у Норы.', 'Нора вручает тебе карточку с белой цаплей.')
         self.assertEqual([item['name'] for item in state['inventory']], ['Карточка с белой цаплей'])
@@ -554,7 +568,41 @@ class InlineIntegrationTest(unittest.TestCase):
         step('Предъявляю карточку оружейнику Мирону.', 'Оружейник Мирон сверяет карточку с журналом.')
         self.assertEqual(state['quests'][0]['status'], 'completed')
         self.assertEqual((state['gold'], state['xp']), (9, 40))
-        self.assertCountEqual([entry['id'] for entry in state['world_entities']], ['smith', 'guard', 'nora'])
+        self.assertCountEqual([entry['id'] for entry in state['world_entities']], ['smith', 'guard', nora['id']])
+
+    def test_first_delivery_cannot_create_unproven_recipient(self):
+        stage = {'id': 'handoff', 'text': 'Отнести линзу Норе', 'done': False, 'condition': {
+            'event': 'deliver_item', 'item': 'линза', 'npc': 'Нора', 'role': 'смотрительница', 'location': 'Маяк'}}
+        quest = {'id': 'lens', 'name': 'Линза маяка', 'event_driven': True, 'status': 'active',
+                 'rewards': {'xp': 40}, 'stages': [stage]}
+        action = {'role': 'user', 'content': 'Передаю линзу смотрительнице Норе.'}
+        for story, items in (
+            ('Нора принимает линзу.', []),
+            ('Если Нора принимает линзу, она проверит стекло.', [{'name': 'линза', 'quantity': 1}]),
+            ('Мира принимает линзу и говорит, что передаст её Норе.', [{'name': 'линза', 'quantity': 1}]),
+        ):
+            with self.subTest(story=story, items=items):
+                updated = self.m.extract_state([action, {'role': 'assistant', 'content': story}],
+                    {**self.m.DEFAULT_STATE, 'race': 'человек', 'class': 'следопыт',
+                     'scene': {'location': 'Маяк'}, 'quests': [quest], 'inventory': items}, inline_delta={})
+                self.assertEqual(updated['quests'][0]['status'], 'active')
+                self.assertEqual(updated['world_entities'], [])
+                self.assertEqual(updated['xp'], 0)
+
+    def test_demonstrative_does_not_create_an_extra_miron(self):
+        shop, gates = 'Мастерская оружейника Мирона', 'Городские ворота'
+        before = {**self.m.DEFAULT_STATE, 'name': 'Софья', 'race': 'человек', 'class': 'следопыт',
+                  'scene': {'location': shop}, 'world_entities': [
+                      {'id': 'smith', 'kind': 'npc', 'name': 'Мирон', 'location': shop,
+                       'description': 'Оружейник в мастерской; отличается от стражника Мирона у городских ворот.'},
+                      {'id': 'guard', 'kind': 'npc', 'name': 'Мирон', 'location': gates,
+                       'description': 'Стражник у городских ворот; отличается от оружейника Мирона.'},
+                  ]}
+        story = ('Этот Мирон — оружейник, не стражник Мирон у городских ворот; '
+                 'оружейник молча кладёт ладонь на запертую коробку.')
+        state = self.m.extract_state([{'role': 'assistant', 'content': story}], before, inline_delta={})
+        self.assertCountEqual([(row['id'], row['location']) for row in state['world_entities']],
+                              [('smith', shop), ('guard', gates)])
 
     def test_combat_quest_uses_server_defeat_from_attack(self):
         quest = {'id': 'hunt', 'name': 'Охота', 'event_driven': True, 'status': 'active',

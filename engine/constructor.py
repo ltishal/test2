@@ -177,7 +177,8 @@ NAMED_WEAPON = r'[А-ЯЁ][а-яё-]{2,30}(?: [а-яё-]{2,24}){0,2} (?i:кли�
 WEAPON_HANDOFF = re.compile(
     rf'\b(?:(?i:вручает|переда[её]т|протягивает|отда[её]т) (?i:тебе|вам)\s+({NAMED_WEAPON})\b'
     rf'|(?i:снимает|бер[её]т|поднимает)\s+(?:(?i:готовый)\s+)?({NAMED_WEAPON})\b[^.!?]{{0,100}}\b'
-    r'(?i:и (?:бесплатно )?(?:вкладывает (?:его |е[её] )?(?:тебе|вам) в (?:ладонь|руку)'
+    r'(?i:и (?:бесплатно )?(?:вкладывает (?:его |е[её] )?(?:рукоятью впер[её]д )?'
+    r'(?:(?:тебе|вам) в (?:ладонь|руку)|в (?:твою|протянутую) (?:ладонь|руку))'
     r'|(?:вручает|переда[её]т|отда[её]т) (?:его |е[её] )?(?:тебе|вам)))\b)'
 )
 
@@ -218,10 +219,12 @@ def attach_item_blueprints(state, reply=''):
 
 
 WEAPON_DICE = re.compile(r'\b(\d{1,2}d\d{1,2}(?:[+-]\d{1,2})?)\s+физическ\w*\s+урон', re.I)
+WEAPON_DAMAGE_LABEL = re.compile(r'\bурон\s*[:—–-]?\s*(\d{1,2}d\d{1,2}(?:[+-]\d{1,2})?)\s+физическ\w*\b', re.I)
 WEAPON_STAT = re.compile(r'\b(ловкост\w*|сил[ауыой])\b', re.I)
 WEAPON_RULES = re.compile(r'\b(?:правила (?:клинка|оружия|меча|кинжала|лука|арбалета|топора) подтверждены'
                           r'|подтвержда\w* (?:прежние )?правила|клинок\s*[-—–])'
                           r'\s*:?([^.!?\n]{1,220})', re.I)
+NAMED_WEAPON_RULES = re.compile(r'\bправила\s+([^.!?\n:]{3,100}?)\s+подтверждены\s*:([^.!?\n]{1,220})', re.I)
 
 
 def equipment_blueprints(world_patches, inventory, reply):
@@ -247,10 +250,12 @@ def equipment_blueprints(world_patches, inventory, reply):
             continue
         rules = evidence
         if len(receipts) == 1 and (offset := reply.find(evidence)) >= 0:
-            following = reply[offset + len(evidence):offset + len(evidence) + 350]
+            following = re.sub(r'[*_`]', '', reply[offset + len(evidence):offset + len(evidence) + 350])
             if separate_rules := WEAPON_RULES.search(following):
                 rules += ' ' + separate_rules[1]
-        dice = {match.casefold() for match in WEAPON_DICE.findall(rules)}
+            elif (named_rules := NAMED_WEAPON_RULES.search(following)) and names_match(name, named_rules[1]):
+                rules += ' ' + named_rules[2]
+        dice = {match.casefold() for match in WEAPON_DICE.findall(rules) + WEAPON_DAMAGE_LABEL.findall(rules)}
         stats = {'dex' if value.casefold().startswith('ловкост') else 'str' for value in WEAPON_STAT.findall(rules)}
         if len(dice) == 1 and len(stats) == 1:
             mechanics = {'slot': 'weapon', 'dice': dice.pop(), 'element': 'physical', 'stat': stats.pop()}

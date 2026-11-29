@@ -21,7 +21,8 @@ UNCONFIRMED = re.compile(r"\b(?:если|возможно|якобы|мог\w*|�
 ACCEPT_INTENT = re.compile(r"\b(?:принимаю|соглашаюсь|берусь)\b", re.I)
 ACCEPT_CONFIRMATION = re.compile(
     r"\b(?:поручение|задание|квест)\b[^.!?;\n]{0,130}\bпринят(?:о)?\b|"
-    r"\b(?:подтвержда\w*|принима\w*)\s+(?:тво[её]\s+)?согласие\b|\bдоговорились\b", re.I,
+    r"\b(?:подтвержда\w*|принима\w*)\s+(?:тво[её]\s+)?согласие\b|\bдоговорились\b|"
+    r"\b(?:поручение|задание|квест)\s+за\s+(?:вами|тобой)\b", re.I,
 )
 
 
@@ -124,6 +125,33 @@ def _quest_location(label, state, locations):
     return candidates.pop() if len(candidates) == 1 else wanted
 
 
+def _new_delivery_recipient(state, condition, action, evidence, scene_location, locations):
+    """Resolve a first meeting when the agreed recipient explicitly takes the item."""
+    if condition["event"] != "deliver_item" or condition.get("npc_id"):
+        return None
+    title, bare_name = npc_title_and_name(condition.get("npc"))
+    roles = entry_roles({"role": condition.get("role")}) if condition.get("role") else set()
+    if title:
+        roles.add(title)
+    destination = _quest_location(condition.get("location"), state, locations)
+    if (not bare_name or not destination or destination != scene_location or len(roles) > 1
+            or not _mentioned(bare_name, action)
+            or any(npc_title_and_name(npc["name"])[1] == bare_name
+                   for npc in records(state) if npc.get("kind") == "npc")):
+        return None
+    if roles and not any(_mentioned(role, action) or _mentioned(role, evidence) for role in roles):
+        return None
+    subject = re.match(r"\s*[*«—–-]*\s*([^\n,;:]{1,100}?)\s+"
+                       r"(?:принимает|принял[аи]?|забирает|получает)\b", evidence, re.I)
+    if not subject or not _mentioned(bare_name, subject[1]):
+        return None
+    raw_name = condition["npc"]
+    name = re.search(r"\b" + re.escape(bare_name) + r"\b", raw_name, re.I)
+    return {"kind": "npc", "name": name[0] if name else bare_name.capitalize(),
+            "location": state["scene"]["location"], "life_state": "alive", "evidence": evidence,
+            **({"role": next(iter(roles))} if roles else {})}
+
+
 def _participant(state, condition, proposal, evidence, locations):
     npc_id = _value(proposal, "npc_id")
     location = _quest_location(condition.get("location") or proposal.get("location"), state, locations)
@@ -174,7 +202,7 @@ def _participant(state, condition, proposal, evidence, locations):
 def apply_quest_events(state, previous_inventory, proposals, action, reply, result, npc_outcome, *,
                        previous_location=None, previous_quests=None):
     """Apply confirmed events in order and commit their item effects with quest progress."""
-    proposals = [{k: v for k, v in event.items() if k not in {"_from_story", "_action"}}
+    proposals = [{k: v for k, v in event.items() if k not in {"_from_story", "_action", "_new_recipient"}}
                  for event in proposals[:16] if isinstance(event, dict)] if isinstance(proposals, list) else []
     quests = {quest["id"]: quest for quest in state["quests"] if quest.get("event_driven") and quest.get("id")}
     if not quests:
@@ -210,16 +238,27 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
     def story_events():
         # Each quote may advance only one unambiguous pending stage.
         for clause in clauses:
-            matches = [(quest, stage) for quest in quests.values() if quest["id"] in previous_ids
-                       and quest["status"] == "active"
-                       if (stage := next((row for row in quest["stages"] if not row["done"]), None))
-                       and _story_matches(stage["condition"], stage["text"], action, clause, state.get("name"))
-                       and _participant(state, stage["condition"], {"_from_story": True, "_action": action},
-                                        clause, locations)]
+            matches = []
+            for quest in quests.values():
+                if quest["id"] not in previous_ids or quest["status"] != "active":
+                    continue
+                stage = next((row for row in quest["stages"] if not row["done"]), None)
+                if not stage:
+                    continue
+                condition = stage["condition"]
+                if not _story_matches(condition, stage["text"], action, clause, state.get("name")):
+                    continue
+                participant = _participant(state, condition, {"_from_story": True, "_action": action}, clause, locations)
+                recipient = None if participant else _new_delivery_recipient(
+                    state, condition, action, clause, scene_location, locations,
+                )
+                if participant or recipient:
+                    matches.append((quest, stage, recipient))
             if len(matches) == 1:
-                quest, stage = matches[0]
+                quest, stage, recipient = matches[0]
                 yield {"quest_id": quest["id"], "stage_id": stage["id"], "event": stage["condition"]["event"],
-                       "evidence": clause, "item": stage["condition"].get("item"), "_from_story": True, "_action": action}
+                       "evidence": clause, "item": stage["condition"].get("item"), "_from_story": True,
+                       "_action": action, "_new_recipient": recipient}
 
     for event in chain(proposals, story_events()):
         quest = quests.get(_value(event, "quest_id"))
@@ -229,7 +268,8 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
         event_type = _value(event, "event")
         if event_type == "accept" and quest["status"] == "offered":
             if (_mentioned(quest["name"], action) and explicit_accept
-                    and re.search(r"\b(?:принят\w*|соглас\w*|договорил\w*|подтвержда\w*)\b", evidence, re.I)):
+                    and (ACCEPT_CONFIRMATION.search(evidence)
+                         or re.search(r"\b(?:принят\w*|соглас\w*|договорил\w*|подтвержда\w*)\b", evidence, re.I))):
                 quest["status"] = "active"
             continue
         if event_type == "abandon" and quest["status"] in {"offered", "active"}:
@@ -254,9 +294,10 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
         if condition.get("location") and _quest_location(condition["location"], state, locations) not in allowed_locations:
             continue
         npc_id = ""
+        new_recipient = event.get("_new_recipient")
         if event_type in NPC_EVENTS:
             npc_id = _participant(state, condition, event, evidence, locations)
-            if (not npc_id
+            if (not (npc_id or new_recipient)
                     or not re.search(r"\b(?:" + NPC_EVENTS[event_type] + r")\b", evidence, re.I)):
                 continue
         if event_type == "visit" and not re.search(r"\b(?:прибыва\w*|вход\w*|добира\w*|оказал\w*)\b", evidence, re.I):
@@ -291,6 +332,9 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
                         inventory[inventory.index(row)] = {**row, "quantity": min(quantity, owned[item_key])}
                     else:
                         inventory.remove(row)
+        if new_recipient:
+            npc_id = uuid4().hex
+            state.setdefault("world_entities", []).append({**new_recipient, "id": npc_id})
         if npc_id:
             condition.setdefault("npc_id", npc_id)
         stage["done"] = True

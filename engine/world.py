@@ -358,15 +358,18 @@ def encounter_position(value):
 
 
 def entry_roles(entry):
-    fields = str(entry.get('role') or '') or ' '.join(str(entry.get(field, '')) for field in ('traits', 'description'))
-    roles = {NPC_ROLES[role.casefold()] for role in re.findall(rf'\b{ROLE_WORD}\b', fields)}
     if title := npc_title_and_name(entry.get('name'))[0]:
-        roles.add(title)
-    return roles
+        return {title}
+    for field in ('role', 'description', 'traits'):
+        primary = re.split(r'[.;!?,\n]|\bотличается\s+от\b', str(entry.get(field) or ''), maxsplit=1)[0]
+        roles = {NPC_ROLES[role.casefold()] for role in re.findall(rf'\b{ROLE_WORD}\b', primary)}
+        if roles:
+            return roles
+    return set()
 
 
 def npc_title_and_name(value):
-    name = key(value)
+    name = re.sub(r'^(?:этот|эта) ', '', key(value))
     prefix = re.fullmatch(rf'({ROLE_WORD}) (.+)', name)
     suffix = re.fullmatch(rf'(.+?)(?: \(({ROLE_WORD})\)|(?:-|,\s*)({ROLE_WORD}))', name)
     if prefix:
@@ -439,7 +442,8 @@ def restore_scene_people(entities, scene, reply, previous_scene=None, hero_name=
         place = sighting_location(clause, location)
         for pattern, role_index, name_index in (
                 (ROLE_NAME, 1, 2), (ROLE_NAME_REVERSED, 2, 1), (NPC_NAME_TITLE, 2, 1)):
-            found.extend((m[role_index], m[name_index], place, clause) for m in pattern.finditer(clause))
+            found.extend((m[role_index], m[name_index], place, clause) for m in pattern.finditer(clause)
+                         if not re.search(r'\bне\s*$', clause[:m.start()], re.I))
         for match in NPC_OTHER_ROLE.finditer(clause):
             names = {name for _, name, _, _ in found if re.fullmatch(name_forms(name) or '(?!)', key(match[1]))}
             if len(names) == 1:
@@ -450,6 +454,7 @@ def restore_scene_people(entities, scene, reply, previous_scene=None, hero_name=
                      and any(key(alias) == key(m[1]) for alias in entity_names(entry))
                      for entry in entities))
     for role, name, place, clause in found:
+        name = re.sub(r'^(?:этот|эта)\s+', '', name, flags=re.I)
         if key(name) == key(hero_name):
             continue
         role = NPC_ROLES[role.casefold()]
