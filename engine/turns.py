@@ -15,7 +15,7 @@ from engine.combat import (
     COMBAT_PROMPT, combat_context, combat_status, combat_turn, hero_defense, narrated_weapon,
 )
 from engine.constructor import (
-    CONSTRUCTOR_PROMPT, TYPES, constructor_context, learn_blueprint, recipe_matches, recipes,
+    CONSTRUCTOR_PROMPT, TYPES, constructor_context, learn_blueprint, recipe_matches, recipes, reconcile_project_claims,
 )
 from engine.economy import (
     COINS, TRADE_PROMPT, apply_exchange, current_offers, item_key, same_item, settle_offer, wallet_text,
@@ -749,6 +749,8 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
             else "Движок пока не подтвердил завершение квеста",
             reply["content"],
         )
+    if not isinstance(engine_state, dict):
+        reply["content"] = reconcile_project_claims(reply["content"], updated)
     if ((roll or {}).get("check") or {}).get("ammo"):
         target = roll["check"].get("target", "цель")
         verdict = "попадание" if roll.get("success") else "промах"

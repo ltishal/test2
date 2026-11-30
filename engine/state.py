@@ -17,7 +17,7 @@ from engine.combat import (
 )
 from engine.constructor import (
     CONSTRUCTOR_PROMPT, apply_blueprints, apply_character_blueprints, attach_item_blueprints,
-    attach_learned_spell, constructor_context, equipment_blueprints, learned_spell_from_story,
+    attach_learned_spell, constructor_context, equipment_blueprints, learned_spell_from_story, narrated_projects,
     unrecorded_weapon_receipt,
 )
 from engine.economy import (
@@ -1056,7 +1056,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     proposed_spells = learned_spell_from_story(latest, merged.get("name"))
     blueprints = blueprint_proposals if isinstance(blueprint_proposals, list) else []
     item_projects = equipment_blueprints(world_patches, merged["inventory"], equipment_receipt_story)
-    design_log = apply_blueprints(merged, [*blueprints, *proposed_spells, *item_projects], latest)
+    recovered_projects = narrated_projects(latest, action)
+    design_log = apply_blueprints(merged, [*blueprints, *proposed_spells, *item_projects, *recovered_projects], latest)
     attach_learned_spell(merged, proposed_spells)
     attach_item_blueprints(merged, equipment_receipt_story)
     if inline_delta is not None and not new_character and unrecorded_weapon_receipt(merged, equipment_receipt_story):

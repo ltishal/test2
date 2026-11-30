@@ -17,6 +17,14 @@ LEARNED_SPELL = re.compile(
 NUMBER_WORDS = {'одна': 1, 'одну': 1, 'один': 1, 'две': 2, 'два': 2, 'три': 3,
                 'четыре': 4, 'пять': 5, 'шесть': 6, 'семь': 7, 'восемь': 8}
 NUMBER_TEXT = r'(?:[0-9]{1,2}|' + '|'.join(NUMBER_WORDS) + ')'
+QUOTED_NAME = re.compile(r'[«“"]([^«“»”"\n]{3,100})[»”"]')
+PROJECT_CONFIRMED = re.compile(
+    r'\b(?:утверждаю|утвержд[её]н\w*|записан\w*|'
+    r'заносит\b[^.!?;\n]{0,135}\bпроект\w*|вписывает\s+название\s+и\s+характеристики)\b', re.I,
+)
+PROJECT_UNCONFIRMED = re.compile(
+    r'\b(?:если|возможно|вчера|ранее)\b|\bне\s+(?:утвержда\w*|утвержд[её]н\w*|записа\w*|заносит|вписывает)\b', re.I,
+)
 ELEMENT_NAMES = {'огн': 'fire', 'холод': 'cold', 'молни': 'lightning', 'гром': 'thunder', 'ядом': 'poison',
                  'магией': 'arcane', 'светом': 'radiant', 'тьмой': 'shadow', 'физическ': 'physical'}
 
@@ -90,6 +98,62 @@ def validate_blueprint(proposal, level):
     return {'kind': kind, 'name': name, 'description': description, 'mechanics': mechanics}
 
 
+def _has_project_name(name, evidence):
+    return (re.search(r'(?<!\w)' + re.escape(key(name)) + r'(?!\w)',
+                         ' '.join(evidence.casefold().replace('ё', 'е').split()))
+            or any(names_match(name, match[1]) for match in QUOTED_NAME.finditer(evidence)))
+
+
+def _project_passages(reply):
+    sentences = list(re.finditer(r'[^.!?;\n]+', reply))
+    for index, sentence in enumerate(sentences):
+        names = list(QUOTED_NAME.finditer(sentence[0]))
+        if len(names) != 1:
+            continue
+        name = names[0][1]
+        nearby = [sentence]
+        for neighbor in sentences[max(0, index - 1):index] + sentences[index + 1:index + 2]:
+            if not any(not names_match(name, quote[1]) for quote in QUOTED_NAME.finditer(neighbor[0])):
+                nearby.append(neighbor)
+        passage = reply[min(row.start() for row in nearby):max(row.end() for row in nearby)].strip()
+        if (len(passage) <= 600 and not PROJECT_UNCONFIRMED.search(sentence[0]) and any(
+                PROJECT_CONFIRMED.search(row[0]) and not PROJECT_UNCONFIRMED.search(row[0]) for row in nearby)):
+            yield name, sentence[0].strip(), passage
+
+
+def narrated_projects(reply, action):
+    """Recover only explicitly recorded, named recipes with visible rules."""
+    requested = [match[1] for match in QUOTED_NAME.finditer(action)]
+    for name, evidence, passage in _project_passages(reply):
+        aliases = [alias for alias in requested if names_match(name, alias)]
+        name = aliases[0] if len(aliases) == 1 else name
+        clean = re.sub(r'[*_`]', '', passage)
+        if re.search(r'\b(?:умени\w*|способност\w*|при[её]м\w*|заклинани\w*)\b', clean, re.I):
+            mechanics = narrated_spell_mechanics(clean)
+            if mechanics:
+                kind = 'spell' if re.search(r'\bзаклинани\w*\b', clean, re.I) else 'ability'
+                yield {'kind': kind, 'name': name, 'mechanics': mechanics, 'evidence': evidence}
+            continue
+        if re.search(r'\b(?:оружи\w*|клин(?:ок|к\w*)|меч\w*|кинжал\w*)\b', clean, re.I):
+            mechanics = _narrated_weapon_mechanics(clean)
+            if mechanics:
+                yield {'kind': 'item', 'name': name, 'mechanics': mechanics, 'evidence': evidence}
+
+
+def reconcile_project_claims(reply, state):
+    """Keep the committed narration consistent with the saved catalogue."""
+    for name, sentence, passage in _project_passages(reply):
+        if recipe_matches(state, name):
+            continue
+        if PROJECT_CONFIRMED.search(sentence):
+            reply = reply.replace(sentence, f'Конструктор пока не подтвердил проект «{name}»', 1)
+        elif PROJECT_CONFIRMED.search(passage):
+            # The nearby rule sentence can stay visible as a proposed design.
+            reply = re.sub(r'(?<!\w)Запись утверждаю\b', 'Запись пока остаётся черновиком', reply,
+                           count=1, flags=re.I)
+    return reply
+
+
 def apply_blueprints(state, proposals, reply):
     catalog = deepcopy(recipes(state))
     reports = []
@@ -102,10 +166,9 @@ def apply_blueprints(state, proposals, reply):
             continue
         try:
             recipe = validate_blueprint(proposal, level)
-            quoted = re.findall(r'[«“"]([^«“»”"\n]{3,100})[»”"]', evidence)
-            normalized = " ".join(evidence.casefold().replace("ё", "е").split())
-            if not re.search(r'(?<!\w)' + re.escape(key(recipe['name'])) + r'(?!\w)', normalized) and not any(
-                    names_match(recipe['name'], name) for name in quoted):
+            if not _has_project_name(recipe['name'], evidence) and not any(
+                    names_match(recipe['name'], name) and evidence in passage
+                    for name, _, passage in _project_passages(reply)):
                 raise ValueError('Название проекта отсутствует в подтверждённой фразе.')
             existing = next((entry for entry in catalog if entry['kind'] == recipe['kind']
                              and names_match(entry['name'], recipe['name'])), None)
@@ -122,7 +185,8 @@ def apply_blueprints(state, proposals, reply):
         except ValueError as error:
             reports.append(f"Проект отклонён: {text(proposal.get('name'), 100) or 'без названия'}. {error}")
     state['constructor'] = catalog
-    return reports
+    return [line for line in reports if not (line.startswith('Проект отклонён: ')
+            and any(line.startswith(f"Проект отклонён: {entry['name']}. ") for entry in catalog))]
 
 
 def apply_character_blueprints(state):
@@ -229,6 +293,14 @@ WEAPON_RULES = re.compile(r'\b(?:правила (?:клинка|оружия|м�
 NAMED_WEAPON_RULES = re.compile(r'\bправила\s+([^.!?\n:]{3,100}?)\s+подтверждены\s*:([^.!?\n]{1,220})', re.I)
 
 
+def _narrated_weapon_mechanics(rules):
+    dice = {match.casefold() for match in WEAPON_DICE.findall(rules) + WEAPON_DAMAGE_LABEL.findall(rules)}
+    stats = {'dex' if value.casefold().startswith('ловкост') else 'str' for value in WEAPON_STAT.findall(rules)}
+    if len(dice) == 1 and len(stats) == 1:
+        return equipment_spec({'slot': 'weapon', 'dice': dice.pop(), 'element': 'physical', 'stat': stats.pop()})
+    return None
+
+
 def equipment_blueprints(world_patches, inventory, reply):
     receipts = list(equipment_receipts(reply))
     if not receipts:
@@ -257,12 +329,8 @@ def equipment_blueprints(world_patches, inventory, reply):
                 rules += ' ' + separate_rules[1]
             elif (named_rules := NAMED_WEAPON_RULES.search(following)) and names_match(name, named_rules[1]):
                 rules += ' ' + named_rules[2]
-        dice = {match.casefold() for match in WEAPON_DICE.findall(rules) + WEAPON_DAMAGE_LABEL.findall(rules)}
-        stats = {'dex' if value.casefold().startswith('ловкост') else 'str' for value in WEAPON_STAT.findall(rules)}
-        if len(dice) == 1 and len(stats) == 1:
-            mechanics = {'slot': 'weapon', 'dice': dice.pop(), 'element': 'physical', 'stat': stats.pop()}
-            if equipment_spec(mechanics):
-                yield {'kind': 'item', 'name': name, 'mechanics': mechanics, 'evidence': evidence}
+        if mechanics := _narrated_weapon_mechanics(rules):
+            yield {'kind': 'item', 'name': name, 'mechanics': mechanics, 'evidence': evidence}
 
 
 def unrecorded_weapon_receipt(state, reply):

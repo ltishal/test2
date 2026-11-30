@@ -570,6 +570,104 @@ class InlineIntegrationTest(unittest.TestCase):
         self.assertEqual((state['gold'], state['xp']), (9, 40))
         self.assertCountEqual([entry['id'] for entry in state['world_entities']], ['smith', 'guard', nora['id']])
 
+    def test_taya_accepts_and_receives_lens_in_one_committed_turn(self):
+        shop = 'Мастерская оружейника Мирона, Каменный Брод'
+        smith = {'id': 'smith', 'kind': 'npc', 'name': 'Мирон', 'role': 'оружейник', 'location': shop}
+        quest = {'id': 'signal-lens', 'name': 'Сигнальная линза', 'status': 'active',
+                 'event_driven': True, 'rewards': {'gold': 7, 'xp': 40}, 'stages': [
+            {'id': 'get', 'text': 'Получить Сигнальную линзу у оружейника Мирона', 'done': False,
+             'condition': {'event': 'receive_item', 'item': 'Сигнальная линза', 'npc_id': 'smith'}},
+            {'id': 'deliver', 'text': 'Доставить линзу Норе', 'done': False,
+             'condition': {'event': 'deliver_item', 'item': 'Сигнальная линза',
+                           'npc': 'Нора', 'location': 'Сигнальная башня'}},
+        ]}
+        action = 'Соглашаюсь выполнить «Сигнальную линзу» и протягиваю ладонь оружейнику Мирону за линзой.'
+        reply = ('— Берусь за «Сигнальную линзу», — подтверждает Мирон и снимает её с верстака. '
+                 '— Отнеси Норе. Мне нужна её подписанная расписка, не просто слово. '
+                 'Он кладёт линзу тебе на ладонь. Поручение принято, первый этап выполнен.')
+        for status, story, expected in (
+                ('offered', reply.replace('Поручение принято, первый этап выполнен.', ''), True),
+                ('active', reply, True),
+                ('offered', reply.replace('на ладонь', 'на верстак'), False),
+                ('offered', reply.replace('Он кладёт линзу тебе на ладонь.',
+                                           'К верстаку подходит Нора. Она кладёт линзу тебе на ладонь.'), False)):
+            with self.subTest(status=status, story=story):
+                self.party = uuid4().hex
+                self.m.PARTIES.create(self.owner, self.party, self.m.DEFAULT_STATE | {
+                    'name': 'Тая', 'race': 'человек', 'class': 'следопыт', 'gold': 2,
+                    'scene': {'location': shop}, 'world_entities': [smith],
+                    'quests': [{**quest, 'status': status}],
+                }, [])
+                self.data.update(party_id=self.party, revision=0, request_id=uuid4().hex,
+                                 action={'content': action})
+                self.stream(story + START + '{}' + END)
+                saved = self.commit()
+                self.assertEqual(self.commit(), saved)
+                state = saved['state']
+                self.assertEqual([item['name'] for item in state['inventory']], ['Сигнальная линза'] if expected else [])
+                self.assertEqual(state['quests'][0]['stages'][0]['done'], expected)
+                self.assertEqual((state['gold'], state['xp']), (2, 0))
+                self.assertNotIn('не подтвердил завершение', saved['messages'][-1]['content'])
+
+    def test_taya_guard_mentioned_at_gate_keeps_id_on_first_visit(self):
+        shop, gate = 'Мастерская оружейника Мирона, Каменный Брод', 'Ворота Каменного Брода'
+        state = {**self.m.DEFAULT_STATE, 'name': 'Тая', 'race': 'человек', 'class': 'следопыт',
+                 'scene': {'location': shop}}
+        intro = ('В мастерской оружейник Мирон показывает линзу. '
+                 'Иара? Нет — у ворот служит другой Мирон, страж.')
+        state = self.m.extract_state([{'role': 'assistant', 'content': intro}], state, inline_delta={})
+        initial_ids = {entry['role']: entry['id'] for entry in state['world_entities']}
+        self.assertEqual(set(initial_ids), {'страж', 'оружейник'})
+        self.assertEqual(next(entry['location'] for entry in state['world_entities']
+                              if entry['role'] == 'страж'), 'Ворота')
+        story = ('До ворот Каменного Брода ты добираешься за четыре минуты. '
+                 'У прохода дежурит Мирон-страж — тот самый, что служит у ворот, не оружейник из мастерской.')
+        state = self.m.extract_state([{'role': 'assistant', 'content': story}], state, inline_delta={
+            'scene': {'location': gate}, 'world_entities': [
+                {'kind': 'npc', 'role': 'страж', 'name': 'Мирон', 'location': gate,
+                 'evidence': 'У прохода дежурит Мирон-страж'},
+            ],
+        })
+        roster = [(entry['role'], entry['location'], entry['id']) for entry in state['world_entities']]
+        self.assertCountEqual(roster, [('страж', gate, initial_ids['страж']),
+                                       ('оружейник', shop, initial_ids['оружейник'])])
+
+    def test_taya_projects_match_confirmed_narration_without_exact_delta_quote(self):
+        weapon = ('Мирон помечает параметры. — Лёгкое оружие, рубящий урон, атака от Ловкости. '
+                  'Такой чертёж утверждаю. **Чертёж «Клинок Брода» утверждён.** '
+                  'Оружие не изготовлено и не передано; оплаты не было.')
+        rules = {'slot': 'weapon', 'dice': '1d6', 'element': 'physical', 'stat': 'dex'}
+        ability = ('Он заносит **«Искру Брода»** в черновик проекта умения: '
+                   '**1d4 урона молнией, расход 1 маны, перезарядка два раунда**. '
+                   'Это только проект — Тая не изучила умение.')
+        weapon_without_delta = ('Мирон вписывает название и характеристики в одну строку. — Теперь ясно: '
+                                '**«Клинок Брода» — лёгкое оружие, 1d6 рубящего урона, атака от Ловкости. '
+                                'Запись утверждаю.**')
+        before = {**self.m.DEFAULT_STATE, 'name': 'Тая', 'race': 'человек', 'class': 'следопыт'}
+        for reply, delta in (
+                (weapon, {'blueprints': [{'kind': 'item', 'name': 'Клинок Брода', 'mechanics': rules,
+                                         'evidence': 'Такой чертёж утверждаю.'}]}),
+                (weapon_without_delta, {})):
+            with self.subTest(reply=reply):
+                first = self.m.extract_state([{'role': 'user', 'content': 'Прошу чертёж «Клинок Брода».'},
+                    {'role': 'assistant', 'content': reply}], before, inline_delta=delta)
+                self.assertEqual(first['constructor'][0]['mechanics'], rules)
+                self.assertEqual(first['inventory'], [])
+                second = self.m.extract_state([{'role': 'user', 'content': 'Прошу записать умение «Искра Брода».'},
+                    {'role': 'assistant', 'content': ability}], first, inline_delta={})
+                self.assertEqual({row['name'] for row in second['constructor']}, {'Клинок Брода', 'Искра Брода'})
+                self.assertEqual(second['abilities'], [])
+                learned, message = self.m._engine_command(second, '/learn Искра Брода', None)
+                self.assertIn('Изучено', message)
+                self.assertEqual(learned['abilities'][0]['mechanics']['cooldown'], 2)
+
+    def test_unsaved_weapon_confirmation_is_corrected_in_committed_chat(self):
+        story = 'Мирон осматривает чертёж. Чертёж «Клинок Брода» утверждён.'
+        self.stream(story + START + '{}' + END)
+        saved = self.commit()
+        self.assertEqual(saved['state']['constructor'], [])
+        self.assertIn('Конструктор пока не подтвердил проект', saved['messages'][-1]['content'])
+
     def test_browser_lens_replay_recovers_npc_id_and_written_proof(self):
         shop, gate, tower = 'Мастерская оружейника Мирона', 'Ворота Каменного Брода', 'Сигнальная башня'
         smith = {'id': 'actual-smith', 'kind': 'npc', 'name': 'Мирон', 'role': 'оружейник', 'location': shop}

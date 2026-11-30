@@ -159,7 +159,8 @@ def merge_entities(state, proposals, reply, *, previous_scene=None):
         name = text(patch.get('name'),160)
         kind = patch.get('kind')
         if kind == 'npc' or by_id.get(entity_id, {}).get('kind') == 'npc':
-            location_evidence = sighting_location(evidence, scene_location, (patch.get('location'),))
+            known_locations = [e.get('location') for e in result if e.get('kind') == 'npc']
+            location_evidence = sighting_location(evidence, scene_location, (patch.get('location'), *known_locations))
             if location_evidence:
                 patch = {**patch, 'location': location_evidence}
         location = key(patch.get('location') or scene_location)
@@ -194,6 +195,8 @@ def merge_entities(state, proposals, reply, *, previous_scene=None):
                 same = [e for e in matches if key(e.get('location')) == location]
                 unknown = [e for e in matches if not key(e.get('location'))]
                 matches = same or (unknown if len(matches)==1 else [])
+            if kind == 'npc' and proposed_role:
+                matches = [e for e in matches if not entry_roles(e) or proposed_role in entry_roles(e)]
             if not matches and location and kind in ('creature', 'npc') and not patch.get('new_entity'):
                 position = encounter_position(name)
                 if position:
@@ -388,13 +391,16 @@ def local_npcs_by_title(entities, name, location):
         return []
     matches = []
     for entry in entities:
-        if entry.get('kind') != 'npc' or key(entry.get('location')) != location:
+        saved_location = key(entry.get('location'))
+        if entry.get('kind') != 'npc' or not (
+                saved_location == location or generic_sighting_place(saved_location, location)):
             continue
         aliases = [npc_title_and_name(alias) for alias in entity_names(entry)]
         if any(alias_name == bare and (alias_role == role or role in entry_roles(entry))
                for alias_role, alias_name in aliases):
             matches.append(entry)
-    return matches
+    exact = [entry for entry in matches if key(entry.get('location')) == location]
+    return exact or matches
 
 
 # Match explicit places in a sighting clause. Keep broader scene labels when they agree.
@@ -404,14 +410,18 @@ SIGHTING_PLACES = {
 }
 
 
+def generic_sighting_place(saved_location, location):
+    return saved_location in SIGHTING_PLACES and location.startswith(saved_location + ' ')
+
+
 def sighting_location(clause, scene_location, known_locations=()):
     for stem, (pattern, label) in SIGHTING_PLACES.items():
         matched = re.search(r'\b' + pattern, clause, re.I)
         if not matched:
             continue
-        prefix = clause[:matched.start()].strip()
+        prefix = re.sub(r'^\s*(?:нет\s*[—–-]|[—–-])\s*$', '', clause[:matched.start()], flags=re.I).strip()
         if prefix and not re.search(
-                r'\b(?:стоит|дежурит|оста[её]тся|работает|встреча\w*|видишь|занят\w*)\b'
+                r'\b(?:стоит|дежурит|служит|оста[её]тся|работает|встреча\w*|видишь|занят\w*)\b'
                 r'[^,;]{0,36}$', prefix, re.I):
             continue
         if re.search(r'\b(?:если|возможно|говорит|сказал|якобы|не)\b', prefix, re.I):
@@ -421,14 +431,20 @@ def sighting_location(clause, scene_location, known_locations=()):
         if suffix and not (NPC_NAME_TITLE.match(remainder.lstrip()) or ROLE_NAME_REVERSED.match(remainder.lstrip())
                            or ROLE_NAME.match(remainder.lstrip())):
             return label + suffix[0]
-        for known in (scene_location, *known_locations):
-            if key(known).startswith(stem):
-                return known
+        if key(scene_location).startswith(stem):
+            return scene_location
+        known = {key(value): value for value in known_locations if key(value).startswith(stem)}
+        concrete = {name: value for name, value in known.items() if name != stem}
+        if len(concrete) == 1:
+            return next(iter(concrete.values()))
+        if len(known) == 1:
+            return next(iter(known.values()))
         # A named compound such as «Мастерская Кедровой Гавани» gives the shared site.
         site = re.fullmatch(r'(?:Мастерская|Ворота)((?: [А-ЯЁ][а-яё-]+){1,3})', scene_location or '')
         if site:
             return label + site[1]
-        if not scene_location:
+        if not scene_location or (stem == 'ворота' and re.search(
+                r'\b(?:служит|дежурит|стоит|встреча\w*)\b', clause, re.I)):
             return label
     return None
 
@@ -441,8 +457,9 @@ def restore_scene_people(entities, scene, reply, previous_scene=None, hero_name=
         location = previous_scene['location']
     clean = re.sub(r'[*_`]', '', reply)
     found = []
+    known_locations = [entry.get('location') for entry in entities if entry.get('kind') == 'npc']
     for clause in re.split(r'[.!?;\n]+', clean):
-        place = sighting_location(clause, location)
+        place = sighting_location(clause, location, known_locations)
         for pattern, role_index, name_index in (
                 (ROLE_NAME, 1, 2), (ROLE_NAME_REVERSED, 2, 1), (NPC_NAME_TITLE, 2, 1)):
             found.extend((m[role_index], m[name_index], place, clause) for m in pattern.finditer(clause)
@@ -473,15 +490,17 @@ def restore_scene_people(entities, scene, reply, previous_scene=None, hero_name=
         named = [entry for entry in entities if entry.get('kind') == 'npc'
                  and any(npc_title_and_name(alias)[1] == key(name) for alias in entity_names(entry))]
         local = [entry for entry in named
-                 if not destination or key(entry.get('location')) in ('', key(destination))]
+                 if not destination or key(entry.get('location')) in ('', key(destination))
+                 or generic_sighting_place(key(entry.get('location')), key(destination))]
         if remote_name_claim(entities, name, key(destination), reply):
             continue
         same_role = [entry for entry in named if role in entry_roles(entry)
                      or any(npc_title_and_name(alias)[0] == role for alias in entity_names(entry))]
         matching = [entry for entry in same_role if entry in local]
         if matching:
-            if place and len(matching) == 1 and not matching[0].get('location'):
-                matching[0]['location'] = place
+            if len(matching) == 1 and (not matching[0].get('location') or generic_sighting_place(
+                    key(matching[0].get('location')), key(destination))):
+                matching[0]['location'] = destination
             continue
         # A turn may end at a different place than the conversation it describes.
         # A name and role alone do not establish a new encounter or relocation.
