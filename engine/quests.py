@@ -11,7 +11,7 @@ from engine.world import entry_roles, key, npc_title_and_name, records
 
 
 NPC_EVENTS = {
-    "receive_item": r"вруч\w*|переда\w*|отда\w*|протягива\w*|получ[аи]\w*|вкладыва\w*",
+    "receive_item": r"вруча\w*|вручил[аи]?|переда[её]т|передал[аи]?|отда[её]т|отдал[аи]?|протягива\w*|протянул[аи]?|получа\w*|получил[аи]?|вкладыва\w*|вложил[аи]?",
     "deliver_item": r"принима\w*|приня\w*|забира\w*|получи\w*|переда\w*|вруча\w*",
     "present_item": r"сверя\w*|проверя\w*|осматрива\w*|подтвержда\w*|предъявля\w*",
     "report": r"принима\w*|подтвержда\w*|выслушива\w*|докладыва\w*",
@@ -19,10 +19,15 @@ NPC_EVENTS = {
 EVENT_TYPES = {*NPC_EVENTS, "visit", "check_passed", "defeat"}
 UNCONFIRMED = re.compile(r"\b(?:если|возможно|якобы|мог\w*|уже)\b|\bне\s+(?:прин\w*|вруч\w*|перед\w*|провер\w*|подтверд\w*)", re.I)
 ACCEPT_INTENT = re.compile(r"\b(?:принимаю|соглашаюсь|берусь)\b", re.I)
+HAND_DESTINATION = r"(?:тебе|вам|в (?:(?:твою|вашу) )?(?:протянутую )?(?:руку|ладонь)|в (?:твои|ваши) руки)"
 ACCEPT_CONFIRMATION = re.compile(
     r"\b(?:поручение|задание|квест)\b[^.!?;\n]{0,130}\bпринят(?:о)?\b|"
     r"\b(?:подтвержда\w*|принима\w*)\s+(?:тво[её]\s+)?согласие\b|\bдоговорились\b|"
     r"\b(?:поручение|задание|квест)\s+за\s+(?:вами|тобой)\b", re.I,
+)
+QUEST_COMPLETION = re.compile(
+    r"\b(?:(?:квест|поручение|задание)\b[^.!?;\n]{0,100}\b(?:закрыт[оа]?|заверш[её]н[оа]?|выполнен[оа]?|сдан[оа]?)"
+    r"|(?:все\s+)?(?:\d+|два|три|четыре)\s+этапа\s+выполнены)\b", re.I,
 )
 
 
@@ -65,8 +70,12 @@ def active_quest_items(quests):
 def _mentioned(label, evidence):
     words = re.findall(r"[а-яa-z]{3,}", key(label))
     content = evidence.casefold().replace("ё", "е")
-    return bool(words) and all(re.search(r"\b" + re.escape(word[:-1] if len(word) > 3 else word) + r"[а-яa-z]{0,4}\b",
-                                         content) for word in words)
+    stems = [re.sub(r"(?<=\w{4})(?:ая|яя|ую|юю|ой|ей|ого|его|ому|ему|ый|ий|ое|ее)$", "", word)
+             for word in words]
+    return bool(words) and all(re.search(
+        r"\b" + re.escape(stem[:-1] if stem == word and len(word) > 3 else stem) + r"[а-яa-z]{0,4}\b",
+        content,
+    ) for word, stem in zip(words, stems))
 
 
 def _item_mentioned(name, evidence, managed):
@@ -74,23 +83,28 @@ def _item_mentioned(name, evidence, managed):
         return True
     if not key(name):
         return False
-    head = key(name).split()[0]
+    words = key(name).split()
+    head = words[1] if len(words) >= 2 and words[0].endswith(("ый", "ая", "ое", "ий", "яя", "ее")) else words[0]
     return _mentioned(head, evidence) and sum(_mentioned(head, label) for label in managed) == 1
 
 
 STORY_INTENT = {
-    "receive_item": r"принимаю|беру|забираю|получаю|протягиваю",
+    "receive_item": r"принимаю|беру|забираю|получаю|протягиваю|прошу",
     "deliver_item": r"передаю|вручаю|отдаю|доставляю",
     "present_item": r"показываю|предъявляю|сдаю",
     "report": r"докладываю|рассказываю|сообщаю|отчитываюсь",
 }
 
 
-def _story_matches(condition, stage_text, action, clause, hero_name):
+def _story_matches(condition, stage_text, action, clause, hero_name, managed):
     kind = condition["event"]
     intent = STORY_INTENT.get(kind)
     if (not intent or not re.search(r"\b(?:" + intent + r")\b", action, re.I)
-            or re.search(r"\b(?:если\s+|не\s+(?:" + intent + r")\b)", action, re.I)
+            or re.search(r"\bне\s+(?:" + intent + r")\b", action, re.I)
+            or (re.search(r"\bесли\b", action, re.I) and (
+                kind != "deliver_item" or not re.search(
+                    r"\bесли\b[^.!?;]{0,70}\b(?:у меня|в (?:сумке|рюкзаке|инвентаре))\b[^.!?;]{0,30},",
+                    action, re.I) or re.search(r"\b(?:нет|не)\b", action, re.I)))
             or UNCONFIRMED.search(clause)
             or re.search(r"\bне\s+(?:" + NPC_EVENTS[kind] + r")\b", clause, re.I)
             or not re.search(r"\b(?:" + NPC_EVENTS[kind] + r")\b", clause, re.I)):
@@ -103,13 +117,13 @@ def _story_matches(condition, stage_text, action, clause, hero_name):
                 and not re.search(r"\bне\b", clause, re.I))
     if kind == "receive_item":
         handoff = re.search(r"\b(?:" + NPC_EVENTS[kind] + r")\b(.*)", clause, re.I)
-        if not (re.search(r"\b(?:тебе|вам|в тво[ию] (?:руки|ладонь))\b", handoff[1], re.I)
+        if not (re.search(r"\b" + HAND_DESTINATION + r"\b", handoff[1], re.I)
                 or _mentioned(hero_name, handoff[1])):
             return False
     if kind == "deliver_item" and not re.search(
             r"\b(?:принима\w*|приня\w*|забира\w*|получи\w*|переда[её]шь|вручаешь)\b", clause, re.I):
         return False
-    return _mentioned(key(condition["item"]).split()[0], action)
+    return _item_mentioned(condition["item"], action, managed)
 
 
 def _quest_location(label, state, locations):
@@ -152,16 +166,25 @@ def _new_delivery_recipient(state, condition, action, evidence, scene_location, 
             **({"role": next(iter(roles))} if roles else {})}
 
 
-def _participant(state, condition, proposal, evidence, locations):
+def _participant(state, condition, proposal, evidence, locations, stage_text):
+    roster = [npc for npc in records(state) if npc.get("kind") == "npc"]
+    known_ids = {npc["id"] for npc in roster}
+    stored_id = condition.get("npc_id")
+    # Model-generated aliases cannot stand in for a server ID. Recover old
+    # conditions only when the original stage names a unique local NPC.
+    unresolved_id = stored_id and stored_id not in known_ids
+    if unresolved_id and not condition.get("npc") and not condition.get("location"):
+        return ""
     npc_id = _value(proposal, "npc_id")
     location = _quest_location(condition.get("location") or proposal.get("location"), state, locations)
     expected_roles = entry_roles({"role": condition.get("role")}) if condition.get("role") else set()
     if location and location not in locations:
         return ""
-    candidates = [npc for npc in records(state) if npc.get("kind") == "npc"
-                  and key(npc.get("location")) in locations
+    candidates = [npc for npc in roster if key(npc.get("location")) in locations
                   and (not location or key(npc.get("location")) == location)
-                  and (not condition.get("npc_id") or npc["id"] == condition["npc_id"])
+                  and (not stored_id or unresolved_id or npc["id"] == stored_id)
+                  and (not unresolved_id or condition.get("npc")
+                       or _mentioned(npc_title_and_name(npc["name"])[1], stage_text))
                   and (not condition.get("npc") or npc_title_and_name(npc["name"])[1]
                        == npc_title_and_name(condition["npc"])[1])
                   and (not npc_title_and_name(condition.get("npc"))[0]
@@ -172,7 +195,7 @@ def _participant(state, condition, proposal, evidence, locations):
     npc = candidates[0]
     location = key(npc.get("location"))
     if npc_id:
-        if npc["id"] != npc_id:
+        if npc["id"] != npc_id and not (unresolved_id and stored_id == npc_id):
             return ""
     elif proposal.get("npc") or proposal.get("location"):
         if (npc_title_and_name(proposal.get("npc"))[1] != npc_title_and_name(npc["name"])[1]
@@ -186,17 +209,69 @@ def _participant(state, condition, proposal, evidence, locations):
     roles = entry_roles(npc)
     if any(_mentioned(role, evidence) for other in homonyms for role in entry_roles(other) - roles):
         return ""
-    if proposal.get("_from_story") and homonyms:
+    if (proposal.get("_from_story") or unresolved_id) and homonyms:
         action = proposal.get("_action", "")
         if (any(_mentioned(role, action) for other in homonyms for role in entry_roles(other) - roles)
                 or not any(_mentioned(role, evidence) or _mentioned(role, action) for role in roles)):
             return ""
     matched = _mentioned(npc_title_and_name(npc["name"])[1], evidence) and (
         not any(key(other.get("location")) == location for other in homonyms)
-        or any(_mentioned(role, evidence) or (proposal.get("_from_story") and _mentioned(role, proposal["_action"]))
+        or any(_mentioned(role, evidence) or _mentioned(role, proposal.get("_action", ""))
                for role in roles)
     )
     return npc_id if matched else ""
+
+
+def _record_quest_receipt(inventory, owned, name):
+    item_key = key(name)
+    if not any(isinstance(row, dict) and key(row.get("name")) == item_key for row in inventory):
+        inventory.append({"id": uuid4().hex, "name": name, "quantity": 1})
+    owned[item_key] = max(1, owned.get(item_key, 0))
+
+
+def _clear_pending_document(state, sender_id, name, managed):
+    sender = next((npc for npc in records(state) if npc["id"] == sender_id), None)
+    if not sender or not isinstance(sender.get("description"), str):
+        return
+    parts = re.split(r"(?<=[.!?])\s+|;\s*", sender["description"])
+    remaining = [part for part in parts if not (
+        _item_mentioned(name, part, managed)
+        and re.search(r"\bне\s+(?:напис\w*|выда\w*|переда\w*)\b", part, re.I))]
+    if remaining != parts:
+        sender["description"] = " ".join(remaining)
+
+
+def _record_delivery_proof(state, quest, stage, action, clause, previous_clause, locations,
+                           managed, inventory, owned):
+    """A delivery can require a receipt without listing its collection as a separate stage."""
+    condition = stage["condition"]
+    if condition["event"] != "present_item" or owned.get(key(condition["item"])):
+        return
+    index = quest["stages"].index(stage)
+    if not index:
+        return
+    delivery = quest["stages"][index - 1]
+    if not delivery["done"] or delivery["condition"]["event"] != "deliver_item":
+        return
+    sender_id = (delivery.get("event") or {}).get("npc_id")
+    if not sender_id:
+        return
+    name = condition["item"]
+    receipt = {**delivery["condition"], "npc_id": sender_id, "event": "receive_item", "item": name}
+    if not _story_matches(receipt, stage["text"], action, clause, state.get("name"), managed):
+        return
+    evidence = clause
+    if re.match(r"^\s*(?:она|он)\b", clause, re.I):
+        evidence = previous_clause + " " + clause
+    transfer = re.search(r"\b(?:" + NPC_EVENTS["receive_item"] + r")\b(.*)", clause, re.I)
+    if (transfer and (_item_mentioned(name, transfer[1], managed)
+                      or (_item_mentioned(name, clause, managed)
+                          and re.search(r"\b(?:документ|расписк|квитанц)\w*\b", transfer[1], re.I)))
+            and _participant(state, receipt, {"_from_story": True, "_action": action},
+                             evidence, locations, delivery["text"])):
+        _record_quest_receipt(inventory, owned, name)
+        stage["proof_receipt"] = {"npc_id": sender_id, "evidence": clause}
+        _clear_pending_document(state, sender_id, name, managed)
 
 
 def apply_quest_events(state, previous_inventory, proposals, action, reply, result, npc_outcome, *,
@@ -221,7 +296,8 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
         count = item.get("quantity", 1) if isinstance(item, dict) else 1
         if name and type(count) is int and count > 0:
             owned[name] = owned.get(name, 0) + count
-    clauses = [match.group().strip() for match in re.finditer(r"[^.!?;\n]+", reply) if match.group().strip()]
+    spans = [match for match in re.finditer(r"[^.!?;\n]+", reply) if match.group().strip()]
+    clauses = [match.group().strip() for match in spans]
     offered = [quest for quest in quests.values() if quest["status"] == "offered"
                and quest["id"] in previous_ids and _mentioned(quest["name"], action)]
     explicit_accept = ACCEPT_INTENT.search(action) and not re.search(
@@ -234,10 +310,16 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
                 proposals.insert(0, {"quest_id": offered[0]["id"], "event": "accept", "evidence": clause})
                 break
     before = {quest["id"]: (quest["status"], quest.get("current_stage", 0)) for quest in quests.values()}
+    attempted = {event["quest_id"] for event in proposals if isinstance(event.get("quest_id"), str)}
+    attempted.update(quest["id"] for quest in offered if explicit_accept)
+    claimed = {quest["id"] for quest in quests.values()
+               if _mentioned(quest["name"], action) and QUEST_COMPLETION.search(reply)}
+    attempted.update(claimed)
 
     def story_events():
         # Each quote may advance only one unambiguous pending stage.
-        for clause in clauses:
+        for index, clause in enumerate(clauses):
+            previous_clause = clauses[index - 1] if index else ""
             matches = []
             for quest in quests.values():
                 if quest["id"] not in previous_ids or quest["status"] != "active":
@@ -246,18 +328,28 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
                 if not stage:
                     continue
                 condition = stage["condition"]
-                if not _story_matches(condition, stage["text"], action, clause, state.get("name")):
+                _record_delivery_proof(state, quest, stage, action, clause, previous_clause,
+                                       locations, managed, inventory, owned)
+                if not _story_matches(condition, stage["text"], action, clause, state.get("name"), managed):
                     continue
-                participant = _participant(state, condition, {"_from_story": True, "_action": action}, clause, locations)
+                attempted.add(quest["id"])
+                evidence = clause
+                if (index and condition["event"] == "deliver_item"
+                        and not _item_mentioned(condition["item"], clause, managed)
+                        and _item_mentioned(condition["item"], previous_clause, managed)
+                        and re.match(r"^[«*]*\s*(?:ты\s+)?(?:переда[её]шь|вручаешь)\s+(?:е[её]|его)\b", clause, re.I)):
+                    evidence = reply[spans[index - 1].start():spans[index].end()].strip()
+                participant = _participant(state, condition, {"_from_story": True, "_action": action},
+                                           clause, locations, stage["text"])
                 recipient = None if participant else _new_delivery_recipient(
                     state, condition, action, clause, scene_location, locations,
                 )
                 if participant or recipient:
-                    matches.append((quest, stage, recipient))
+                    matches.append((quest, stage, recipient, evidence))
             if len(matches) == 1:
-                quest, stage, recipient = matches[0]
+                quest, stage, recipient, evidence = matches[0]
                 yield {"quest_id": quest["id"], "stage_id": stage["id"], "event": stage["condition"]["event"],
-                       "evidence": clause, "item": stage["condition"].get("item"), "_from_story": True,
+                       "evidence": evidence, "item": stage["condition"].get("item"), "_from_story": True,
                        "_action": action, "_new_recipient": recipient}
 
     for event in chain(proposals, story_events()):
@@ -296,7 +388,7 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
         npc_id = ""
         new_recipient = event.get("_new_recipient")
         if event_type in NPC_EVENTS:
-            npc_id = _participant(state, condition, event, evidence, locations)
+            npc_id = _participant(state, condition, {**event, "_action": action}, evidence, locations, stage["text"])
             if (not (npc_id or new_recipient)
                     or not re.search(r"\b(?:" + NPC_EVENTS[event_type] + r")\b", evidence, re.I)):
                 continue
@@ -318,9 +410,11 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
                 continue
             items = [row for row in inventory if isinstance(row, dict) and key(row.get("name")) == item_key]
             if event_type == "receive_item":
-                if not items:
-                    inventory.append({"id": uuid4().hex, "name": item_name, "quantity": 1})
-                owned[item_key] = max(1, owned.get(item_key, 0))
+                _record_quest_receipt(inventory, owned, item_name)
+                if any(next_stage["condition"]["event"] == "present_item"
+                       and key(next_stage["condition"].get("item")) == item_key
+                       for next_stage in quest["stages"] if not next_stage["done"]):
+                    _clear_pending_document(state, npc_id, item_name, managed)
             elif not owned.get(item_key):
                 continue
             elif event_type == "deliver_item":
@@ -336,18 +430,18 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
             npc_id = uuid4().hex
             state.setdefault("world_entities", []).append({**new_recipient, "id": npc_id})
         if npc_id:
-            condition.setdefault("npc_id", npc_id)
+            condition["npc_id"] = npc_id
         stage["done"] = True
         stage["event"] = {"type": event_type, "evidence": evidence.strip(),
                           **({"npc_id": npc_id} if npc_id else {})}
         quest["current_stage"] = sum(stage["done"] for stage in quest["stages"])
         if not quest_steps_open(quest):
             quest["status"] = "completed"
-    attempted = {event["quest_id"] for event in proposals if isinstance(event.get("quest_id"), str)}
-    attempted.update(quest["id"] for quest in offered if explicit_accept)
     return [f"Квест «{quest['name']}» без изменений: не подтверждён переход или текущий этап."
+            + (f" Текущий этап: {pending['text'].rstrip('.')}." if (
+                pending := next((stage for stage in quest["stages"] if not stage["done"]), None)) else "")
             for quest in quests.values() if quest["id"] in attempted
-            and before[quest["id"]] == (quest["status"], quest.get("current_stage", 0))
+            and (quest["id"] in claimed or before[quest["id"]] == (quest["status"], quest.get("current_stage", 0)))
             and quest["status"] in {"offered", "active"}]
 
 

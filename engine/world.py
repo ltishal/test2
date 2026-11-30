@@ -291,6 +291,9 @@ NPC_OTHER_ROLE = re.compile(
     rf'\b(?i:другим) ({PERSON_NAME})\s*[—–]\s*(?i:оружейником)\b'
 )
 NPC_NAME_TITLE = re.compile(rf'\b({PERSON_NAME})-({ROLE_WORD})\b')
+NPC_INTRODUCED_ROLE = re.compile(
+    rf'\b(?i:представляется)\s+([А-ЯЁ][а-яё-]{{2,30}})\s*[—–-]\s*(?i:это)\s+({ROLE_WORD})\b'
+)
 NPC_DELIVERY = re.compile(
     rf'(?:^|(?<=[.!?])\s+)((?:На|В|У) [а-яё-]+(?: [а-яё-]+){{0,5}}) '
     rf'({PERSON_NAME}) (?i:(?:оказывается на месте и )?принимает (?:письмо|посылку|доставку))\b'
@@ -444,6 +447,11 @@ def restore_scene_people(entities, scene, reply, previous_scene=None, hero_name=
                 (ROLE_NAME, 1, 2), (ROLE_NAME_REVERSED, 2, 1), (NPC_NAME_TITLE, 2, 1)):
             found.extend((m[role_index], m[name_index], place, clause) for m in pattern.finditer(clause)
                          if not re.search(r'\bне\s*$', clause[:m.start()], re.I))
+        for match in NPC_INTRODUCED_ROLE.finditer(clause):
+            # «Представляется Мироном — это страж ...» uses the instrumental.
+            if not re.search(r'\b(?:не|если|возможно)\b', clause[:match.start()], re.I):
+                base = re.sub(r'(?<=\w{3})ом$', '', match[1], flags=re.I)
+                found.append((match[2], base, place, clause))
         for match in NPC_OTHER_ROLE.finditer(clause):
             names = {name for _, name, _, _ in found if re.fullmatch(name_forms(name) or '(?!)', key(match[1]))}
             if len(names) == 1:

@@ -5,6 +5,9 @@ from campaign import formula_key
 from engine.world import key, records
 
 ELEMENTS = {'physical','fire','cold','lightning','poison','arcane','radiant','shadow'}
+PHYSICAL_DAMAGE = {
+    'slashing', 'piercing', 'bludgeoning', 'рубящий', 'колющий', 'дробящий', 'физический',
+}
 WEAPONS = {'кинжал':'1d4','посох':'1d6','боевой посох':'1d6','короткий меч':'1d6', 'длинный меч':'1d8','двуручный меч':'2d6','длинный лук':'1d8', 'короткий лук':'1d6', 'лук':'1d6',
            'легкий арбалет':'1d8', 'тяжелый арбалет':'1d10', 'арбалет':'1d8'}
 ARMOR = {'кожаная броня':11,'кожаный доспех':11,'клепаная кожа':12,'чешуйчатый доспех':14,'кольчуга':16,'латы':18}
@@ -19,8 +22,14 @@ def equipment_spec(raw):
         if not parts or parts[0] > 4 or parts[1] > 12 or parts[2] or not -3 <= parts[4] <= 6:
             return None
         if parts[0]*parts[1]+parts[4] > 36: return None
-        element = raw.get('element','physical')
-        if not isinstance(element,str) or element not in ELEMENTS: return None
+        element = raw.get('element', 'physical')
+        if not isinstance(element, str):
+            return None
+        element = key(element)
+        if element in PHYSICAL_DAMAGE:
+            element = 'physical'
+        if element not in ELEMENTS:
+            return None
         stat = raw.get('stat','str')
         if stat not in ('str','dex','int','wis','cha'): return None
         ammo = raw.get('ammo')

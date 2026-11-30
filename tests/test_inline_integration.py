@@ -570,6 +570,100 @@ class InlineIntegrationTest(unittest.TestCase):
         self.assertEqual((state['gold'], state['xp']), (9, 40))
         self.assertCountEqual([entry['id'] for entry in state['world_entities']], ['smith', 'guard', nora['id']])
 
+    def test_browser_lens_replay_recovers_npc_id_and_written_proof(self):
+        shop, gate, tower = 'Мастерская оружейника Мирона', 'Ворота Каменного Брода', 'Сигнальная башня'
+        smith = {'id': 'actual-smith', 'kind': 'npc', 'name': 'Мирон', 'role': 'оружейник', 'location': shop}
+        lens, proof = 'Сигнальная линза', 'Расписка Норы'
+        quest = {'id': 'signal-lens', 'name': lens, 'status': 'offered',
+                 'rewards': {'gold': 7, 'xp': 40}, 'stages': [
+            {'text': 'Получить сигнальную линзу у оружейника Мирона', 'condition': {
+                'event': 'receive_item', 'npc_id': 'npc_miron_weaponsmith', 'item': lens, 'location': shop}},
+            {'text': 'Доставить сигнальную линзу смотрительнице Норе', 'condition': {
+                'event': 'deliver_item', 'npc_id': 'npc_nora_tower', 'item': lens, 'location': tower}},
+            {'text': 'Вернуться к оружейнику Мирону с распиской Норы', 'condition': {
+                'event': 'present_item', 'npc_id': 'npc_miron_weaponsmith', 'item': proof, 'location': shop}},
+        ]}
+        self.party = uuid4().hex
+        self.m.PARTIES.create(self.owner, self.party, self.m.DEFAULT_STATE | {
+            'name': 'Ирина', 'race': 'человек', 'class': 'следопыт', 'gold': 2,
+            'scene': {'location': shop}, 'world_entities': [smith],
+        }, [])
+        self.data.update(party_id=self.party)
+
+        def play(action, story, delta=None):
+            self.data.update(action={'content': action}, request_id=uuid4().hex)
+            self.stream(story + START + json.dumps(delta or {}, ensure_ascii=False) + END)
+            saved = self.commit()
+            self.assertEqual(saved, self.commit())
+            self.data.update(revision=saved['revision'])
+            return saved
+
+        play('Слушаю условия.', 'Мирон предлагает поручение «Сигнальная линза».', {'quests': [quest]})
+        saved = play('Соглашаюсь выполнить «Сигнальную линзу» и протягиваю ладонь оружейнику Мирону за линзой.',
+                     'Мирон коротко кивает и вкладывает в твою ладонь Сигнальную линзу. Поручение принято.')
+        state = saved['state']
+        self.assertEqual([row['name'] for row in state['inventory']], [lens])
+        self.assertEqual(state['quests'][0]['stages'][0]['condition']['npc_id'], smith['id'])
+
+        saved = play('Иду к воротам и знакомлюсь со стражем.',
+                     'У ворот тебя останавливает стражник. Он представляется Мироном — это страж у ворот, не оружейник.',
+                     {'scene': {'location': gate}})
+        mirons = {row['role']: row['id'] for row in saved['state']['world_entities'] if row['name'] == 'Мирон'}
+        self.assertEqual(set(mirons), {'страж', 'оружейник'})
+        self.assertNotEqual(mirons['страж'], mirons['оружейник'])
+
+        saved = play('Иду до сигнальной башни. Если линза у меня, передаю её смотрительнице Норе.',
+                     'Смотрительница Нора встречает тебя у входа. Сигнальная линза при тебе. Передаёшь её Норе.',
+                     {'scene': {'location': tower}})
+        state = saved['state']
+        self.assertEqual(state['quests'][0]['current_stage'], 2)
+        self.assertEqual(state['inventory'], [])
+        self.assertEqual((state['gold'], state['xp']), (2, 0))
+
+        saved = play('Прошу Нору написать расписку сейчас.',
+                     'Нора говорит, что позже напишет расписку. Пока её у тебя нет.',
+                     {'world_entities': [{'kind': 'npc', 'name': 'Нора', 'location': tower,
+                      'description': 'Смотрительница башни; расписку пока не написала.',
+                      'evidence': 'Нора говорит, что позже напишет расписку.'}]})
+        self.assertEqual(saved['state']['inventory'], [])
+        saved = play('Прошу Нору вручить расписку сейчас.',
+                     'Нора заполняет расписку и протягивает тебе руку.')
+        self.assertEqual(saved['state']['inventory'], [])
+        saved = play('Показываю расписку оружейнику Мирону и сдаю поручение «Сигнальная линза».',
+                     'Оружейник Мирон сверяет расписку Норы. Поручение закрыто.',
+                     {'scene': {'location': shop}})
+        self.assertEqual((saved['state']['gold'], saved['state']['xp']), (2, 0))
+        self.assertNotIn('Поручение закрыто', saved['messages'][-1]['content'])
+        self.assertIn('Текущий этап', saved['messages'][-1]['resolution'])
+
+        saved = play('Прошу Нору написать расписку сейчас.',
+                     'Нора достаёт из ящика лист и чернильницу. Она заполняет расписку и протягивает тебе подписанный документ.',
+                     {'scene': {'location': tower}})
+        self.assertEqual([row['name'] for row in saved['state']['inventory']], [proof])
+        nora = next(row for row in saved['state']['world_entities'] if row['name'] == 'Нора')
+        self.assertNotIn('пока не написала', nora['description'])
+
+        saved = play('Показываю расписку оружейнику Мирону и сдаю поручение «Сигнальная линза».',
+                     'Мирон сверяет подпись и отметку на расписке Норы. Поручение закрыто.',
+                     {'scene': {'location': shop}})
+        self.assertEqual(saved['state']['quests'][0]['status'], 'completed')
+        self.assertEqual((saved['state']['gold'], saved['state']['xp']), (9, 40))
+        saved = play('Уточняю, закрыто ли поручение.', 'Мирон подтверждает, что поручение уже закрыто.')
+        self.assertEqual((saved['state']['gold'], saved['state']['xp']), (9, 40))
+
+    def test_browser_weapon_allows_slashing_and_combined_hand_destination(self):
+        story = ('Мирон снимает Кедровый клинок с верстака и вкладывает рукоятью вперёд в твою протянутую руку. '
+                 'Подарок принят: клинок принадлежит герою. Его подтверждённые правила — '
+                 '**1d6 рубящего урона, атака использует Ловкость**.')
+        self.stream(story + START + '{}' + END)
+        state = self.commit()['state']
+        item, = state['inventory']
+        recipe, = state['constructor']
+        self.assertEqual(item['recipe_id'], recipe['id'])
+        self.assertEqual(recipe['mechanics'],
+                         {'slot': 'weapon', 'dice': '1d6', 'element': 'physical', 'stat': 'dex'})
+        self.assertIn('Экипировано', self.m._engine_command(state, '/equip Кедровый клинок', None)[1])
+
     def test_first_delivery_cannot_create_unproven_recipient(self):
         stage = {'id': 'handoff', 'text': 'Отнести линзу Норе', 'done': False, 'condition': {
             'event': 'deliver_item', 'item': 'линза', 'npc': 'Нора', 'role': 'смотрительница', 'location': 'Маяк'}}

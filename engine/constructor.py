@@ -178,7 +178,7 @@ WEAPON_HANDOFF = re.compile(
     rf'\b(?:(?i:вручает|переда[её]т|протягивает|отда[её]т) (?i:тебе|вам)\s+({NAMED_WEAPON})\b'
     rf'|(?i:снимает|бер[её]т|поднимает)\s+(?:(?i:готовый)\s+)?({NAMED_WEAPON})\b[^.!?]{{0,100}}\b'
     r'(?i:и (?:бесплатно )?(?:вкладывает (?:его |е[её] )?(?:рукоятью впер[её]д )?'
-    r'(?:(?:тебе|вам) в (?:ладонь|руку)|в (?:твою|протянутую) (?:ладонь|руку))'
+    r'(?:(?:тебе|вам) в (?:протянутую )?(?:ладонь|руку)|в (?:твою )?(?:протянутую )?(?:ладонь|руку))'
     r'|(?:вручает|переда[её]т|отда[её]т) (?:его |е[её] )?(?:тебе|вам)))\b)'
 )
 
@@ -218,11 +218,13 @@ def attach_item_blueprints(state, reply=''):
     state['inventory'] = changed
 
 
-WEAPON_DICE = re.compile(r'\b(\d{1,2}d\d{1,2}(?:[+-]\d{1,2})?)\s+физическ\w*\s+урон', re.I)
-WEAPON_DAMAGE_LABEL = re.compile(r'\bурон\s*[:—–-]?\s*(\d{1,2}d\d{1,2}(?:[+-]\d{1,2})?)\s+физическ\w*\b', re.I)
+PHYSICAL_DAMAGE_WORD = r'(?:физическ|рубящ|колющ|дробящ)\w*'
+WEAPON_DICE = re.compile(rf'\b(\d{{1,2}}d\d{{1,2}}(?:[+-]\d{{1,2}})?)\s+{PHYSICAL_DAMAGE_WORD}\s+урон', re.I)
+WEAPON_DAMAGE_LABEL = re.compile(rf'\bурон\s*[:—–-]?\s*(\d{{1,2}}d\d{{1,2}}(?:[+-]\d{{1,2}})?)\s+{PHYSICAL_DAMAGE_WORD}\b', re.I)
 WEAPON_STAT = re.compile(r'\b(ловкост\w*|сил[ауыой])\b', re.I)
 WEAPON_RULES = re.compile(r'\b(?:правила (?:клинка|оружия|меча|кинжала|лука|арбалета|топора) подтверждены'
-                          r'|подтвержда\w* (?:прежние )?правила|клинок\s*[-—–])'
+                          r'|подтвержда\w* (?:прежние )?правила|клинок\s*[-—–]'
+                          r'|(?:его|е[её]) подтвержд[её]нные правила\s*[-—–:])'
                           r'\s*:?([^.!?\n]{1,220})', re.I)
 NAMED_WEAPON_RULES = re.compile(r'\bправила\s+([^.!?\n:]{3,100}?)\s+подтверждены\s*:([^.!?\n]{1,220})', re.I)
 
@@ -365,5 +367,5 @@ def constructor_context(state, query):
 
 
 CONSTRUCTOR_PROMPT = """
-КОНСТРУКТОР. Для новых проектов, созданных или изучаемых в этой сцене, верни blueprints:[{kind,name,description,mechanics,evidence}]. evidence — дословная фраза с полным названием. kind item: mechanics оружия {slot:weapon,dice,element,stat} или брони {slot:armor,defense,dex_cap}; для обычного предмета опусти mechanics. kind spell/ability: mechanics {dice,element,cost,cooldown,hits,automatic}; если правила явно задают характеристику атаки заклинанием, допиши stat (int/wis/cha). Числа проверяет сервер. kind race/class: mechanics {bonuses:{str/dex/con/int/wis/cha:1..2},trait}; для class также hp_die (6/8/10/12) и casting_stat (int/wis/cha). При создании героя с авторской расой или классом указывай характеристики до бонусов конструктора. Проект хранится отдельно: заклинание можно изучить через /learn, предмет можно получить в истории и экипировать. Для нового оружия укажи механику в blueprints. Если герой действительно получил предмет, назови полное имя в фразе о вручении и верни его в inventory с resource_events.inventory. Один чертёж без подтверждённой передачи предмет не выдаёт. Используй сохранённые проекты из constructor; не переопределяй уже утверждённые правила.
+КОНСТРУКТОР. Для новых проектов, созданных или изучаемых в этой сцене, верни blueprints:[{kind,name,description,mechanics,evidence}]. evidence — дословная фраза с полным названием. kind item: mechanics оружия {slot:weapon,dice,element,stat} или брони {slot:armor,defense,dex_cap}; для обычного предмета опусти mechanics. Для обычного рубящего, колющего и дробящего урона укажи element:physical. Для оружия от Ловкости укажи stat:dex. kind spell/ability: mechanics {dice,element,cost,cooldown,hits,automatic}; если правила явно задают характеристику атаки заклинанием, допиши stat (int/wis/cha). Числа проверяет сервер. kind race/class: mechanics {bonuses:{str/dex/con/int/wis/cha:1..2},trait}; для class также hp_die (6/8/10/12) и casting_stat (int/wis/cha). При создании героя с авторской расой или классом указывай характеристики до бонусов конструктора. Проект хранится отдельно: заклинание можно изучить через /learn, предмет можно получить в истории и экипировать. Для нового оружия укажи механику в blueprints. Если герой действительно получил предмет, назови полное имя в фразе о вручении и верни его в inventory с resource_events.inventory. Один чертёж без подтверждённой передачи предмет не выдаёт. Используй сохранённые проекты из constructor; не переопределяй уже утверждённые правила.
 """

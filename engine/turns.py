@@ -24,7 +24,7 @@ from engine.effects import (
     EFFECT_PROMPT, PASSIVE_OBSERVATION, control_restriction, effect_context, hero_incapacitated,
 )
 from engine.equipment import ammo_available, item_spec, require_ammo
-from engine.quests import apply_combat_quest_events, quest_context
+from engine.quests import QUEST_COMPLETION, apply_combat_quest_events, quest_context
 from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
 from engine.state import (
     DEFAULT_STATE, STATE_EXTRACT_PROMPT, STATE_FIELDS, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable,
@@ -412,6 +412,10 @@ def prepare_narration(messages, game_state, action, check, result, *,
     # Для создания героя формат задаёт CHARACTER_CREATION_RULES.
     turn_rule = ("Используй roll_result как окончательный результат именно указанной проверки. "
                  "verified_trades и [Итог движка] подтверждают состояние. Отклонённая покупка не состоялась. "
+                 "При расхождении с чатом используй quests и inventory как исходное состояние. "
+                 "В описании передачи квестового предмета назови предмет и участников. "
+                 "При сдаче опиши реакцию NPC, статус и награду покажет сервер. "
+                 "Отклонённый проект можно предложить заново с исправленными параметрами. "
                  "Если указан rule_effect, используй рассчитанный HP и не применяй изменение повторно. "
                  "Свободный бросок без check не разрешает действие. При pending_check сохраняй "
                  "ожидание, пока действие имеет смысл. Если игрок достиг цели другим способом или ушёл, "
@@ -732,6 +736,19 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
         location = (updated.get("scene") or {}).get("location")
         if location:
             reply["content"] += f" Текущее место: {location}."
+    rejected_quest = any(line.startswith("Квест «") and "без изменений: не подтверждён переход" in line
+                         for line in effect_log)
+    previous_completed = {quest["id"] for quest in state.get("quests", [])
+                          if isinstance(quest, dict) and quest.get("id") and quest.get("status") == "completed"}
+    newly_completed = any(isinstance(quest, dict) and quest.get("id")
+                          and quest["id"] not in previous_completed and quest.get("status") == "completed"
+                          for quest in updated.get("quests", []))
+    if rejected_quest and not newly_completed:
+        reply["content"] = QUEST_COMPLETION.sub(
+            lambda match: match[0] if re.search(r"\b(?:не|ещё|еще|пока|когда|если)\b", match[0], re.I)
+            else "Движок пока не подтвердил завершение квеста",
+            reply["content"],
+        )
     if ((roll or {}).get("check") or {}).get("ammo"):
         target = roll["check"].get("target", "цель")
         verdict = "попадание" if roll.get("success") else "промах"
