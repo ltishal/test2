@@ -30,7 +30,7 @@ from engine.effects import (
     effect_context, hero_incapacitated, resolve_effects,
 )
 from engine.equipment import ammo_kind, consume_ammo, equipment_spec
-from engine.quests import active_quest_items, apply_quest_events, merge_quests
+from engine.quests import active_quest_items, apply_quest_events, merge_quests, reconcile_quest_receipts
 from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
 from engine.turn_protocol import grounded_event, validate_delta
 from engine.world import (
@@ -993,6 +993,20 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     if not letter_rejected:
         quest_notes = apply_quest_events(merged, quest_inventory, quest_events, action, latest, result, npc_outcome,
                                          previous_location=previous_location, previous_quests=old_quests)
+    if quest_notes:
+        previous_facts = {fact["id"]: fact for fact in current.get("facts") or []
+                          if isinstance(fact, dict) and isinstance(fact.get("id"), str)}
+        verified_facts = []
+        for fact in merged["facts"]:
+            previous_fact = previous_facts.get(fact["id"])
+            detail = fact.get("detail", "")
+            if (fact != previous_fact and fact.get("status") == "confirmed"
+                    and reconcile_quest_receipts(detail, merged, action) != detail):
+                if previous_fact:
+                    verified_facts.append(previous_fact)
+            else:
+                verified_facts.append(fact)
+        merged["facts"] = verified_facts
     settle_rewards(
         merged, current, old_quests, outcomes=reward_outcomes, latest=latest,
         achievements=achievements, result=result, npc_outcome=npc_outcome,

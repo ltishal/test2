@@ -609,6 +609,102 @@ class InlineIntegrationTest(unittest.TestCase):
                 self.assertEqual((state['gold'], state['xp']), (2, 0))
                 self.assertNotIn('не подтвердил завершение', saved['messages'][-1]['content'])
 
+    def test_live_lens_pronoun_handoff_and_full_payout(self):
+        shop, tower = 'Мастерская оружейника Мирона', 'Сигнальная башня'
+        lens, proof = 'Сигнальная линза', 'Подписанная расписка Норы'
+        roster = [
+            {'id': 'smith', 'kind': 'npc', 'name': 'Мирон', 'role': 'оружейник', 'location': shop},
+            {'id': 'guard', 'kind': 'npc', 'name': 'Мирон', 'role': 'страж', 'location': shop},
+            {'id': 'nora', 'kind': 'npc', 'name': 'Нора', 'role': 'смотрительница', 'location': tower},
+        ]
+        stages = [
+            ('receive_item', 'Получить Сигнальную линзу от Мирона', 'smith', lens),
+            ('deliver_item', 'Передать линзу Норе', 'nora', lens),
+            ('receive_item', 'Получить подписанную расписку Норы', 'nora', proof),
+            ('present_item', 'Предъявить расписку Мирону', 'smith', proof),
+        ]
+        quest = {'id': 'signal-lens', 'name': lens, 'status': 'offered', 'event_driven': True,
+                 'rewards': {'gold': 7, 'xp': 40}, 'stages': [
+                     {'id': str(index), 'text': label, 'done': False,
+                      'condition': {'event': event, 'npc_id': actor, 'item': item}}
+                     for index, (event, label, actor, item) in enumerate(stages)]}
+        accept = 'Соглашаюсь выполнить «Сигнальную линзу» и протягиваю ладонь оружейнику Мирону за линзой.'
+        vesta = ('— Договорились, — отвечает Мирон. Он берёт с верстака небольшую линзу в латунной оправе '
+                 'и вкладывает её тебе в ладонь. — Нора знает, что делать. Квест «Сигнальная линза» принят.')
+        lada = ('Мирон коротко кивает: «Договорились». Он снимает линзу с верстака и вкладывает её тебе в ладонь. '
+                'Латунная оправа холодит пальцы; теперь Сигнальная линза у тебя. Задание принято.')
+        for story, delta in (
+                (vesta, {}),
+                (lada, {'quest_events': [{'quest_id': quest['id'], 'stage_id': '0', 'event': 'receive_item',
+                                          'npc_id': 'smith', 'item': lens,
+                                          'evidence': 'Он снимает линзу с верстака и вкладывает её тебе в ладонь.'}]})):
+            with self.subTest(story=story):
+                self.party = uuid4().hex
+                self.m.PARTIES.create(self.owner, self.party, self.m.DEFAULT_STATE | {
+                    'name': 'Лада', 'race': 'человек', 'class': 'следопыт', 'gold': 2,
+                    'scene': {'location': shop}, 'world_entities': roster, 'quests': [quest],
+                }, [])
+                self.data.update(party_id=self.party, revision=0)
+
+                def play(action, reply, changes=None):
+                    self.data.update(action={'content': action}, request_id=uuid4().hex)
+                    self.stream(reply + START + json.dumps(changes or {}, ensure_ascii=False) + END)
+                    saved = self.commit()
+                    self.assertEqual(self.commit(), saved)
+                    self.data.update(revision=saved['revision'])
+                    return saved['state']
+
+                received = play(accept, story, delta)
+                self.assertEqual(received['quests'][0]['current_stage'], 1)
+                self.assertEqual(received['quests'][0]['stages'][0]['event']['npc_id'], 'smith')
+                self.assertEqual([item['name'] for item in received['inventory']], [lens])
+                again = play(accept, story, delta)
+                self.assertEqual(again['inventory'], received['inventory'])
+                delivered = play('Передаю Сигнальную линзу Норе.', 'Нора принимает у тебя Сигнальную линзу.',
+                                 {'scene': {'location': tower}})
+                self.assertEqual(delivered['inventory'], [])
+                receipt = play('Прошу Нору выдать подписанную расписку.',
+                               'Нора вручает тебе подписанную расписку Норы.')
+                self.assertEqual([item['name'] for item in receipt['inventory']], [proof])
+                self.assertEqual((receipt['gold'], receipt['xp']), (2, 0))
+                paid = play('Показываю оружейнику Мирону подписанную расписку Норы и сдаю «Сигнальную линзу».',
+                            'Оружейник Мирон сверяет подписанную расписку Норы. Поручение закрыто.',
+                            {'scene': {'location': shop}})
+                self.assertEqual(paid['quests'][0]['status'], 'completed')
+                self.assertEqual((paid['gold'], paid['xp']), (9, 40))
+                self.assertEqual(self.m.PARTIES.get(self.owner, self.party)['state']['quest_xp_paid_ids'],
+                                 [quest['id']])
+
+    def test_unresolved_lens_handoff_is_not_committed_as_inventory_fact(self):
+        shop = 'Мастерская Мирона'
+        story = ('— Договорились, — отвечает страж Мирон. Он вкладывает линзу тебе в ладонь. '
+                 'Теперь Сигнальная линза у тебя.')
+        self.party = uuid4().hex
+        self.m.PARTIES.create(self.owner, self.party, self.m.DEFAULT_STATE | {
+            'name': 'Лада', 'race': 'человек', 'class': 'следопыт', 'scene': {'location': shop},
+            'world_entities': [
+                {'id': 'smith', 'kind': 'npc', 'name': 'Мирон', 'role': 'оружейник', 'location': shop},
+                {'id': 'guard', 'kind': 'npc', 'name': 'Мирон', 'role': 'страж', 'location': shop},
+            ],
+            'quests': [{'id': 'lens', 'name': 'Сигнальная линза', 'status': 'offered', 'event_driven': True,
+                        'stages': [{'id': 'receipt', 'text': 'Получить линзу от оружейника', 'done': False,
+                                    'condition': {'event': 'receive_item', 'item': 'Сигнальная линза',
+                                                  'npc_id': 'smith'}}]}],
+        }, [])
+        self.data.update(party_id=self.party, request_id=uuid4().hex,
+                         action={'content': 'Соглашаюсь выполнить «Сигнальную линзу» и прошу оружейника Мирона передать линзу.'})
+        delta = {'npc_actions': [{'id': 'unverified-lens', 'actor': 'Мирон',
+                                  'evidence': 'Он вкладывает линзу тебе в ладонь.'}]}
+        self.stream(story + START + json.dumps(delta, ensure_ascii=False) + END)
+        saved = self.commit()
+        self.assertEqual(saved['state']['inventory'], [])
+        self.assertFalse(saved['state']['quests'][0]['stages'][0]['done'])
+        self.assertEqual(saved['state']['facts'], [])
+        self.assertIn('Получение предмета «Сигнальная линза» пока не подтверждено',
+                      saved['messages'][-1]['content'])
+        self.assertNotIn('Сигнальная линза у тебя', saved['messages'][-1]['content'])
+        self.assertIn('Текущий этап', saved['messages'][-1]['resolution'])
+
     def test_taya_guard_mentioned_at_gate_keeps_id_on_first_visit(self):
         shop, gate = 'Мастерская оружейника Мирона, Каменный Брод', 'Ворота Каменного Брода'
         state = {**self.m.DEFAULT_STATE, 'name': 'Тая', 'race': 'человек', 'class': 'следопыт',
