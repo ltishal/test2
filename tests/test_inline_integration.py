@@ -633,8 +633,14 @@ class InlineIntegrationTest(unittest.TestCase):
                  'и вкладывает её тебе в ладонь. — Нора знает, что делать. Квест «Сигнальная линза» принят.')
         lada = ('Мирон коротко кивает: «Договорились». Он снимает линзу с верстака и вкладывает её тебе в ладонь. '
                 'Латунная оправа холодит пальцы; теперь Сигнальная линза у тебя. Задание принято.')
+        alyona = ('Мирон коротко кивает: «Договорились. Семь золотых и сорок опыта — когда вернёшь расписку». '
+                  'Он опускает линзу в твою раскрытую ладонь. Холодное стекло отзывается тусклым зеленоватым бликом.')
+        separate = ('Мирон берёт Сигнальную линзу с верстака. '
+                    'Мирон вкладывает её в твою протянутую ладонь. Поручение принято.')
         for story, delta in (
                 (vesta, {}),
+                (alyona, {}),
+                (separate, {}),
                 (lada, {'quest_events': [{'quest_id': quest['id'], 'stage_id': '0', 'event': 'receive_item',
                                           'npc_id': 'smith', 'item': lens,
                                           'evidence': 'Он снимает линзу с верстака и вкладывает её тебе в ладонь.'}]})):
@@ -660,8 +666,11 @@ class InlineIntegrationTest(unittest.TestCase):
                 self.assertEqual([item['name'] for item in received['inventory']], [lens])
                 again = play(accept, story, delta)
                 self.assertEqual(again['inventory'], received['inventory'])
-                delivered = play('Передаю Сигнальную линзу Норе.', 'Нора принимает у тебя Сигнальную линзу.',
+                takes = 'Она принимает из твоих рук Сигнальную линзу и бережно убирает её в деревянный футляр.'
+                delivered = play('Передаю Сигнальную линзу смотрительнице Норе.',
+                                 f'Внутри, у лестницы на верхнюю площадку, тебя встречает смотрительница Нора. {takes}',
                                  {'scene': {'location': tower}})
+                self.assertEqual(delivered['quests'][0]['current_stage'], 2)
                 self.assertEqual(delivered['inventory'], [])
                 receipt = play('Прошу Нору выдать подписанную расписку.',
                                'Нора вручает тебе подписанную расписку Норы.')
@@ -674,6 +683,36 @@ class InlineIntegrationTest(unittest.TestCase):
                 self.assertEqual((paid['gold'], paid['xp']), (9, 40))
                 self.assertEqual(self.m.PARTIES.get(self.owner, self.party)['state']['quest_xp_paid_ids'],
                                  [quest['id']])
+
+    def test_delivery_pronoun_requires_expected_recipient_in_same_paragraph(self):
+        tower, lens = 'Сигнальная башня', 'Сигнальная линза'
+        stage = {'id': 'd', 'text': 'Передать линзу Норе.', 'done': False,
+                 'condition': {'event': 'deliver_item', 'item': lens, 'npc': 'Нора',
+                               'role': 'смотрительница', 'location': tower}}
+        quest = {'id': 'lens', 'name': lens, 'event_driven': True, 'status': 'active', 'stages': [stage]}
+        takes = 'Она принимает из твоих рук Сигнальную линзу.'
+        confirmed = 'Внутри тебя встречает смотрительница Нора. ' + takes
+        for story, owned, success in (
+                (confirmed, True, True),
+                (confirmed, False, False),
+                ('Тебя встречает смотрительница Нора. Тебя встречает Мира. ' + takes, True, False),
+                ('Тебя встречает смотрительница Нора.\n' + takes, True, False),
+                ('Тебя встречает смотрительница Нора. Если она примет Сигнальную линзу, то выдаст расписку.',
+                 True, False),
+        ):
+            with self.subTest(story=story, owned=owned):
+                before = {**self.m.DEFAULT_STATE, 'name': 'Алёна', 'race': 'человек', 'class': 'следопыт',
+                          'scene': {'location': tower}, 'quests': [quest],
+                          'inventory': [{'name': lens, 'quantity': 1}] if owned else []}
+                updated = self.m.extract_state([
+                    {'role': 'user', 'content': 'Передаю Сигнальную линзу смотрительнице Норе.'},
+                    {'role': 'assistant', 'content': story},
+                ], before, inline_delta={})
+                self.assertEqual(updated['quests'][0]['stages'][0]['done'], success)
+                self.assertEqual(len(updated['inventory']), int(owned and not success))
+                if success:
+                    nora, = [entity for entity in updated['world_entities'] if entity['name'] == 'Нора']
+                    self.assertEqual(updated['quests'][0]['stages'][0]['event']['npc_id'], nora['id'])
 
     def test_unresolved_lens_handoff_is_not_committed_as_inventory_fact(self):
         shop = 'Мастерская Мирона'

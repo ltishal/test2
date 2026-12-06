@@ -24,7 +24,7 @@ from engine.effects import (
     EFFECT_PROMPT, PASSIVE_OBSERVATION, control_restriction, effect_context, hero_incapacitated,
 )
 from engine.equipment import ammo_available, item_spec, require_ammo
-from engine.quests import QUEST_COMPLETION, apply_combat_quest_events, quest_context, reconcile_quest_receipts
+from engine.quests import QUEST_COMPLETION, apply_combat_quest_events, quest_context, reconcile_quest_transfers
 from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
 from engine.state import (
     DEFAULT_STATE, STATE_EXTRACT_PROMPT, STATE_FIELDS, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable,
@@ -750,7 +750,7 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
             reply["content"],
         )
     if rejected_quest and not isinstance(engine_state, dict):
-        reply["content"] = reconcile_quest_receipts(reply["content"], updated, draft["action"].get("content", ""))
+        reply["content"] = reconcile_quest_transfers(reply["content"], updated, draft["action"].get("content", ""))
     if not isinstance(engine_state, dict):
         reply["content"] = reconcile_project_claims(reply["content"], updated)
     if ((roll or {}).get("check") or {}).get("ammo"):

@@ -11,7 +11,7 @@ from engine.world import entry_roles, key, npc_title_and_name, records
 
 
 NPC_EVENTS = {
-    "receive_item": r"вруча\w*|вручил[аи]?|переда[её]т|передал[аи]?|отда[её]т|отдал[аи]?|протягива\w*|протянул[аи]?|получа\w*|получил[аи]?|вкладыва\w*|вложил[аи]?|клад[её]т|положил[аи]?",
+    "receive_item": r"вруча\w*|вручил[аи]?|переда[её]т|передал[аи]?|отда[её]т|отдал[аи]?|протягива\w*|протянул[аи]?|получа\w*|получил[аи]?|вкладыва\w*|вложил[аи]?|клад[её]т|положил[аи]?|опускает|помещает",
     "deliver_item": r"принима\w*|приня\w*|забира\w*|получи\w*|переда\w*|вруча\w*",
     "present_item": r"сверя\w*|проверя\w*|осматрива\w*|подтвержда\w*|предъявля\w*",
     "report": r"принима\w*|подтвержда\w*|выслушива\w*|докладыва\w*",
@@ -19,17 +19,25 @@ NPC_EVENTS = {
 EVENT_TYPES = {*NPC_EVENTS, "visit", "check_passed", "defeat"}
 UNCONFIRMED = re.compile(r"\b(?:если|возможно|якобы|мог\w*|уже)\b|\bне\s+(?:прин\w*|вруч\w*|перед\w*|провер\w*|подтверд\w*)", re.I)
 ACCEPT_INTENT = re.compile(r"\b(?:принимаю|соглашаюсь|берусь)\b", re.I)
-HAND_DESTINATION = r"(?:тебе|вам|(?:в|на) (?:(?:твою|вашу) )?(?:протянутую )?(?:руку|ладонь)|в (?:твои|ваши) руки)"
+IN_HAND = r"(?:в|на) (?:(?:твою|вашу|раскрытую|протянутую|открытую) ){0,2}(?:руку|ладонь|руки)"
+HAND_DESTINATION = r"(?:тебе|вам|" + IN_HAND + r")"
+PUT_ITEM = r"(?:клад[её]т|положил[аи]?|опускает|помещает)"
 RECEIPT_ACTION = re.compile(r"\b(?:" + NPC_EVENTS["receive_item"] + r")\b(.*)", re.I)
-RECEIPT_SUBJECT = re.compile(
+TRANSFER_SUBJECT = re.compile(
     r"^[\s*—–-]*(?P<actor>[^:«»,]{1,65}?)\s+"
     r"(?:кивает|отвечает|подтверждает|говорит|наклоняется|бер[её]т|снимает|"
-    + NPC_EVENTS["receive_item"] + r")\b", re.I,
+    + NPC_EVENTS["receive_item"] + "|" + NPC_EVENTS["deliver_item"] + "|"
+    + NPC_EVENTS["present_item"] + r")\b", re.I,
 )
-RECEIPT_SPEAKER = re.compile(
+TRANSFER_SPEAKER = re.compile(
     r"[—–]\s*(?:отвечает|подтверждает|говорит)\s+(?P<actor>[^,:«»]{1,65}?)(?=\s+и\b|$)", re.I,
 )
-RECEIPT_PRONOUN = re.compile(r"^[\s*—–-]*(?:он|она)\b", re.I)
+TRANSFER_INTRODUCTION = re.compile(
+    r"\b(?:тебя|вас)\s+встреча(?:ет|ют)\s+(?P<actor>[^,:«»]{1,65})$", re.I,
+)
+TRANSFER_PRONOUN = re.compile(r"^[\s*—–-]*(?:он|она)\b", re.I)
+TAKES_ITEM = re.compile(r"\b(?:принимает|принял[аи]?|забирает|получает)\b", re.I)
+TRANSFER_EVENTS = {"receive_item", "deliver_item", "present_item"}
 ACCEPT_CONFIRMATION = re.compile(
     r"\b(?:поручение|задание|квест)\b[^.!?;\n]{0,130}\bпринят(?:о)?\b|"
     r"\b(?:подтвержда\w*|принима\w*)\s+(?:тво[её]\s+)?согласие\b|\bдоговорились\b|"
@@ -111,9 +119,8 @@ def _received_in_story(clause, hero_name):
     handoff = RECEIPT_ACTION.search(clause)
     if not handoff:
         return False
-    if re.match(r"(?:клад[её]т|положил)", handoff[0], re.I):
-        return bool(re.search(r"\b(?:в|на) (?:твою |вашу |протянутую )?(?:руку|ладонь|руки)\b",
-                              handoff[1], re.I))
+    if re.match(PUT_ITEM, handoff[0], re.I):
+        return bool(re.search(r"\b" + IN_HAND + r"\b", handoff[1], re.I))
     return bool(re.search(r"\b" + HAND_DESTINATION + r"\b", handoff[1], re.I)
                 or _mentioned(hero_name, handoff[1]))
 
@@ -158,7 +165,7 @@ def _quest_location(label, state, locations):
     return candidates.pop() if len(candidates) == 1 else wanted
 
 
-def _new_delivery_recipient(state, condition, action, evidence, scene_location, locations):
+def _new_delivery_recipient(state, condition, action, clause, actor, evidence, scene_location, locations):
     """Resolve a first meeting when the agreed recipient explicitly takes the item."""
     if condition["event"] != "deliver_item" or condition.get("npc_id"):
         return None
@@ -174,9 +181,7 @@ def _new_delivery_recipient(state, condition, action, evidence, scene_location, 
         return None
     if roles and not any(_mentioned(role, action) or _mentioned(role, evidence) for role in roles):
         return None
-    subject = re.match(r"\s*[*«—–-]*\s*([^\n,;:]{1,100}?)\s+"
-                       r"(?:принимает|принял[аи]?|забирает|получает)\b", evidence, re.I)
-    if not subject or not _mentioned(bare_name, subject[1]):
+    if not TAKES_ITEM.search(clause) or not _mentioned(bare_name, actor):
         return None
     raw_name = condition["npc"]
     name = re.search(r"\b" + re.escape(bare_name) + r"\b", raw_name, re.I)
@@ -241,26 +246,35 @@ def _participant(state, condition, proposal, evidence, locations, stage_text):
     return npc_id if matched else ""
 
 
-def _receipt_actor(reply, spans, index):
+def _transfer_actor(reply, spans, index, event):
     """Connect a pronoun to its nearest named speaker or actor in the same scene."""
     clause = spans[index].group().strip()
-    if not RECEIPT_PRONOUN.match(clause):
-        match = RECEIPT_SUBJECT.match(clause)
+    if not TRANSFER_PRONOUN.match(clause):
+        # A player-side delivery names the recipient in the object of the verb.
+        if event == "deliver_item" and not TAKES_ITEM.search(clause):
+            return clause, clause
+        match = TRANSFER_SUBJECT.match(clause)
         if not match:
             return clause, clause
         actor = match["actor"]
-        if key(actor) in {"ты", "вы"}:
+        if event == "receive_item" and key(actor) in {"ты", "вы"}:
             source = re.search(r"\b(?:от|из рук)\s+([^,;:]+)$", clause, re.I)
             actor = source[1] if source else ""
         return actor, clause
     for offset in range(index - 1, max(-1, index - 4), -1):
         prefix = spans[offset].group().strip()
-        if "\n" in reply[spans[offset].end():spans[offset + 1].start()] or UNCONFIRMED.search(prefix):
+        if "\n" in reply[spans[offset].end():spans[offset + 1].start()]:
             break
-        match = RECEIPT_SPEAKER.search(prefix) or RECEIPT_SUBJECT.match(prefix)
+        earlier = reply[:spans[offset].start()]
+        if earlier.rfind("«") > earlier.rfind("»") or earlier.rfind("“") > earlier.rfind("”"):
+            continue
+        if UNCONFIRMED.search(prefix):
+            break
+        match = (TRANSFER_SPEAKER.search(prefix) or TRANSFER_INTRODUCTION.search(prefix)
+                 or TRANSFER_SUBJECT.match(prefix))
         if match:
             actor = match["actor"].strip()
-            if not RECEIPT_PRONOUN.match(actor) and not re.search(r"\b(?:с|у|рядом|вместе)\b", actor, re.I):
+            if not TRANSFER_PRONOUN.match(actor) and not re.search(r"\b(?:с|у|рядом|вместе|или|и)\b", actor, re.I):
                 return actor, reply[spans[offset].start():spans[index].end()].strip()
             break
         if not re.match(r"^\s*(?:[—–«]|(?:мне|нам)\s+нужн\w*\b)", prefix, re.I):
@@ -268,8 +282,8 @@ def _receipt_actor(reply, spans, index):
     return "", clause
 
 
-def reconcile_quest_receipts(reply, state, action):
-    """Leave a failed handoff out of the committed narration and later context."""
+def reconcile_quest_transfers(reply, state, action):
+    """Leave a failed transfer out of the committed narration and later context."""
     quests = state.get("quests") or []
     managed = active_quest_items(quests)
     owned = {key(item.get("name") if isinstance(item, dict) else item) for item in state.get("inventory") or []}
@@ -280,17 +294,26 @@ def reconcile_quest_receipts(reply, state, action):
         stage = next((row for row in quest["stages"] if not row["done"]), None)
         condition = stage["condition"] if stage else {}
         name = condition.get("item")
-        if (condition.get("event") == "receive_item" and key(name) not in owned
-                and _item_mentioned(name, action, managed)):
-            pending.add(name)
-    for name in pending:
+        event = condition.get("event")
+        if event == "receive_item" and key(name) not in owned and _item_mentioned(name, action, managed):
+            pending.add((name, event))
+        elif event == "deliver_item" and key(name) in owned and _item_mentioned(name, action, managed):
+            pending.add((name, event))
+    for name, event in sorted(pending):
         def replace(match):
             clause = match[0]
-            narrated_handoff = _received_in_story(clause, state.get("name"))
-            claimed_possession = re.search(r"\b(?:теперь\s+)?у\s+(?:тебя|вас)\b", clause, re.I)
-            if (narrated_handoff or claimed_possession) and _item_mentioned(name, clause, managed) and not (
-                    UNCONFIRMED.search(clause) or re.search(r"\b(?:не|нет)\b", clause, re.I)):
-                return re.match(r"\s*", clause)[0] + f"Получение предмета «{name}» пока не подтверждено"
+            if event == "receive_item":
+                handoff = _received_in_story(clause, state.get("name"))
+                possession = re.search(r"\bу\s+(?:тебя|вас)\b", clause, re.I)
+                label = "Получение"
+            else:
+                handoff = TAKES_ITEM.search(clause) or re.search(r"\b(?:переда[её]шь|вручаешь)\b", clause, re.I)
+                possession = re.search(r"\b(?:уже|теперь)\s+у\s+(?:не[её]|него|них)\b", clause, re.I)
+                label = "Передача"
+            if (handoff or possession) and _item_mentioned(name, clause, managed) and not re.search(
+                    r"\b(?:не|нет|если|возможно|якобы)\b", clause, re.I):
+                verb = "подтверждено" if event == "receive_item" else "подтверждена"
+                return re.match(r"\s*", clause)[0] + f"{label} предмета «{name}» пока не {verb}"
             return clause
 
         reply = re.sub(r"[^.!?;\n]+", replace, reply)
@@ -352,7 +375,7 @@ def _record_delivery_proof(state, quest, stage, action, clause, previous_clause,
 def apply_quest_events(state, previous_inventory, proposals, action, reply, result, npc_outcome, *,
                        previous_location=None, previous_quests=None):
     """Apply confirmed events in order and commit their item effects with quest progress."""
-    proposals = [{k: v for k, v in event.items() if k not in {"_from_story", "_action", "_new_recipient"}}
+    proposals = [{k: v for k, v in event.items() if k not in {"_from_story", "_action", "_actor", "_new_recipient"}}
                  for event in proposals[:16] if isinstance(event, dict)] if isinstance(proposals, list) else []
     quests = {quest["id"]: quest for quest in state["quests"] if quest.get("event_driven") and quest.get("id")}
     if not quests:
@@ -396,7 +419,8 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
     claimed = {quest["id"] for quest in quests.values()
                if _mentioned(quest["name"], action) and QUEST_COMPLETION.search(reply)}
     attempted.update(claimed)
-    receipt_attempts = {}
+    transfer_attempts = {}
+    story_proposal = {"_from_story": True, "_action": action}
 
     def story_events():
         # Each quote may advance only one unambiguous pending stage.
@@ -415,28 +439,35 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
                 if not _story_matches(condition, stage["text"], action, clause, state.get("name"), managed):
                     continue
                 attempted.add(quest["id"])
-                evidence = clause
-                actor_evidence = clause
-                if condition["event"] == "receive_item":
-                    receipt_attempts[quest["id"]] = stage["id"]
-                    actor_evidence, evidence = _receipt_actor(reply, spans, index)
-                if (index and condition["event"] == "deliver_item"
+                event_type = condition["event"]
+                actor, evidence = (clause, clause)
+                if event_type in TRANSFER_EVENTS:
+                    transfer_attempts[quest["id"]] = stage["id"]
+                    actor, evidence = _transfer_actor(reply, spans, index, event_type)
+                if (index and event_type == "deliver_item"
                         and not _item_mentioned(condition["item"], clause, managed)
                         and _item_mentioned(condition["item"], previous_clause, managed)
                         and re.match(r"^[«*]*\s*(?:ты\s+)?(?:переда[её]шь|вручаешь)\s+(?:е[её]|его)\b", clause, re.I)):
                     evidence = reply[spans[index - 1].start():spans[index].end()].strip()
-                participant = _participant(state, condition, {"_from_story": True, "_action": action},
-                                           actor_evidence, locations, stage["text"])
+                participant = _participant(state, condition, story_proposal, actor, locations, stage["text"])
+                if (index and event_type == "receive_item" and participant
+                        and not _item_mentioned(condition["item"], evidence, managed)
+                        and _item_mentioned(condition["item"], previous_clause, managed)
+                        and re.search(r"\b(?:его|е[её])\b", clause, re.I)
+                        and _participant(state, condition, story_proposal, previous_clause,
+                                         locations, stage["text"]) == participant
+                        and "\n" not in reply[spans[index - 1].end():spans[index].start()]):
+                    evidence = reply[spans[index - 1].start():spans[index].end()].strip()
                 recipient = None if participant else _new_delivery_recipient(
-                    state, condition, action, clause, scene_location, locations,
+                    state, condition, action, clause, actor, evidence, scene_location, locations,
                 )
                 if participant or recipient:
-                    matches.append((quest, stage, recipient, evidence))
+                    matches.append((quest, stage, recipient, evidence, actor))
             if len(matches) == 1:
-                quest, stage, recipient, evidence = matches[0]
+                quest, stage, recipient, evidence, actor = matches[0]
                 yield {"quest_id": quest["id"], "stage_id": stage["id"], "event": stage["condition"]["event"],
                        "evidence": evidence, "item": stage["condition"].get("item"), "_from_story": True,
-                       "_action": action, "_new_recipient": recipient}
+                       "_actor": actor, "_new_recipient": recipient}
 
     for event in chain(proposals, story_events()):
         quest = quests.get(_value(event, "quest_id"))
@@ -474,12 +505,18 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
         npc_id = ""
         new_recipient = event.get("_new_recipient")
         if event_type in NPC_EVENTS:
-            npc_id = _participant(state, condition, {**event, "_action": action}, evidence, locations, stage["text"])
+            actor = event["_actor"] if event.get("_from_story") else evidence
+            if event_type in TRANSFER_EVENTS and TRANSFER_PRONOUN.match(actor):
+                matching_spans = [index for index, clause in enumerate(clauses)
+                                  if actor.strip().rstrip(".!?;") == clause]
+                if len(matching_spans) == 1:
+                    actor, _ = _transfer_actor(reply, spans, matching_spans[0], event_type)
+            npc_id = _participant(state, condition, {**event, "_action": action}, actor, locations, stage["text"])
             if (not (npc_id or new_recipient)
                     or not re.search(r"\b(?:" + NPC_EVENTS[event_type] + r")\b", evidence, re.I)):
                 continue
-            if (event_type == "receive_item" and re.search(r"\b(?:клад[её]т|положил[аи]?)\b", evidence, re.I)
-                    and not re.search(r"\b(?:в|на) (?:твою |вашу |протянутую )?(?:руку|ладонь|руки)\b", evidence, re.I)):
+            if (event_type == "receive_item" and re.search(r"\b" + PUT_ITEM + r"\b", evidence, re.I)
+                    and not re.search(r"\b" + IN_HAND + r"\b", evidence, re.I)):
                 continue
         if event_type == "visit" and not re.search(r"\b(?:прибыва\w*|вход\w*|добира\w*|оказал\w*)\b", evidence, re.I):
             continue
@@ -531,7 +568,7 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
                 pending := next((stage for stage in quest["stages"] if not stage["done"]), None)) else "")
             for quest in quests.values() if quest["id"] in attempted
             and (quest["id"] in claimed or before[quest["id"]] == (quest["status"], quest.get("current_stage", 0))
-                 or any(not stage["done"] and stage["id"] == receipt_attempts.get(quest["id"])
+                 or any(not stage["done"] and stage["id"] == transfer_attempts.get(quest["id"])
                         for stage in quest["stages"]))
             and quest["status"] in {"offered", "active"}]
 
