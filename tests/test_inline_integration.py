@@ -103,6 +103,56 @@ class InlineIntegrationTest(unittest.TestCase):
         self.assertEqual(saved['messages'][-1]['content'],story)
         self.assertNotIn('_state_delta',saved['messages'][-1])
 
+    def test_short_trade_turns_pay_and_receive_coins_once(self):
+        state = {**self.m.DEFAULT_STATE, 'name': 'Лис', 'race': 'Эльф', 'class': 'Маг',
+                 'scene': {'location': 'Рынок'}, 'gold': 1, 'silver': 0, 'copper': 0,
+                 'inventory': [{'id': 'dagger', 'name': 'Кинжал', 'quantity': 2}]}
+        self.party = uuid4().hex
+        self.m.PARTIES.create(self.owner, self.party, state, [])
+        self.data.update(party_id=self.party, action={'content': 'Спрашиваю торговца о ценах.'})
+        story = ('Торговец говорит: «Дорожный паёк — 3 см за штуку». В наличии 4 штуки. '
+                 'Торговец добавляет: «Скупаю кинжалы по 2 см, до 2 штук».')
+        self.stream(story + START + '{}' + END)
+        quoted = self.commit()['state']
+        self.assertEqual((quoted['gold'], quoted['silver']), (1, 0))
+        self.assertEqual(quoted['inventory'], state['inventory'])
+        _, shop = self.m._engine_command(quoted, '/shop', None)
+        self.assertIn('Можно купить', shop)
+        self.assertIn('Можно продать', shop)
+
+        self.data.update(request_id=uuid4().hex, revision=1, action={'content': 'Куплю 2 дорожных пайка.'})
+        self.assertIn('Куплено:', self.stream(''))
+        bought = self.commit()['state']
+        self.assertEqual((bought['gold'], bought['silver']), (0, 4))
+
+        self.data.update(request_id=uuid4().hex, revision=2, action={'content': 'Продам два кинжала'})
+        self.assertIn('Продано:', self.stream(''))
+        saved = self.commit()
+        self.assertEqual(self.commit(), saved)
+        self.assertEqual(saved['state']['silver'], 8)
+        self.assertEqual([(item['name'], item['quantity']) for item in saved['state']['inventory']],
+                         [('Дорожный паёк', 2)])
+        self.assertEqual({offer['item']: offer['stock'] for offer in saved['state']['shop_offers']},
+                         {'Дорожный паёк': 2, 'Кинжал': 0})
+
+    def test_trade_failure_preserves_wallet_inventory_and_stock(self):
+        state = {**self.m.DEFAULT_STATE, 'race': 'Эльф', 'class': 'Маг',
+                 'scene': {'location': 'Рынок'}, 'gold': 0, 'silver': 0, 'copper': 0,
+                 'weapon_in_hand': 'Кинжал', 'inventory': ['Кинжал'],
+                 'shop_offers': [
+                     {'location': 'Рынок', 'item': 'Паёк', 'currency': 'silver', 'price': 3, 'stock': 2},
+                     {'location': 'Рынок', 'item': 'Кинжал', 'currency': 'silver',
+                      'price': 2, 'stock': 1, 'direction': 'sell'},
+                 ]}
+        before = json.dumps(state, ensure_ascii=False)
+        for action, error in (('Куплю паёк', 'Недостаточно денег'),
+                              ('Куплю 3 пайка', 'недостаточно товара'),
+                              ('Продам кинжал', 'экипируйте другой предмет')):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, error):
+                self.m._engine_command(state, action, None)
+        self.assertEqual(json.dumps(state, ensure_ascii=False), before)
+        self.assertIsNone(self.m._engine_command(state, 'Куплю паёк?', None))
+
     def test_interrupted_quest_turn_retries_safely_and_pays_once(self):
         quest = {'id': 'lens', 'name': 'Линза маяка', 'status': 'active',
                  'stages': [{'text': 'Вернуться с отметкой', 'done': False}],

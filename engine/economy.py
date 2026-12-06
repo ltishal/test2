@@ -72,6 +72,24 @@ def same_item(left, right):
     return bool(left_words) and left_words == right_words
 
 
+def trade_matches(entries, name, *, label, identifier):
+    """Prefer IDs and exact names before trying common Russian inflections."""
+    for matches in (
+        [entry for entry in entries if identifier(entry) == name],
+        [entry for entry in entries if item_key(label(entry)) == item_key(name)],
+        [entry for entry in entries if same_item(label(entry), name)],
+    ):
+        if matches:
+            return matches
+
+    def stem(value):
+        return [re.sub(r'(?<=[а-я]{3})(?:ыми|ими|ого|его|ому|ему|ами|ями|ей|ов|ый|ий|ая|яя|ое|ее|ые|ие|ую|юю|ом|ем|ой|ых|их|ам|ям|ах|ях|[аеиоуыюяь])$', '', word)
+                for word in item_key(value).split()]
+
+    words = stem(name)
+    return [entry for entry in entries if words and words == stem(label(entry))]
+
+
 def mentions_item(name, evidence):
     words = re.findall(r'\w{3,}', item_key(name))
     return bool(words) and all(re.search(r'\b' + re.escape(word[:max(3, len(word)-2)]) + r'\w*\b',
@@ -325,27 +343,60 @@ def confirmed_purchase(proposal, reply):
     return None
 
 
-def settle_offer(state, offer, quantity):
+def settle_offer(state, offer, quantity, *, make_change=False):
     if not amount(quantity) or quantity>99: raise ValueError('Количество от 1 до 99.')
     stock=offer.get('stock',1)
     if type(stock) is int and quantity>stock: raise ValueError('У продавца недостаточно товара.')
-    result=apply_purchase(state,{**offer,'price':offer['price']*quantity,'quantity':quantity})
-    if type(stock) is int:
-        for saved in state.get('shop_offers',[]):
-            if (saved.get('offer_id') and saved.get('offer_id')==offer.get('offer_id')) or (not offer.get('offer_id') and all(saved.get(k)==offer.get(k) for k in ('location','item','seller_id','price','currency'))):
-                saved['stock']=stock-quantity
+    result=apply_purchase(state,{**offer,'price':offer['price']*quantity,'quantity':quantity},
+                          make_change=make_change)
+    consume_offer(state, offer, quantity)
     return result
 
-def apply_purchase(state, change):
+
+def consume_offer(state, offer, quantity):
+    stock = offer.get("stock", 1)
+    if type(stock) is int:
+        for saved in state.get('shop_offers',[]):
+            if (saved.get('offer_id') and saved.get('offer_id')==offer.get('offer_id')) or (not offer.get('offer_id') and all(saved.get(k)==offer.get(k) for k in ('location','item','seller_id','price','currency','direction'))):
+                saved['stock']=stock-quantity
+
+
+def pay_with_change(balance, currency, price):
+    costs = {coin: data[1] for coin, data in COINS.items()}
+    needed = price * costs[currency]
+    available = sum(balance[coin] * costs[coin] for coin in COINS)
+    if available < needed:
+        raise ValueError(f"Недостаточно денег. Нужно {price} {COINS[currency][0]}, "
+                         f"в кошельке {wallet_text(balance)}.")
+    for coin in (currency, *(coin for coin in COINS if coin != currency)):
+        used = min(balance[coin], needed // costs[coin])
+        balance[coin] -= used
+        needed -= used * costs[coin]
+    if needed:
+        coin = next(coin for coin in reversed(COINS) if balance[coin] and costs[coin] > needed)
+        balance[coin] -= 1
+        change = costs[coin] - needed
+        for coin, value in costs.items():
+            count, change = divmod(change, value)
+            balance[coin] += count
+    return balance
+
+
+def apply_purchase(state, change, *, make_change=False):
     currency, price, quantity = (change.get(k) for k in ("currency", "price", "quantity"))
     name = change.get("item")
     if (not isinstance(currency, str) or currency not in COINS or not amount(price)
             or not amount(quantity) or quantity > 99 or not trade_key(name) or len(name) > 160):
         raise ValueError("Проверьте цену, валюту и количество покупки.")
     balance = wallet(state)
-    if balance[currency] < price:
+    converted = make_change and balance[currency] < price
+    if converted:
+        balance = pay_with_change(balance, currency, price)
+    elif balance[currency] < price:
         raise ValueError(f"Покупка не состоялась. Нужно {price} {COINS[currency][0]}, "
                          f"в кошельке {balance[currency]} {COINS[currency][0]}.")
+    else:
+        balance[currency] -= price
     inventory = deepcopy(state.get("inventory")) if isinstance(state.get("inventory"), list) else []
     for index, entry in enumerate(inventory):
         if trade_key(entry.get("name") if isinstance(entry, dict) else entry) == trade_key(name):
@@ -356,8 +407,9 @@ def apply_purchase(state, change):
             break
     else:
         inventory.append({"name": name.strip(), "quantity": quantity})
-    state.update(inventory=inventory, **{currency: balance[currency] - price})
-    return f"Куплено: {name.strip()} ×{quantity} за {price} {COINS[currency][0]}."
+    state.update(inventory=inventory, **(balance if converted else {currency: balance[currency]}))
+    result = f"Куплено: {name.strip()} ×{quantity} за {price} {COINS[currency][0]}."
+    return f"{result} Кошелёк: {wallet_text(state)}." if converted else result
 
 
 def apply_exchange(state, change):
@@ -404,7 +456,7 @@ def exchange_from_story(action, reply):
     return {"from": source, "to": target, "amount": quantity}
 
 
-def current_offers(state, *, include_sold_out=False):
+def current_offers(state, *, include_sold_out=False, direction="buy"):
     scene = state.get("scene")
     location = trade_key(scene.get("location")) if isinstance(scene, dict) else ""
     raw = state.get("shop_offers")
@@ -412,13 +464,39 @@ def current_offers(state, *, include_sold_out=False):
         return []
     from engine.world import records, life_state
     local_sellers={e['id'] for e in records(state) if e.get('kind')=='npc' and life_state(e)=='alive' and trade_key(e.get('location'))==location}
-    return [offer for offer in raw if isinstance(offer, dict)
+    return [offer for offer in raw if isinstance(offer, dict) and offer.get("direction", "buy") == direction
             and trade_key(offer.get("location")) == location and trade_key(offer.get("item"))
             and isinstance(offer.get("currency"), str) and offer["currency"] in COINS
             and amount(offer.get("price"))
             and (amount(offer.get("stock",1)) or
                  include_sold_out and type(offer.get("stock")) is int and offer["stock"] == 0)
             and (not offer.get('seller_id') or (isinstance(offer.get('seller_id'),str) and offer['seller_id'] in local_sellers))][:20]
+
+
+BUYBACK = re.compile(r'\b(?:скупа\w*|выкупа\w*|выкуплю|выкупит|куплю у тебя|купит у тебя|'
+                     r'покупаю у тебя|покупает у тебя)\b', re.I)
+BUYBACK_LIMIT = re.compile(rf'\bдо\s+({COUNT})\s*(?:шт\b|штук\w*|единиц\w*)', re.I)
+BUYBACK_QUOTE = re.compile(
+    rf'(?:^|[«"„“]|[.:!?—–]\s+)(?P<quote>{BUYBACK.pattern}\s+'
+    rf'(?P<item>[^.!?;«»"„“”\n]{{1,120}}?)\s+по\s+'
+    rf'{COIN_PHRASE.pattern}(?:,?\s+{BUYBACK_LIMIT.pattern})?)(?=\s*(?:$|[.!?»"“”]))', re.I,
+)
+
+
+def buyback_quotes(state, reply):
+    entries = state.get("inventory")
+    if not isinstance(entries, list):
+        return []
+    names = [entry.get("name") if isinstance(entry, dict) else entry for entry in entries]
+    unique_names = list(dict.fromkeys(name for name in names if isinstance(name, str)))
+    quotes = []
+    for match in BUYBACK_QUOTE.finditer(proof_text(reply)):
+        matches = trade_matches(unique_names, match["item"], label=lambda name: name, identifier=lambda name: None)
+        if len(matches) == 1:
+            currency, price = coin_mentions(match["quote"])[0]
+            quotes.append({"direction": "sell", "item": matches[0], "currency": currency,
+                           "price": price, "evidence": match["quote"]})
+    return quotes[:6]
 
 
 def merge_offers(state, proposed, reply, *, action=""):
@@ -428,10 +506,25 @@ def merge_offers(state, proposed, reply, *, action=""):
     if not trade_key(location):
         return offers
     inferred = offers_from_story(reply, action)
+    buybacks = buyback_quotes(state, reply)
     proposals = proposed[:10] if isinstance(proposed, list) else []
+    buyback_evidence = [quote["evidence"] for quote in [*proposals, *buybacks] if grounded(quote, reply)
+                        and BUYBACK.search(quote["evidence"])]
     accepted = set()
-    for quote in [*proposals, *inferred]:
+    for quote in [*proposals, *buybacks, *inferred]:
         if not trade_evidence(quote, reply):
+            continue
+        direction = quote.get("direction", "buy")
+        if direction not in ("buy", "sell"):
+            continue
+        evidence = quote["evidence"]
+        if direction == "sell":
+            if (not BUYBACK.search(evidence) or re.search(r'\bне\b', evidence, re.I)
+                    or len(coin_mentions(evidence)) != 1
+                    or not re.search(rf'\bпо\s+{COIN_PHRASE.pattern}|\bза\s+(?:штук\w*|единиц\w*|кажд\w*)\b',
+                                     evidence, re.I)):
+                continue
+        elif BUYBACK.search(evidence) or any(proof_text(evidence) in proof_text(line) for line in buyback_evidence):
             continue
         name, coin, price = (quote.get(k) for k in ("item", "currency", "price"))
         if (not trade_key(name) or len(name) > 160 or not isinstance(coin, str)
@@ -443,9 +536,14 @@ def merge_offers(state, proposed, reply, *, action=""):
             from engine.world import records, life_state
             seller=next((e for e in records(state) if e['id']==seller_id and e.get('kind')=='npc' and life_state(e)=='alive' and trade_key(e.get('location'))==trade_key(location)),None)
             if not seller or trade_key(seller['name']) not in trade_key(quote['evidence']): continue
-        evidence_stock = offer_stock(name, quote['evidence'])
+        if direction == "sell":
+            limit = BUYBACK_LIMIT.search(evidence)
+            raw = limit[1].casefold() if limit else None
+            evidence_stock = (int(raw) if raw.isdigit() else WORDS[raw]) if raw else None
+        else:
+            evidence_stock = offer_stock(name, evidence)
         stock = evidence_stock if evidence_stock is not None else quote.get('stock', 1)
-        if evidence_stock is None:
+        if evidence_stock is None and direction == "buy":
             corroboration = [extra for extra in inferred if extra['stock_explicit']
                              and extra['price'] == price and extra['currency'] == coin
                              and same_item(extra['item'], name)
@@ -454,32 +552,43 @@ def merge_offers(state, proposed, reply, *, action=""):
             if len(corroboration) == 1:
                 stock = corroboration[0]['stock']
                 quote = {**quote, 'evidence': corroboration[0]['evidence'], 'stock_explicit': True}
+        elif evidence_stock is None:
+            stock = 1
         if type(stock) is not int or not 0 <= stock <= 99:
             continue
         if stock == 0 and offer_stock(name, quote['evidence']) != 0:
             continue
-        if stock > 1 and offer_stock(name, quote['evidence']) != stock:
+        if stock > 1 and direction == "buy" and offer_stock(name, quote['evidence']) != stock:
             continue
         canonical = next((old["item"] for old in offers
                           if trade_key(old.get("location")) == trade_key(location)
-                          and old.get("seller_id") == seller_id and same_item(old.get("item"), name)), name)
-        identity = (trade_key(location), item_key(canonical), seller_id)
-        if not seller_id and (identity[:2] in accepted or any(
-                trade_key(old.get("location")) == identity[0] and item_key(old.get("item")) == identity[1]
+                          and old.get("seller_id") == seller_id and old.get("direction", "buy") == direction
+                          and same_item(old.get("item"), name)), name)
+
+        def category(old):
+            return trade_key(old.get("location")), item_key(old.get("item")), old.get("direction", "buy")
+
+        group = (trade_key(location), item_key(canonical), direction)
+        if not seller_id and (group in accepted or any(
+                category(old) == group
                 and old.get("seller_id") for old in offers)):
             continue
-        previous = next((old for old in offers if (trade_key(old.get("location")), item_key(old.get("item")),
-                                                   old.get("seller_id")) == identity), None)
-        if previous and evidence_stock is None and not quote.get('stock_explicit') and not re.search(
-                r"\b(?:в наличии|есть|остал\w*|поступил\w*|запас)\b", quote['evidence'], re.I):
+        previous = next((old for old in offers if category(old) == group and old.get("seller_id") == seller_id), None)
+        if previous and evidence_stock is None and (direction == "sell" or
+                not quote.get('stock_explicit') and not re.search(
+                    r"\b(?:в наличии|есть|остал\w*|поступил\w*|запас)\b", quote['evidence'], re.I)):
             stock = previous.get('stock', stock)
-        offers = [old for old in offers if (trade_key(old.get("location")), item_key(old.get("item")),old.get("seller_id")) != identity]
-        offers.append({"location": location, "item": (previous or {}).get("item") or name.strip(), "currency": coin, "price": price,
-                       "seller_id":seller_id,"stock":stock,"offer_id":(previous or {}).get('offer_id') or uuid4().hex})
-        accepted.add(identity[:2])
+        offers = [old for old in offers if category(old) != group or old.get("seller_id") != seller_id]
+        saved = {"location": location, "item": (previous or {}).get("item") or name.strip(), "currency": coin, "price": price,
+                 "seller_id": seller_id, "stock": stock, "offer_id": (previous or {}).get('offer_id') or uuid4().hex}
+        if direction == "sell":
+            saved["direction"] = direction
+        offers.append(saved)
+        accepted.add(group)
     return offers[-100:]
 
 
 TRADE_PROMPT = """
 Торговля: подтверждённый размен передай как exchange:{from,to,amount,evidence}, где amount — сколько монет отдал герой, from/to — gold/silver/copper. Курс 1 зм = 10 см = 100 мм, полученную сумму считает сервер. Названную за единицу цену сохрани в shop_offers:[{item,currency,price,seller_id,stock,evidence}]. evidence содержит название товара, продавца и цену; stock — доступное количество. При покупке используй сохранённую цену, quantity и кошелёк; не объявляй оплату, если нужного номинала не хватает. Для сверки кошелька используй только лист. Успешную покупку передай через purchase и не дублируй кошелёк или инвентарь.
+Если герой спрашивает, за сколько торговец купит его предмет, торговец может предложить цену без передачи предмета и выплаты. Покажи явную цену за единицу и лимит, например «Орен говорит: „Скупаю железные мечи по 4 см, до 3 штук“». Передай это в shop_offers с direction:"sell", item — точное название предмета героя, stock — сколько штук торговец примет, evidence — дословная цитата с именем, товаром, ценой и лимитом. Если лимит не указан, доступна продажа одной штуки. Предложи использовать /sell после оценки. Обсуждение цены не меняет кошелёк и инвентарь. /buy и /sell проводит сервер по подтверждённым ценам в текущей локации, /shop показывает оба направления.
 """

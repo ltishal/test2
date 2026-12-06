@@ -18,20 +18,23 @@ from engine.constructor import (
     CONSTRUCTOR_PROMPT, TYPES, constructor_context, learn_blueprint, recipe_matches, recipes, reconcile_project_claims,
 )
 from engine.economy import (
-    COINS, TRADE_PROMPT, apply_exchange, current_offers, item_key, same_item, settle_offer, wallet_text,
+    COINS, TRADE_PROMPT, WORDS, amount, apply_exchange, consume_offer, current_offers, same_item,
+    settle_offer, trade_key, trade_matches, wallet, wallet_text,
 )
 from engine.effects import (
     EFFECT_PROMPT, PASSIVE_OBSERVATION, control_restriction, effect_context, hero_incapacitated,
 )
 from engine.equipment import ammo_available, item_spec, require_ammo
-from engine.quests import QUEST_COMPLETION, apply_combat_quest_events, quest_context, reconcile_quest_transfers
+from engine.quests import (
+    QUEST_COMPLETION, active_quest_items, apply_combat_quest_events, quest_context, reconcile_quest_transfers,
+)
 from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
 from engine.state import (
-    DEFAULT_STATE, STATE_EXTRACT_PROMPT, STATE_FIELDS, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable,
+    DEFAULT_STATE, SEALED_LETTER, STATE_EXTRACT_PROMPT, STATE_FIELDS, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable,
     _inventory_with_ids, _item_name, _next_upgrade_level, _recent_event_outcomes, message_event_id,
 )
 from engine.turn_protocol import DeltaStream, PROTOCOL_PROMPT
-from engine.world import NPC_CONTINUITY_PROMPT, WORLD_PROMPT, npc_damage, world_context
+from engine.world import NPC_CONTINUITY_PROMPT, WORLD_PROMPT, npc_damage, records, world_context
 from party_store import PartyConflict
 from time import perf_counter
 
@@ -178,12 +181,101 @@ def narration_budget(action, max_tokens):
 
 TURN_COMPLETE = "\n[[ХОД_ЗАВЕРШЁН]]"
 
-ENGINE_COMMANDS = {"/attack", "/cast", "/guard", "/retreat", "/wallet", "/shop", "/buy", "/exchange", "/equip", "/design", "/learn"}
+ENGINE_COMMANDS = {"/attack", "/cast", "/guard", "/retreat", "/wallet", "/shop", "/buy", "/sell", "/exchange", "/equip", "/design", "/learn"}
+TRADE_ACTION = re.compile(r"(?:я\s+)?(куплю|покупаю|купи|продам|продаю|продай)\s+([^\n?;!.]+)[!.]?", re.I)
+TRADE_CONDITIONS = re.compile(r"\b(?:если|когда|потом|или|за|по|чтобы|после)\b", re.I)
+
+
+def _trade_arguments(argument):
+    name, separator, count = argument.partition("|")
+    if not separator:
+        parts = name.split(maxsplit=1)
+        if parts and (parts[0].isdecimal() or parts[0].casefold() in WORDS):
+            count, name = parts[0], parts[1] if len(parts) == 2 else ""
+    count = count.strip().casefold()
+    quantity = WORDS.get(count)
+    if quantity is None:
+        if count and not re.fullmatch(r"[0-9]{1,2}", count):
+            raise ValueError("Укажите количество от 1 до 99.")
+        quantity = int(count or "1")
+    if not 1 <= quantity <= 99:
+        raise ValueError("Укажите количество от 1 до 99.")
+    if not name.strip():
+        raise ValueError("Укажите название предмета. Доступные предложения показывает /shop.")
+    return name.strip(), quantity
+
+
+def _sell_item(state, argument, quantity):
+    items = state.get("inventory")
+    if not isinstance(items, list):
+        items = []
+    matches = trade_matches(items, argument,
+                            label=lambda item: item.get("name") if isinstance(item, dict) else item,
+                            identifier=lambda item: item.get("id") if isinstance(item, dict) else None)
+    if len(matches) != 1:
+        raise ValueError("Укажите точное название или ID одного предмета из инвентаря.")
+    item = matches[0]
+    name = item.get("name") if isinstance(item, dict) else item
+    count = item.get("quantity", 1) if isinstance(item, dict) else 1
+    if type(count) is not int or count < quantity:
+        raise ValueError("В инвентаре недостаточно предметов.")
+    if SEALED_LETTER.search(trade_key(name)) or any(
+        same_item(name, quest_item) for quest_item in active_quest_items(state.get("quests") or [])
+    ):
+        raise ValueError("Квестовые предметы нельзя продать.")
+    for slot, field in (("weapon", "weapon_in_hand"), ("armor", "armor_equipped")):
+        equipped_id = state.get(f"{slot}_equipped_id")
+        item_id = item.get("id") if isinstance(item, dict) else None
+        if count == quantity and (equipped_id == item_id if equipped_id else
+                                  trade_key(state.get(field)) == trade_key(name)):
+            raise ValueError("Сначала экипируйте другой предмет.")
+    return item, name, count
+
+
+def _trade(state, command, argument):
+    name, quantity = _trade_arguments(argument)
+    selling = command == "/sell"
+    offers = current_offers(state, direction="sell" if selling else "buy")
+    selected = next((offer for offer in offers if offer.get("offer_id") == name), None)
+    if selling:
+        item, item_name, count = _sell_item(state, selected["item"] if selected else name, quantity)
+    if selected:
+        matches = [selected]
+    else:
+        matches = trade_matches(offers, item_name if selling else name,
+                                label=lambda offer: offer["item"], identifier=lambda offer: offer.get("offer_id"))
+    if len(matches) > 1:
+        raise ValueError(f"Есть несколько предложений. Укажите ID из /shop, например {command} ID | {quantity}.")
+    if not matches:
+        question = f"За сколько ты купишь «{name}»?" if selling else f"Сколько стоит «{name}»?"
+        raise ValueError(f"В этой локации нет доступного предложения. Спросите торговца: «{question}»")
+    offer = matches[0]
+    if not selling:
+        return settle_offer(state, offer, quantity, make_change=True)
+    if quantity > offer.get("stock", 1):
+        raise ValueError(f"Торговец готов купить до {offer.get('stock', 1)} шт.")
+    price = offer["price"] * quantity
+    if not amount(price):
+        raise ValueError("Стоимость сделки слишком велика.")
+    if quantity == count:
+        state["inventory"].remove(item)
+    else:
+        item["quantity"] = count - quantity
+    currency = offer["currency"]
+    state[currency] = wallet(state)[currency] + price
+    consume_offer(state, offer, quantity)
+    return f"Продано: {item_name} ×{quantity} за {price} {COINS[currency][0]}."
 
 
 def _engine_command(state, query, check):
-    command, _, argument = query.strip().partition(" ")
-    command, argument = command.casefold(), argument.strip()
+    query = query.strip()
+    parts = query.split(maxsplit=1)
+    command = parts[0].casefold() if parts else ""
+    argument = parts[1] if len(parts) == 2 else ""
+    if action := TRADE_ACTION.fullmatch(query):
+        if not TRADE_CONDITIONS.search(action[2]):
+            command = "/sell" if action[1].casefold().startswith("прод") else "/buy"
+            argument = action[2]
     if command not in ENGINE_COMMANDS:
         return None
     if command == "/wallet":
@@ -201,12 +293,22 @@ def _engine_command(state, query, check):
         lines = [f"{TYPES[row['kind']]}: {row['name']} · {row['id']}" for row in rows[-20:]]
         return {**state, "effect_log": []}, ("Проекты этой партии:\n" + "\n".join(lines) if lines
                                             else "Список проектов пуст. Опишите мастеру, что хотите разработать.")
-    offers = current_offers(state)
     if command == "/shop":
-        prices = [f"• {offer['item']} — {offer['price']} {COINS[offer['currency']][0]} · в наличии: {offer.get('stock',1)} · ID: {offer.get('offer_id','—')}"
-                  for offer in offers]
-        return {**state, "effect_log": []}, ("Цены в этой локации:\n" + "\n".join(prices)
-                                             if prices else "Для этой локации пока нет подтверждённых цен. Спросите продавца.")
+        merchants = {entry["id"]: entry["name"] for entry in records(state)}
+        sections = []
+        for direction, title, limit in (("buy", "Можно купить", "в наличии"),
+                                         ("sell", "Можно продать", "принимают до")):
+            prices = []
+            for offer in current_offers(state, direction=direction):
+                merchant = merchants.get(offer.get("seller_id"))
+                seller = f" · {merchant}" if merchant else ""
+                offer_id = f" · ID: {offer['offer_id']}" if offer.get("offer_id") else ""
+                prices.append(f"• {offer['item']} — {offer['price']} {COINS[offer['currency']][0]} за шт. "
+                              f"· {limit}: {offer.get('stock', 1)}{seller}{offer_id}")
+            if prices:
+                sections.append(title + "\n" + "\n".join(prices))
+        return {**state, "effect_log": []}, ("\n\n".join(sections)
+                                             if sections else "Для этой локации пока нет подтверждённых цен. Спросите продавца.")
     if state.get("character_setup_pending") or not (state.get("race") and state.get("class")):
         raise ValueError("Сначала создайте персонажа.")
     if check:
@@ -251,21 +353,11 @@ def _engine_command(state, query, check):
         else:
             raise ValueError("У предмета пока нет характеристик экипировки.")
         return advance_action(updated,6), f"Экипировано: {name}. КБ героя: {hero_defense(updated)}."
-    if command == "/buy":
-        name, _, quantity_raw = argument.partition("|")
-        matches = [offer for offer in offers if item_key(offer["item"]) == item_key(name) or offer.get("offer_id")==name.strip()]
-        if not matches:
-            matches = [offer for offer in offers if same_item(offer["item"], name)]
-        if len(matches) != 1:
-            raise ValueError("Проверьте доступные товары через /shop и укажите точное название.")
-        quantity_raw = quantity_raw.strip()
-        if quantity_raw and (not quantity_raw.isascii() or not quantity_raw.isdigit() or len(quantity_raw) > 2):
-            raise ValueError("Укажите количество от 1 до 99 через |.")
-        quantity = int(quantity_raw or "1")
-        offer = matches[0]
-        reply = settle_offer(updated,offer,quantity)
+    if command in {"/buy", "/sell"}:
+        reply = _trade(updated, command, argument)
         return advance_action(updated,60), reply
-    if not current_offers(state, include_sold_out=True):
+    if not (current_offers(state, include_sold_out=True)
+            or current_offers(state, include_sold_out=True, direction="sell")):
         raise ValueError("Сначала уточните у торговца цену, чтобы подтвердить торговлю в этой локации.")
     parts = argument.split()
     if len(parts) != 3 or not re.fullmatch(r"[1-9][0-9]{0,5}", parts[1]):
@@ -341,8 +433,9 @@ def prepare_narration(messages, game_state, action, check, result, *,
     if battle := combat_context(game_state):
         state_context["combat"] = {"target_id": battle["target_id"], "round": battle.get("round", 0),
                                    "enemies": combat_status(game_state, battle)}
-    if market := current_offers(game_state):
-        state_context["shop_offers"] = [{k: offer[k] for k in ("item", "currency", "price", "seller_id", "stock", "offer_id") if k in offer} for offer in market[:8]]
+    market = current_offers(game_state)[:8] + current_offers(game_state, direction="sell")[:8]
+    if market:
+        state_context["shop_offers"] = [{k: offer[k] for k in ("item", "currency", "price", "seller_id", "stock", "offer_id", "direction") if k in offer} for offer in market]
     if isinstance(game_state.get("hero_form"), dict):
         state_context["hero_form"] = game_state["hero_form"]
     if type(game_state.get("mana")) is int:

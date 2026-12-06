@@ -1526,6 +1526,7 @@ function handleCommand(cmd, arg) {
     case '/wallet':
     case '/shop':
     case '/buy':
+    case '/sell':
     case '/exchange':
     case '/equip':
     case '/design':
@@ -2372,7 +2373,9 @@ function doHelp() {
     '<code>/world</code> — энциклопедия открытого мира<br><code>/effects</code> — активные эффекты<br>' +
     '<code>/attack цель</code> — атака, <code>/attack цель | другая цель</code> — начать бой с несколькими противниками, <code>/cast умение | цель</code> — способность, <code>/guard</code> — защита, <code>/retreat</code> — отступление<br>' +
     '<code>/design</code> — проекты партии, <code>/design имя</code> — правила проекта, <code>/learn имя</code> — изучить способность<br>' +
-    '<code>/equip предмет</code> — экипировать, <code>/wallet</code> — кошелёк, <code>/shop</code> — цены, <code>/buy товар | количество</code> — покупка, <code>/exchange gold 1 silver</code> — размен<br>' +
+    '<code>/equip предмет</code> — экипировать, <code>/wallet</code> — кошелёк, <code>/shop</code> — цены покупки и продажи, <code>/exchange gold 1 silver</code> — размен<br>' +
+    '<code>Куплю 2 пайка</code> или <code>/buy паёк | 2</code> — покупка по объявленной цене с автоматической сдачей<br>' +
+    '<code>Продам кинжал</code> или <code>/sell кинжал</code> — продажа по цене, которую предложил торговец<br>' +
     '<code>/wait</code> — время и события. <code>/wait next</code> — до ближайшего события<br>' +
     '<code>/save имя</code> — сохранить<br><code>/load имя</code> — загрузить<br>' +
     '<code>/transfer</code> — перенос партии<br><code>/reset</code> — новая игра<br><br>' +
