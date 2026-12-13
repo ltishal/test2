@@ -400,6 +400,62 @@ def hp_status_line(enemies):
 
 COMBAT_LEFT_TEXT = {"left": "вышел из боя", "defeated": "повержен", "unconscious": "без сознания",
                     "dead": "мёртв", "destroyed": "уничтожен"}
+# Подпись заголовка боя, когда номер раунда показать нечем.
+COMBAT_HEADER = "⚔ Бой"
+
+
+def combat_round_number(state):
+    """Номер раунда, который играется сейчас: разыгранные раунды + 1.
+
+    ``combat["round"]`` хранит последний *законченный* раунд: движок увеличивает его
+    в начале разыгрываемого раунда (``combat_turn``). Мастеру и игроку нужен номер
+    текущего раунда — иначе после «Раунд 1» в логе движка идёт «Раунд 1» в повествовании,
+    и бой выглядит застывшим. Вне боя возвращает ``None``.
+    """
+    battle = combat_context(state)
+    if not battle:
+        return None
+    return bounded_int(battle.get("round"), 0, 1_000_000, 0) + 1
+
+
+def advance_combat_round(state):
+    """Зачесть свободный боевой ход мастера как раунд и сдвинуть часы перезарядок.
+
+    Движок двигает оба счётчика в ``combat_turn``. Свободный боевой ход («бью гоблина
+    по голове») уходит мастеру и до этой правки не двигал ничего: номер стоял на месте,
+    а перезарядки, которые считаются в раундах, не тикали. Оба счётчика двигаются
+    вместе — иначе подпись разошлась бы с готовностью способностей.
+    """
+    battle = combat_context(state)
+    if not battle:
+        return state
+    state["combat"]["round"] = bounded_int(state["combat"].get("round"), 0, 1_000_000, 0) + 1
+    state["combat_rounds"] = bounded_int(state.get("combat_rounds"), 0, 2_000_000_000, 0) + 1
+    return state
+
+
+def _combat_health(state):
+    """Здоровье героя и всех существ сцены — чтобы сравнить ход до и после."""
+    rows = {"hero": state.get("hp")}
+    for entity in state.get("world_entities") or []:
+        if isinstance(entity, dict) and entity.get("id"):
+            rows[entity["id"]] = (entity.get("hp"), entity.get("life_state"))
+    return rows
+
+
+def combat_action_resolved(previous, current, roll=None):
+    """Ход мастера разыграл боевое действие, а не разговор.
+
+    Раундом считается только то, где реально что-то произошло: есть подписанный бросок
+    либо у кого-то изменилось здоровье. Наблюдение и разговор раунд не двигают — это же
+    правило записано в промпте мастера («не объявляй новый раунд только из-за разговора
+    либо наблюдения»). Без этой проверки болтовня в бою бесплатно откатывала перезарядки.
+    """
+    if not combat_context(current):
+        return False
+    if roll:
+        return True
+    return _combat_health(previous) != _combat_health(current)
 
 
 def combat_hp_header(state):
@@ -424,9 +480,8 @@ def combat_hp_header(state):
             parts.append(f"{name} — {COMBAT_LEFT_TEXT.get(row['status'], 'вне боя')}")
     if not parts:
         return ""
-    round_number = battle.get("round")
-    head = (f"⚔ Бой · раунд {round_number}"
-            if type(round_number) is int and round_number > 0 else "⚔ Бой")
+    round_number = combat_round_number(state)
+    head = f"⚔ Бой · раунд {round_number}" if round_number else COMBAT_HEADER
     return f"{head}\nПротивники: " + " · ".join(parts)
 
 

@@ -15,7 +15,8 @@ from engine.death import (CHOICE_PROMPT, DEATH_PROMPT, begin_choice,
                           settle_zero)
 from engine.clock import advance_action
 from engine.combat import (
-    COMBAT_PROMPT, combat_context, combat_hp_header, combat_status, combat_turn, hero_defense,
+    COMBAT_PROMPT, advance_combat_round, combat_action_resolved, combat_context,
+    combat_hp_header, combat_round_number, combat_status, combat_turn, hero_defense,
     narrated_weapon,
 )
 from engine.constructor import (
@@ -435,7 +436,8 @@ def prepare_narration(messages, game_state, action, check, result, *,
     if type(rounds) is int and isinstance(cooldowns,dict):
         state_context['ability_cooldowns']={name:max(0,until-rounds-1) for name,until in cooldowns.items() if type(until) is int}
     if battle := combat_context(game_state):
-        state_context["combat"] = {"target_id": battle["target_id"], "round": battle.get("round", 0),
+        state_context["combat"] = {"target_id": battle["target_id"],
+                                   "round": combat_round_number(game_state),
                                    "enemies": combat_status(game_state, battle)}
     market = current_offers(game_state)[:8] + current_offers(game_state, direction="sell")[:8]
     if market:
@@ -839,6 +841,11 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     # правят hp напрямую. Без этой строки герой оставался на нуле без статуса,
     # и режим смерти не срабатывал.
     updated = settle_zero(updated)
+    # Свободный боевой ход уходит мастеру, и раньше счётчик раунда на нём стоял: подпись
+    # повторяла один номер, а перезарядки (они считаются в раундах) не тикали. Двигаем
+    # только когда ход действительно разыграл бой — разговор раундом не считается.
+    if not isinstance(engine_state, dict) and combat_action_resolved(state, updated, roll):
+        updated = advance_combat_round(updated)
     # Снимок и выбор — после settle_zero: иначе ревизия и «погиб» разойдутся.
     updated = capture_checkpoint(updated, state, revision)
     begin_choice(updated)
