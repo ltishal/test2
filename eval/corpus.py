@@ -132,16 +132,33 @@ def scenarios_from_journal(path, limit=200, min_reply=40):
     the same part of the state. So these scenarios judge effect, not values.
     """
     from engine.journal import read_entries
-    scenarios = []
-    for index, entry in enumerate(reversed(read_entries(path)), start=1):
-        if len(scenarios) >= limit:
-            break
+    entries = read_entries(path)
+
+    # Without an identity in the starting state, apply_state treats every turn as character
+    # creation and takes the extraction path, so the inline path would never be exercised.
+    # Carry the identity forward from earlier turns instead.
+    identity, found = {}, []
+    for position, entry in enumerate(entries):
         action = (entry.get("action") or "").strip()
         reply = (entry.get("reply") or "").strip()
         delta = entry.get("delta")
         effect = tuple(entry.get("effect") or ())
-        if not action or len(reply) < min_reply or not isinstance(delta, dict) or not effect:
-            continue
+        eligible = (action and len(reply) >= min_reply
+                    and isinstance(delta, dict) and effect)
+        if eligible:
+            snapshot = entry.get("state_before") if isinstance(entry.get("state_before"), dict) else {}
+            merged = {**identity, **snapshot}
+            found.append((entry, action, reply, delta, effect, merged))
+        if isinstance(delta, dict):
+            for key in ("name", "race", "class", "background", "max_hp", "hp", "stats"):
+                if delta.get(key):
+                    identity[key] = delta[key]
+
+    scenarios = []
+    for index, (entry, action, reply, delta, effect, seen) in enumerate(reversed(found[-limit:]), start=1):
+        overrides = {key: value for key, value in seen.items() if key != "hp"}
+        if overrides.get("race") and overrides.get("class"):
+            overrides.setdefault("character_setup_pending", False)
         scenarios.append(Scenario(
             id=f"log{index:03d}",
             label=action[:48],
@@ -149,6 +166,7 @@ def scenarios_from_journal(path, limit=200, min_reply=40):
             reply=reply,
             delta=delta,
             expect_changed=effect,
+            overrides=overrides,
             note=f"в игре отвечала модель {entry.get('model')}, режим {entry.get('mode')}",
         ))
     return scenarios

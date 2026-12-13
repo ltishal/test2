@@ -7,7 +7,10 @@ from uuid import uuid4
 
 ROLL_COMMAND = re.compile(r"/roll\s+((?:\d*)d\d+(?:k[hl]\d+)?(?:[+-]\d+)?)", re.I)
 DICE_PARTS = re.compile(r"(\d*)d(\d+)(?:(k[hl])(\d+))?([+-]\d+)?", re.I)
-DIFFICULTY = re.compile(r"(?:\bDC|КД|КЗ|КБ)\s*[*: ]*(\d+)", re.I)
+# The master writes the target number in Russian far more often than as "DC": a real turn
+# produced "атака ... +5 против Защиты 13", which matched nothing, left dc empty, and made the
+# engine drop the whole attack check silently. Accept the inflected forms too.
+DIFFICULTY = re.compile(r"(?:\bDC|КД|КЗ|КБ|Защит[аыуе])\s*[*: ]*(\d+)", re.I)
 SKILL_REQUEST = re.compile(
     r"\bпроверь(?:те)?\s+([а-яё]+(?:\s+[а-яё]+){0,3}),\s*DC\s+(\d{1,3}),\s*"
     r"модификатор\s*([+-]\d{1,2})\b", re.I

@@ -19,6 +19,23 @@ DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 # what makes "silent delta" mean "the model's change did not land" rather than "a timestamp moved".
 NOISE_KEYS = frozenset({"last_state_event_id"})
 
+# Without the state a turn started from, replaying it is guesswork: whether the hero already
+# existed, whether a roll was pending, where they stood — all of it changes the outcome. Only
+# small scalar keys and two bounded structures are kept; a snapshot must never bloat the log.
+SNAPSHOT_KEYS = ("name", "race", "class", "background", "hp", "max_hp", "gold", "silver",
+                 "copper", "stats", "position", "cover", "weapon_in_hand", "pending_check",
+                 "scene", "world_minute", "world_second", "character_setup_pending")
+
+
+def state_snapshot(state):
+    if not isinstance(state, dict):
+        return {}
+    snapshot = {}
+    for key in SNAPSHOT_KEYS:
+        if key in state and state[key] is not None:
+            snapshot[key] = state[key]
+    return snapshot
+
 
 def meaningful_changes(before, after):
     """Top-level state keys whose value actually differs, ignoring per-turn bookkeeping."""
@@ -44,7 +61,7 @@ class TurnJournal:
 
     def record(self, *, turn_id, mode, action, reply, delta, changed,
                model=None, provider=None, setup_turn=False, party_id=None,
-               silent=None, effect=None):
+               silent=None, effect=None, state_before=None):
         if silent is None:
             silent = bool(delta) and not changed
         entry = {
@@ -58,6 +75,7 @@ class TurnJournal:
             "action": _clip(action),
             "reply": _clip(reply),
             "delta": delta,
+            "state_before": state_snapshot(state_before),
             "changed": list(changed or []),
             # state keys this delta actually moved, isolated from per-turn bookkeeping
             "effect": list(effect or []),

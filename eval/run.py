@@ -250,6 +250,13 @@ def main(argv=None):
 
     scenarios = SCENARIOS
     if args.from_log:
+        # The usual mistake is a wrong path (file still in Downloads), not a bad journal.
+        # Say which of the two it is instead of blaming the contents.
+        from pathlib import Path as _Path
+        if not _Path(args.from_log).is_file():
+            ap.error(f"файл журнала не найден: {args.from_log}\n"
+                     f"  Укажите путь к turns.jsonl. Если скачали через браузер, файл лежит "
+                     f"в папке загрузок — перенесите его в папку проекта.")
         scenarios = scenarios_from_journal(args.from_log, limit=args.log_limit)
         if not scenarios:
             ap.error(f"в журнале {args.from_log!r} нет пригодных ходов "

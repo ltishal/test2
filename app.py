@@ -50,7 +50,7 @@ from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-12-13.world-alpha5.4.1"
+APP_REVISION = "2026-12-13.world-alpha5.4.2"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -769,7 +769,7 @@ def _journal_turn(messages, before, after, turn_id, delta, inline_mode=False):
             mode="inline" if inline_mode else "extract",
             action=action, reply=reply, delta=delta,
             changed=meaningful_changes(before, after),
-            effect=effect, silent=silent,
+            effect=effect, silent=silent, state_before=before,
             model=MODEL, provider=PROVIDER, party_id=None,
         )
     except Exception:                    # noqa: BLE001 - logging must not break the turn

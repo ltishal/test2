@@ -443,3 +443,31 @@ class JournalAdminTest(unittest.TestCase):
         with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "pw"}):
             response = self.client.get("/admin/journal?summary=1", headers=self.auth)
         self.assertEqual(json.loads(response.get_data(as_text=True))["turns"], 1)
+
+
+class DefenceWordingTest(unittest.TestCase):
+    """A real turn said "против Защиты 13"; the engine dropped the attack check silently."""
+
+    def test_inflected_defence_is_read_as_a_target_number(self):
+        import campaign
+        for text in ("Защита 13", "Защиты 13", "Защиту 13", "против Защиты 13", "DC 13"):
+            with self.subTest(text=text):
+                found = list(campaign.DIFFICULTY.finditer(text))
+                self.assertTrue(found, text)
+                self.assertEqual(found[0].group(1), "13")
+
+    def test_real_attack_turn_now_gets_its_check(self):
+        import campaign
+        reply = ("Пук пук выхватывает длинный меч и рубит ближайшего гоблина. Тот пытается "
+                 "отвести клинок луком.\n\nАтака длинным мечом по ближайшему гоблину засады: "
+                 "+5 против Защиты 13. Команда: `/roll 1d20+5`\n\n")
+        proposed = {"kind": "attack", "title": "Атака длинным мечом", "target": "гоблин"}
+        got = campaign.pending_check(reply, proposed, {"location": "Дорога"})
+        self.assertIsNotNone(got, "атака должна регистрироваться")
+        self.assertEqual(got["dc"], 13)
+        self.assertEqual(got["expr"], "1d20+5")
+
+    def test_text_without_any_number_still_yields_nothing(self):
+        import campaign
+        reply = "Ты бьёшь мечом. Команда: `/roll 1d20+5`"
+        self.assertIsNone(campaign.pending_check(reply, {"kind": "attack"}, {"location": "Дорога"}))
