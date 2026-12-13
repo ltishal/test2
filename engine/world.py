@@ -4,6 +4,8 @@ import json
 from copy import deepcopy
 from uuid import uuid4
 
+from engine.turn_protocol import evidence_ok
+
 KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
 # Relative power within the world's fiction, not scaled to the player's level.
 THREAT_HP = {'minor': (4,12), 'normal': (13,30), 'dangerous': (31,65), 'elite': (66,130), 'legendary': (131,300)}
@@ -140,29 +142,6 @@ def remote_name_claim(entities, name, location, reply):
         entry.get('kind') == 'npc' and key(entry.get('location')) not in ('', location)
         and any(key(alias) == key(name) for alias in entity_names(entry)) for entry in entities
     )
-
-
-def evidence_ok(evidence, reply):
-    """Evidence должна быть дословной цитатой, но мастер расставляет знаки по-своему.
-
-    В журнале 12:47 патч существа отбросился целиком из-за одного знака: в реплике
-    «...не поднимается; бой...», в evidence «...не поднимается.». Улика совпадала
-    по словам и не совпадала по символу, и правка исчезла молча.
-
-    Сравниваю слова, а не символы. Порог в три слова сохранён: короткая улика
-    вроде «упал» совпадёт где угодно и ничего не подтверждает.
-    """
-    if not isinstance(evidence, str) or not isinstance(reply, str):
-        return False
-    if len(evidence.strip()) < 5:
-        return False
-    if evidence in reply:
-        return True
-    words = re.findall(r'\w+', key(evidence))
-    if len(words) < 3:
-        return False
-    haystack = ' ' + ' '.join(re.findall(r'\w+', key(reply))) + ' '
-    return (' ' + ' '.join(words) + ' ') in haystack
 
 
 def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=None):

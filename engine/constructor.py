@@ -1,5 +1,7 @@
 """Campaign-local recipes evaluated by the existing rule engines."""
 from copy import deepcopy
+
+from engine.turn_protocol import evidence_ok
 import re
 from uuid import uuid4
 
@@ -145,7 +147,9 @@ def apply_blueprints(state, proposals, reply):
         if not isinstance(proposal, dict):
             continue
         evidence = text(proposal.get('evidence'), 600)
-        if len(evidence) < 5 or evidence not in reply:
+        # Улика — цитата по словам: мастер расставляет знаки по-своему, и одна
+        # запятая роняла законную правку. Та же сверка, что в остальном движке.
+        if not evidence_ok(evidence, reply):
             continue
         try:
             recipe = validate_blueprint(proposal, level)

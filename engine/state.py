@@ -35,7 +35,7 @@ from engine.effects import (
 from engine.equipment import ammo_kind, consume_ammo, equipment_spec
 from engine.quests import active_quest_items, apply_quest_events, merge_quests, reconcile_quest_transfers
 from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
-from engine.turn_protocol import grounded_event, validate_delta
+from engine.turn_protocol import evidence_ok, grounded_event, validate_delta
 from engine.world import (
     NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
     entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
@@ -1047,8 +1047,12 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         delta = new_state.get("hp_delta")
         evidence = new_state.get("hp_event")
         applied = rules_result(current, result)
+        # Защита от повторного счёта: та же улика уже звучала в прошлых репликах.
+        # Сравнение должно быть тем же, что и в grounded_event, иначе послабление
+        # для пунктуации откроет дыру для повторного применения старого урона.
         grounded = (grounded_event(evidence, latest) and not any(
-            evidence.strip() in message.get("content", "") for message in history[-8:]
+            evidence_ok(evidence, message.get("content", ""), min_words=2)
+            for message in history[-8:]
             if message.get("role") == "assistant"
         ))
         if applied:

@@ -1,5 +1,6 @@
 """Optional one-call narration protocol. Metadata never enters the visible transcript."""
 import json
+import re
 import math
 
 START = '[[STATE_DELTA]]'
@@ -150,8 +151,40 @@ PROTOCOL_PROMPT = '''
 '''
 
 
-def grounded_event(evidence, latest):
-    if not isinstance(evidence, str):
+WORD_PATTERN = re.compile(r"\w+")
+
+
+def evidence_ok(evidence, source, *, min_words=3):
+    """Улика — цитата по словам, а не по символам.
+
+    Мастер пересказывает свою же фразу и расставляет знаки по-своему. В журнале
+    12:47 улика разошлась с репликой одним знаком: «...не поднимается;» против
+    «...не поднимается.». При посимвольном сравнении урон и правки исчезали молча,
+    а ход выглядел успешным.
+
+    Сравниваю последовательность слов. Порог в три слова нужен, чтобы «упал»
+    не подтверждало что угодно: короткая улика совпадёт где угодно.
+    """
+    if not isinstance(evidence, str) or not isinstance(source, str):
         return False
     phrase = evidence.strip()
-    return len(phrase) >= 5 and phrase in latest
+    if len(phrase) < 5:
+        return False
+    # Точная цитата проходит как раньше: правило только расширяет приём, никогда
+    # не сужает. Иначе короткая законная улика вроде «Показан метеор.» отвалилась бы.
+    if phrase in source:
+        return True
+    # Послабление на пунктуацию — только для составной улики. Одно слово, которое
+    # пришлось сопоставлять неточно, подтвердит что угодно.
+    words = WORD_PATTERN.findall(phrase)
+    if len(words) < min_words:
+        return False
+    haystack = " " + " ".join(WORD_PATTERN.findall(source)) + " "
+    return (" " + " ".join(words) + " ") in haystack
+
+
+def grounded_event(evidence, latest):
+    """Дословная улика из последней реплики. Порог два слова: раньше хватало
+    пяти символов, и «4 урона» проходило. Сужать это до трёх слов — ломать
+    законные короткие цитаты."""
+    return evidence_ok(evidence, latest, min_words=2)
