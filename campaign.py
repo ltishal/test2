@@ -92,6 +92,12 @@ def formula_key(expr):
     return count, sides, (keep or "").lower(), keep_count, int(bonus or 0)
 
 
+# Допустимые значения поля ability в проверке: характеристика или известное умение.
+CHECK_ABILITIES = {"str", "dex", "con", "int", "wis", "cha",
+                   "сила", "ловкость", "телосложение", "интеллект", "мудрость", "харизма"}
+SPECIAL_ABILITIES = ("Второе дыхание", "Дыхание дракона")
+
+
 def pending_check(reply, proposed=None, scene=None, *, defense_dc=None):
     """A check must be announced in the actual reply. Older replies can be inferred."""
     if not isinstance(reply, str):
@@ -172,6 +178,10 @@ def pending_check(reply, proposed=None, scene=None, *, defense_dc=None):
             effect = "hero_damage"
     if kind == "damage" and "дыхани" in (label + nearby.casefold()) and "дракон" in nearby.casefold():
         ability = "Дыхание дракона"
+    # В поле ability мастер иногда кладёт оружие: в журнале 12:48 там стояло
+    # «длинный меч». Известное умение и характеристику сохраняем, остальное — мусор.
+    if ability and ability.casefold() not in CHECK_ABILITIES and ability not in SPECIAL_ABILITIES:
+        ability = ""
     return {
         "id": uuid4().hex,
         "scene_id": _text((scene or {}).get("id"), 80),

@@ -12,7 +12,8 @@ from campaign import (
 from copy import deepcopy
 from engine.clock import advance_action
 from engine.combat import (
-    COMBAT_PROMPT, SHOT_EVENT, attack_defense, attack_target, bind_ranged_weapon, bounded_int,
+    COMBAT_PROMPT, SHOT_EVENT, announced_advantage, attack_defense, attack_target,
+    bind_ranged_weapon, bounded_int,
     combat_context,
     hero_cover, hero_defense, narrated_attacker, narrated_ranged_check, narrated_weapon, profile,
     safe_ability, situation_modifier,
@@ -659,11 +660,15 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     for field in ("constructor", "casting_stat", "character_blueprints"):
         new_state.pop(field, None)
     world_patches = new_state.pop("world_entities", None)
+    # Урон считаем до слияния: нужно знать, кого он оставил живым, чтобы описание
+    # не могло отменить результат броска.
+    npc_outcome = npc_damage(current, result)
+    survivor_id = (npc_outcome.get("id") if npc_outcome and npc_outcome.get("hp_after", 0) > 0
+                   else None)
     entities = merge_entities({**current, "scene": campaign_scene}, world_patches, latest,
-                              previous_scene=current.get("scene"))
+                              previous_scene=current.get("scene"), survivor_id=survivor_id)
     restore_scene_people(entities, campaign_scene, latest, current.get("scene"),
                          new_state.get("name") if new_character else current.get("name"))
-    npc_outcome = npc_damage(current, result)
     proposed = new_state.pop("pending_check", None)
     cancellation = new_state.pop("cancel_check", None)
     cancel_check = (isinstance(cancellation, dict) and grounded(cancellation.get("evidence")))
@@ -705,7 +710,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
             next_check = pending_check(
                 latest, proposed, campaign_scene,
                 defense_dc=attack_defense({**current, "world_entities": entities}, target_entity,
-                                          latest, action, ranged=bool(shot_weapon)))
+                                          latest, action, ranged=bool(shot_weapon),
+                                          advantage=announced_advantage(latest)))
         if shot_weapon and not attacker:
             bind_ranged_weapon(current, next_check, shot_weapon)
     if (resolved_ammo and next_check and next_check.get("kind") == "damage"

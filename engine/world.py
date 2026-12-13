@@ -142,7 +142,30 @@ def remote_name_claim(entities, name, location, reply):
     )
 
 
-def merge_entities(state, proposals, reply, *, previous_scene=None):
+def evidence_ok(evidence, reply):
+    """Evidence должна быть дословной цитатой, но мастер расставляет знаки по-своему.
+
+    В журнале 12:47 патч существа отбросился целиком из-за одного знака: в реплике
+    «...не поднимается; бой...», в evidence «...не поднимается.». Улика совпадала
+    по словам и не совпадала по символу, и правка исчезла молча.
+
+    Сравниваю слова, а не символы. Порог в три слова сохранён: короткая улика
+    вроде «упал» совпадёт где угодно и ничего не подтверждает.
+    """
+    if not isinstance(evidence, str) or not isinstance(reply, str):
+        return False
+    if len(evidence.strip()) < 5:
+        return False
+    if evidence in reply:
+        return True
+    words = re.findall(r'\w+', key(evidence))
+    if len(words) < 3:
+        return False
+    haystack = ' ' + ' '.join(re.findall(r'\w+', key(reply))) + ' '
+    return (' ' + ' '.join(words) + ' ') in haystack
+
+
+def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=None):
     """Apply small evidence-grounded patches; identity and combat HP belong to the server."""
     result = deepcopy(records(state))
     by_id = {e['id']: e for e in result}
@@ -154,7 +177,7 @@ def merge_entities(state, proposals, reply, *, previous_scene=None):
     for patch in proposals[:12] if isinstance(proposals, list) else []:
         if not isinstance(patch,dict): continue
         evidence = text(patch.get('evidence'),600)
-        if len(evidence)<5 or evidence not in reply: continue
+        if not evidence_ok(evidence, reply): continue
         entity_id = text(patch.get('id'),80)
         name = text(patch.get('name'),160)
         kind = patch.get('kind')
@@ -228,13 +251,23 @@ def merge_entities(state, proposals, reply, *, previous_scene=None):
                                   r'сопровождает|выводишь|приводишь|добралась|добрался)\b', evidence, re.I)):
             # A mention or a speech attributed to a familiar NPC does not move that NPC.
             patch = {k: v for k, v in patch.items() if k != 'location'}
+        # Защищаем только ту цель, которую урон только что оставил живой. Всем остальным
+        # проза может назначить гибель: сюжетная смерть без броска — законный приём.
+        # А вот отменить результат броска описанием нельзя: иначе «больше не поднимается»
+        # убивает существо с 1 HP, и следующий ход себе противоречит — «лежит, ещё жив».
+        hp_alive = (survivor_id is not None and entity.get('id') == survivor_id
+                    and type(entity.get('hp')) is int and entity['hp'] > 0)
         # Life-state is sticky; a model cannot resurrect by changing prose.
         if entity.get('kind') in ('npc','creature'):
             prior = life_state(entity)
             if prior in ('dead','destroyed'): entity['life_state'] = prior
             elif key(patch.get('status')) in DEAD_STATES or (prior=='alive' and key(patch.get('status')) in DOWN_STATES):
-                entity['status'] = text(patch.get('status'),120)
-                sync_life(entity)
+                # hp принадлежит движку. Существо с положительным hp не гибнет от описания:
+                # это решает урон числом. Иначе «больше не поднимается» убивает цель с 1 HP,
+                # а на следующем ходу мастер сам себе противоречит — «лежит, ещё жив».
+                if not hp_alive:
+                    entity['status'] = text(patch.get('status'),120)
+                    sync_life(entity)
             elif prior != 'alive': entity['life_state']=prior
         combat_ready(entity, patch.get('threat'))
         if (isinstance(patch.get('combat_profile'), dict) and type(entity.get('hp')) is int
@@ -244,6 +277,9 @@ def merge_entities(state, proposals, reply, *, previous_scene=None):
         # Death from the rules engine cannot be silently undone by narration.
         for field, limit in TEXT_FIELDS.items():
             value = text(patch.get(field),limit)
+            if field == 'status' and hp_alive and (
+                    key(value) in DEAD_STATES or key(value) in DOWN_STATES):
+                continue
             if field == 'status' and (life_state(entity) != 'alive' or (
                     ESCAPED_STATUS.search(key(entity.get('status'))) and is_present({'status': value})
                     and not RETURN_TO_SCENE.search(evidence))):

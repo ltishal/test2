@@ -133,6 +133,24 @@ AIMED_SHOT = re.compile(r"\b(?:прицел\w*|целится|выцели\w*|н
 INTO_MELEE = re.compile(r"\b(?:вплотную|в упор|в свалке|опасаясь задеть)\b", re.I)
 
 
+# Формула броска в реплике: /roll 2d20kh1+5. Буквы kh/kl означают преимущество
+# или помеху — тогда льгота за ситуацию уже оплачена самой формулой.
+ROLL_COMMAND = re.compile(r"/roll\s+(\d{1,2}d\d{1,3}(?:kh\d+|kl\d+)?(?:[+-]\d{1,3})?)", re.I)
+
+
+def announced_advantage(reply):
+    """"" adv "" | "" dis "" | "" "" — что уже заложено в формуле броска."""
+    match = ROLL_COMMAND.search(reply or "")
+    if not match:
+        return ""
+    formula = match.group(1).lower()
+    if "kh" in formula:
+        return "adv"
+    if "kl" in formula:
+        return "dis"
+    return ""
+
+
 def creature_defense(entity):
     """Защита одной особи. Стабильна: считается один раз и не следует за прозой."""
     stored = entity.get("combat_profile")
@@ -148,7 +166,8 @@ def hero_cover(state):
     return COVER_BY_STATE.get(key(value), 0) if isinstance(value, str) else 0
 
 
-def situation_modifier(reply, target_name="", *, ranged=False, target=None, action=""):
+def situation_modifier(reply, target_name="", *, ranged=False, target=None, action="",
+                       advantage=""):
     """Поправка к сложности попадания по ситуации. Только явно названное.
 
     Всё, что не названо словами, даёт ноль. Это принципиально: выдумывать поправку
@@ -165,8 +184,14 @@ def situation_modifier(reply, target_name="", *, ranged=False, target=None, acti
         description = target.get("description")
         if isinstance(description, str):
             status = f"{status} {key(description)[:400]}"
+    # Лежачая цель: издали труднее, вплотную легче. Но если мастер уже выдал
+    # преимущество (2d20kh1) или помеху (2d20kl1), это та же самая льгота.
+    # В журнале 12:48 сработали обе: DC 8 вместо 10 И бросок 2d20kh1.
     if PRONE_TARGET.search(body) or (status and PRONE_TARGET.search(status)):
-        parts.append(2 if ranged else -2)
+        if ranged and advantage != "dis":
+            parts.append(2)
+        elif not ranged and advantage != "adv":
+            parts.append(-2)
     if MOVING_TARGET.search(body) or (status and MOVING_TARGET.search(status)):
         parts.append(2)
     if ranged:
@@ -178,11 +203,12 @@ def situation_modifier(reply, target_name="", *, ranged=False, target=None, acti
     return max(low, min(high, sum(parts)))
 
 
-def attack_defense(state, target, reply, action="", *, ranged=False):
+def attack_defense(state, target, reply, action="", *, ranged=False, advantage=""):
     """Сложность попадания по существу: его Защита плюс ограниченная поправка."""
     name = target.get("name") if isinstance(target, dict) else ""
     base = creature_defense(target) if isinstance(target, dict) else 10
-    modifier = situation_modifier(reply, name or "", ranged=ranged, target=target, action=action)
+    modifier = situation_modifier(reply, name or "", ranged=ranged, target=target, action=action,
+                                  advantage=advantage)
     return bounded_int(base + modifier, 5, 30, base)
 
 
@@ -713,5 +739,5 @@ def combat_turn(original, command, argument, roller=None):
 
 
 COMBAT_PROMPT = """
-У существ и NPC при вступлении в бой указывай threat и combat_profile:{style,resistances,abilities}. style: balanced/aggressive/defensive/caster. resistances: ключи physical/fire/cold/lightning/poison/arcane/radiant/shadow со значением resistant/immune/vulnerable. abilities: [{name,dice,element,cost,cooldown,hits,automatic}]. cost в мане, cooldown в раундах. Эти параметры проверяет сервер: сильный суммарный урон требует затрат маны и перезарядки, учитывается уровень героя или угроза существа. ability_cooldowns — оставшиеся боевые раунды, 0 означает готовность. Не объявляй применение недоступной способности. Для уже изученной способности героя можно передать такой же объект в abilities[].mechanics. При обычной атаке NPC объявляй имя атакующего и одну формулу, DC атаки по герою определит сервер. При атаке героя по существу называй только формулу броска и не пиши свой DC: сложность — Защита цели, её подставит сервер и покажет в карточке проверки. Укрытие и положение цели описывай словами, поправку к Защите сервер применит сам. Результаты combat и rule_effect считай готовыми фактами. В combat.enemies перечислены участники текущего боя. Учитывай состояние каждого по его ID. После победы над одной целью не объявляй завершение, пока в списке есть active. Для подтверждённого бегства запиши status «сбежал» и дословную фразу о событии в world_entities. Сохрани HP беглеца.
+У существ и NPC при вступлении в бой указывай threat и combat_profile:{style,resistances,abilities}. style: balanced/aggressive/defensive/caster. resistances: ключи physical/fire/cold/lightning/poison/arcane/radiant/shadow со значением resistant/immune/vulnerable. abilities: [{name,dice,element,cost,cooldown,hits,automatic}]. cost в мане, cooldown в раундах. Эти параметры проверяет сервер: сильный суммарный урон требует затрат маны и перезарядки, учитывается уровень героя или угроза существа. ability_cooldowns — оставшиеся боевые раунды, 0 означает готовность. Не объявляй применение недоступной способности. Для уже изученной способности героя можно передать такой же объект в abilities[].mechanics. При обычной атаке NPC объявляй имя атакующего и одну формулу, DC атаки по герою определит сервер. При атаке героя по существу называй только формулу броска и не пиши свой DC: сложность — Защита цели, её подставит сервер и покажет в карточке проверки. Укрытие и положение цели описывай словами, поправку к Защите сервер применит сам. Результаты combat и rule_effect считай готовыми фактами. В combat.enemies перечислены участники текущего боя. Учитывай состояние каждого по его ID. После победы над одной целью не объявляй завершение, пока в списке есть active. Не объявляй исход удара раньше урона: пока hp существа выше нуля, оно в сознании и может действовать. «Падает и больше не поднимается» допустимо только когда урон уже применён и hp стало 0 — иначе на следующем ходу придётся себе противоречить. Для подтверждённого бегства запиши status «сбежал» и дословную фразу о событии в world_entities. Сохрани HP беглеца.
 """
