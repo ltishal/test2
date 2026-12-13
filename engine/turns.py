@@ -10,7 +10,8 @@ from campaign import (
 from copy import deepcopy
 from dataclasses import dataclass
 from engine.api_budget import BudgetExceeded
-from engine.death import DEATH_PROMPT
+from engine.death import (CHOICE_PROMPT, DEATH_PROMPT, begin_choice,
+                          capture_checkpoint, death_choice_pending, is_finished)
 from engine.clock import advance_action
 from engine.combat import (
     COMBAT_PROMPT, combat_context, combat_status, combat_turn, hero_defense, narrated_weapon,
@@ -536,7 +537,8 @@ def prepare_narration(messages, game_state, action, check, result, *,
     messages[0]["content"] += NPC_CONTINUITY_PROMPT
     if inline_enabled:
         messages[0]["content"] += ("\n\n" + PROTOCOL_PROMPT + STATE_EXTRACT_PROMPT + WORLD_PROMPT
-                                     + EFFECT_PROMPT + COMBAT_PROMPT + DEATH_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT)
+                                     + EFFECT_PROMPT + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT
+                                     + TRADE_PROMPT + CONSTRUCTOR_PROMPT)
     else:
         messages[0]["content"] += "\nУчитывай active_effects; тики рассчитывает сервер. Используй npc_rule_effect как окончательный результат урона существу, если он указан."
     return messages, inline_enabled
@@ -777,9 +779,27 @@ def _synchronize_recap(content, state, roll):
     return content
 
 
+DEAD_CHOICE_ERROR = ("Герой погиб. Выберите, что дальше: новая жизнь, "
+                     "откат или конец истории.")
+FINISHED_ERROR = "История окончена. Ходы больше не принимаются — откройте сохранение."
+
+
+def refuse_if_closed(state):
+    """Мёртвый герой не ходит, оконченная история не продолжается.
+
+    Проверка стоит на входе, а не после генерации: иначе платный ответ мастера
+    будет сгенерирован и выброшен.
+    """
+    if is_finished(state):
+        raise PartyConflict(FINISHED_ERROR)
+    if death_choice_pending(state):
+        raise PartyConflict(DEAD_CHOICE_ERROR)
+
+
 def commit_party_turn(parties, owner, party_id, revision, request_id, *,
                       inline_state_enabled, extract_state, schedule_summary, logger):
     party, draft = parties.turn(owner, party_id, revision, request_id)
+    refuse_if_closed(party["state"])
     if not draft:
         raise PartyConflict("Ответ мастера ещё не сохранён.")
     if draft["committed_revision"] is not None:
@@ -872,6 +892,13 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     details.extend(effect_log)
     if details and state.get("race") and state.get("class") and not state.get("character_setup_pending"):
         reply["resolution"] = " · ".join(details)
+    # Точка возврата. Снимается только в миг гибели — для «отката».
+    updated = capture_checkpoint(updated, state, revision)
+    # Решение предлагается здесь, а не только внутри apply_state: состояние
+    # может прийти мёртвым и любым другим путём (загруженное сохранение,
+    # старый формат), и тогда без этой строки партия заблокировалась бы
+    # навсегда — ходы запрещены, а выбора нет.
+    begin_choice(updated)
     saved = parties.commit(owner, party_id, revision, request_id, updated, reply)
     try:
         schedule_summary(saved["messages"], "", request_id, party_id)

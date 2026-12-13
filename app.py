@@ -29,7 +29,8 @@ from openai import OpenAI
 from campaign import CANCEL_CHECK_COMMAND, CANCEL_CHECK_REPLY, active_check, formula_key, roll_result
 from engine.api_budget import ApiBudget, BudgetExceeded, estimated_units
 from engine.combat import adjust_damage, profile
-from engine.death import DEATH_MODES, death_mode_catalog, normalize_death_mode
+from engine.death import (choice_catalog, death_mode_catalog, normalize_choice,
+                          normalize_death_mode)
 from engine.effects import control_restriction
 from engine.equipment import require_ammo
 from engine.turn_protocol import check_delta_types, validate_delta
@@ -44,6 +45,7 @@ from engine.state import (
 )
 from engine.turns import (
     TURN_COMPLETE, NarrationOptions, UnsignedRoll, _engine_command, commit_party_turn,
+    refuse_if_closed,
     narration_budget, prepare_narration, stage_narration, stream_narration,
 )
 
@@ -51,7 +53,7 @@ from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-12-13.world-alpha5.4.6"
+APP_REVISION = "2026-12-13.world-alpha5.4.7"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -1040,6 +1042,25 @@ def api_party_death_mode(party_id):
         return jsonify({"error": str(exc)}), 400
 
 
+@app.route("/api/parties/<party_id>/death-choice", methods=["POST"])
+def api_party_death_choice(party_id):
+    data = request.get_json(silent=True) or {}
+    choice = normalize_choice(data.get("choice"))
+    if choice is None:
+        return jsonify({"error": "Не указан исход: новая жизнь, откат или конец истории."}), 400
+    try:
+        return _snapshot_response(PARTIES.death_choice(
+            _owner(), party_id, _revision(data), choice,
+        ))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/death-choices")
+def api_death_choices():
+    return jsonify({"choices": choice_catalog()})
+
+
 @app.route("/api/death-modes")
 def api_death_modes():
     return jsonify({"modes": death_mode_catalog(), "current": "standard"})
@@ -1121,6 +1142,7 @@ def api_chat():
             action["roll_receipt"] = move["roll_receipt"]
         messages = party["messages"] + [action]
         game_state = party["state"]
+        refuse_if_closed(game_state)
     else:
         if not ALLOW_LEGACY_LLM: return jsonify({"error":"Импортируйте сохранение в приключение перед игрой."}), 403
         messages = data.get("messages") or []

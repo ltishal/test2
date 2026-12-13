@@ -5,6 +5,9 @@ import sqlite3
 from contextlib import closing, contextmanager
 from time import time
 
+from engine.death import (DEAD, END, NEW_LIFE, REWIND, death_choice_pending,
+                          is_finished, resolve)
+
 
 class PartyMissing(Exception):
     pass
@@ -94,7 +97,12 @@ class PartyStore:
                            (row["id"],))
         for turn in turns:
             history.extend((json.loads(turn["action"]), json.loads(turn["reply"])))
-        return {"id": row["id"], "revision": row["revision"], "state": json.loads(row["state"]),
+        state = json.loads(row["state"])
+        # Точка возврата — серверное дело: клиенту она нужна только флагом
+        # «доступно», а копия состояния в каждом ответе — это удвоенный вес
+        # при каждом ходе. В базе она остаётся, откат читает строку напрямую.
+        state.pop("checkpoint", None)
+        return {"id": row["id"], "revision": row["revision"], "state": state,
                 "messages": history, "draft": self._unpack_turn(self._pending(db, row)),
                 "memory": {"text": row["summary"], "folded": row["folded"]}}
 
@@ -223,6 +231,47 @@ class PartyStore:
             state["death_mode"] = mode
             db.execute("UPDATE party SET state=?,revision=revision+1,updated_at=? WHERE id=?",
                        (_encode(state), time(), party_id))
+            return self._snapshot(db, self._party(db, owner, party_id))
+
+    def death_choice(self, owner, party_id, revision, choice):
+        """Проводит выбранный после гибели исход.
+
+        Откат — единственный, кому нужна база: он возвращает состояние и
+        ревизию к точке перед смертельным ударом и стирает ходы после неё.
+        Остальные просто меняют лист.
+
+        Ходы удаляются именно запросом к party_turn, а не «сдвигом» состояния:
+        история партии собирается из этих строк, и оставить их значило бы
+        сохранить в переписке смерть, которой больше не было.
+        """
+        with self._write() as db:
+            party = self._party(db, owner, party_id)
+            self._check_revision(party, revision)
+            if self._pending(db, party):
+                raise PartyConflict("Сначала завершите текущий ход.")
+            state = json.loads(party["state"])
+            if is_finished(state):
+                raise PartyConflict("История уже окончена.")
+            if not death_choice_pending(state):
+                raise PartyConflict("Герой жив — выбирать нечего.")
+            if choice == REWIND:
+                restored = resolve(state, REWIND)
+                if not restored:
+                    raise PartyConflict("Точки возврата нет: герой погиб до того, "
+                                        "как появилась эта возможность.")
+                fresh, target = restored
+                if target >= party["revision"]:
+                    raise PartyConflict("Возвращаться некуда: сцена не менялась.")
+                db.execute("DELETE FROM party_turn WHERE party_id=? AND committed_revision>?",
+                           (party_id, target))
+                db.execute("UPDATE party SET revision=?,state=?,updated_at=? WHERE id=?",
+                           (target, _encode(fresh), time(), party_id))
+            elif choice in (NEW_LIFE, END):
+                fresh = resolve(state, choice)
+                db.execute("UPDATE party SET state=?,revision=revision+1,updated_at=? WHERE id=?",
+                           (_encode(fresh), time(), party_id))
+            else:
+                raise ValueError("Неизвестный исход.")
             return self._snapshot(db, self._party(db, owner, party_id))
 
     def summary(self, party_id):

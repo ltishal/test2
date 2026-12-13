@@ -1055,7 +1055,12 @@ function renderStatus() {
     dead: '⚰ Погиб'
   };
   let downChip = '';
-  if (down && DOWN_LABELS[down.state]) {
+  if (state.finished && typeof state.finished === 'object') {
+    const f = state.finished;
+    downChip = `<div class="status-row"><span class="status-chip dc-up" style="font-size:12px">
+      ⚰ История окончена · ${esc(f.hero || 'герой')}${f.level ? ', ур. ' + esc(f.level) : ''}${f.location ? ' · ' + esc(f.location) : ''}
+    </span></div>`;
+  } else if (down && DOWN_LABELS[down.state]) {
     let detail = '';
     if (down.state === 'dying') {
       detail = ` · успехи ${down.successes || 0}/3 · провалы ${down.failures || 0}/3`;
@@ -1063,7 +1068,10 @@ function renderStatus() {
       detail = ' · очнётся сам';
     }
     const cls = down.state === 'dead' ? 'dc-up' : 'pos';
-    downChip = `<div class="status-row"><span class="status-chip ${cls}" style="font-size:12px">${DOWN_LABELS[down.state]}${detail}</span></div>`;
+    const reopen = state.death_choice?.pending
+      ? ` <button class="btn" style="padding:2px 8px;font-size:11px;margin-left:4px"
+           onclick="showDeathChoice(true)">Решить</button>` : '';
+    downChip = `<div class="status-row"><span class="status-chip ${cls}" style="font-size:12px">${DOWN_LABELS[down.state]}${detail}</span>${reopen}</div>`;
   }
 
   statusEl.innerHTML = `
@@ -1097,7 +1105,20 @@ function renderStatus() {
       <span class="bar-label">${state.xp}/${state.xp_next}</span></div>
     ${c ? `<div class="status-row" style="font-size:12px;color:var(--text-secondary)">${c}</div>` : ''}`;
 
+  renderStoryEnd();
+  if (state.death_choice?.pending) showDeathChoice();
   updateNotesBadge();
+}
+
+function renderStoryEnd() {
+  const finished = state && state.finished;
+  const closed = Boolean(finished) || Boolean(state?.death_choice?.pending);
+  inputEl.disabled = closed;
+  inputEl.placeholder = finished
+    ? 'История окончена — откройте сохранение или начните заново'
+    : state?.death_choice?.pending
+      ? 'Герой погиб — выберите, что дальше'
+      : 'Что делаете?';
 }
 
 /* CHAT */
@@ -1918,6 +1939,96 @@ async function setDeathMode(mode) {
   } finally { setTurnBusy(false); }
 }
 
+/* ГИБЕЛЬ — три исхода, выбирает игрок в момент смерти */
+let deathChoiceShown = null;
+const DEATH_CHOICE_FALLBACK = [
+  { choice:'new_life', label:'Новая жизнь', summary:'Другой герой в том же мире',
+    detail:'Мир, NPC, квесты и последствия остаются. Начинается другой герой первого уровня — с пустым кошельком и без вещей.',
+    cost:'Прошлый герой остаётся в списке павших.' },
+  { choice:'rewind', label:'Откат', summary:'Вернуться к мгновению до гибели',
+    detail:'История отматывается на один ход назад — к состоянию перед смертельным ударом. Всё, что случилось после, стирается.',
+    cost:'Каждый откат записывается в лист.' },
+  { choice:'end', label:'Конец истории', summary:'Закрыть книгу на этой странице',
+    detail:'История заканчивается. Ходы больше не принимаются, остаётся лист и последняя сцена.',
+    cost:'Вернуться можно только загрузкой сохранения.' }
+];
+
+function deathChoiceCards(pending) {
+  return DEATH_CHOICE_FALLBACK.map(card => {
+    const blocked = card.choice === 'rewind' && !pending.rewind_available;
+    const note = blocked
+      ? 'Недоступно: точка возврата не сохранилась.'
+      : esc(card.cost);
+    return `<div style="border:1px solid ${blocked ? '#333' : '#555'};border-radius:8px;padding:10px 12px;margin-bottom:8px;opacity:${blocked ? 0.5 : 1}">
+      <div style="font-weight:600;font-size:14px;margin-bottom:2px">${esc(card.label)}</div>
+      <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">${esc(card.summary)}</div>
+      <div style="font-size:12px;line-height:1.45;margin-bottom:6px">${esc(card.detail)}</div>
+      <div style="font-size:11px;color:var(--text-secondary);font-style:italic;margin-bottom:8px">${note}</div>
+      <button class="btn ${card.choice === 'end' ? '' : 'primary'}" style="width:100%" data-choice="${card.choice}"
+        ${blocked ? 'disabled' : ''}>${esc(card.label)}</button>
+    </div>`;
+  }).join('');
+}
+
+function showDeathChoice(force) {
+  const pending = state && state.death_choice;
+  if (!pending || !pending.pending) return;
+  // Не перерисовываем окно на каждый рендер: игрок как раз читает варианты.
+  if (!force && deathChoiceShown === pending.since) return;
+  deathChoiceShown = pending.since;
+  const hero = state.name || 'Герой';
+  modalContent.innerHTML = `
+    <h3>⚰ ${esc(hero)} погиб</h3>
+    <p style="font-size:13px;color:var(--text-secondary);line-height:1.5">
+      ${esc(pending.cause || 'Смерть')}. Дальше решаете вы, а не рассказчик.
+    </p>
+    <div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px">
+      Режим смерти: ${esc(deathModeSummary(state.death_mode))} · смертей за кампанию: ${pending.deaths || 1}
+    </div>
+    ${deathChoiceCards(pending)}
+    <div style="font-size:11px;color:var(--text-secondary);text-align:center">
+      Окно не закрывается само: пока исход не выбран, ходы не принимаются.
+    </div>`;
+  modalEl.classList.add('open');
+  // Крестик и клик по фону закрыли бы окно — а выбора ещё нет.
+  modalContent.querySelectorAll('[data-choice]').forEach(btn => {
+    btn.onclick = () => { if (!btn.disabled) chooseDeath(btn.dataset.choice); };
+  });
+}
+
+async function chooseDeath(choice) {
+  if (!state || busy) return;
+  setTurnBusy(true);
+  try {
+    const snapshot = await partyRequest('/api/parties/' + partyRef.id + '/death-choice', {
+      revision: partyRef.revision, choice: choice,
+    });
+    deathChoiceShown = null;
+    modalEl.classList.remove('open');
+    useParty(snapshot);
+    redrawParty();
+    const notes = {
+      new_life: 'Прежний герой остался в списке павших. Мастер представит нового.',
+      rewind: 'История отмотана к мгновению до удара.',
+      end: 'История окончена.'
+    };
+    addMsg('system', notes[choice] || 'Исход принят.');
+  } catch (error) {
+    addMsg('system', 'Не удалось применить выбор: ' + error.message);
+  } finally { setTurnBusy(false); }
+}
+
+async function loadDeathChoices() {
+  try {
+    const data = await partyRequest('/api/death-choices');
+    if (Array.isArray(data?.choices) && data.choices.length === 3) {
+      data.choices.forEach((item, i) => {
+        if (DEATH_CHOICE_FALLBACK[i]) Object.assign(DEATH_CHOICE_FALLBACK[i], item);
+      });
+    }
+  } catch (error) { /* подсказки остались встроенными — игра не встанет */ }
+}
+
 /* NOTES — отдельная вкладка */
 async function doNotes() {
   if (!state) return;
@@ -2712,6 +2823,7 @@ function init() {
   ttsLoad();
   autosize();
 }
+loadDeathChoices();
 init();
 refreshPresence().then(restoreServerParty);
 setInterval(refreshPresence, 15000);

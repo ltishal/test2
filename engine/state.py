@@ -13,8 +13,8 @@ from copy import deepcopy
 from engine.clock import advance_action
 from engine.death import (
     DEATH_PROMPT, announced_revival, death_save_check, death_mode_catalog,
-    down_state, normalize_death_mode, revive, status_line as death_status,
-    sync as sync_death,
+    CHOICE_PROMPT, begin_choice, choice_catalog, death_choice_pending, down_state, is_finished,
+    normalize_death_mode, revive, status_line as death_status, sync as sync_death,
 )
 from engine.combat import (
     COMBAT_PROMPT, SHOT_EVENT, announced_advantage, attack_defense, attack_target,
@@ -582,7 +582,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     new_character = (current.get("character_setup_pending")
                      or not (current.get("race") and current.get("class")))
     state_messages = [{"role": "system", "content": STATE_EXTRACT_PROMPT + NPC_CONTINUITY_PROMPT + WORLD_PROMPT + EFFECT_PROMPT
-                       + COMBAT_PROMPT + DEATH_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT},
+                       + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT},
                       {"role": "user", "content": prompt}]
     if inline_delta is not None and not new_character:
         new_state = validate_delta(inline_delta)
@@ -1078,6 +1078,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
             merged["down"] = deepcopy(current["down"])
         was_dead = bool((down_state(current) or {}).get("state") == "dead")
         sync_death(merged, result=result)
+        # Гибель окончательна — предлагаем выбрать исход. Идемпотентно.
+        begin_choice(merged)
         # Чудо возвращает из мёртвых. Лечение — нет. Обычное лечение уже
         # снимает состояние через hp > 0, а мёртвого поднимает только рассказ.
         if was_dead and (down_state(merged) or {}).get("state") == "dead":
