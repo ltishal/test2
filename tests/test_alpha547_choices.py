@@ -13,10 +13,12 @@ import unittest
 from unittest.mock import patch
 
 from campaign import roll_result
-from engine.death import (END, NEW_LIFE, REWIND, begin_choice, capture_checkpoint,
-                          choice_catalog, death_choice_pending, death_mode_catalog,
-                          end_story, is_finished, new_life, normalize_choice,
-                          resolve, restore_checkpoint)
+from engine.death import (END, NEW_LIFE, REWIND, REWIND_LIMIT, REWIND_SILENCE,
+                          begin_choice,
+                          capture_checkpoint, choice_catalog, death_choice_pending,
+                          death_mode_catalog, end_story, is_finished, new_life,
+                          normalize_choice, resolve, restore_checkpoint, rewind_status,
+                          rewinds_left)
 from engine.state import DEFAULT_STATE, apply_state
 from engine.turns import DEAD_CHOICE_ERROR, FINISHED_ERROR, commit_party_turn, refuse_if_closed
 from party_store import PartyConflict, PartyStore
@@ -357,6 +359,40 @@ class StoreIntegrationTest(unittest.TestCase):
             self.play(after["revision"], "t2", hp_after=0, dead=True)
         self.assertEqual(str(caught.exception), FINISHED_ERROR)
 
+    def test_rewind_stops_after_four(self):
+        self.store.create(self.owner, "p1", hero("hardcore", hp=9), [])
+        revision = 0
+        for attempt in range(REWIND_LIMIT):
+            snapshot = self.play(revision, f"t{attempt}", hp_after=0, dead=True)
+            pending = snapshot["state"]["death_choice"]
+            self.assertTrue(pending["rewind_available"], f"откат {attempt + 1} отвергнут рано")
+            self.assertEqual(pending["rewinds_left"], REWIND_LIMIT - attempt)
+            after = self.store.death_choice(self.owner, "p1", snapshot["revision"], REWIND)
+            self.assertEqual(after["state"]["rewinds"], attempt + 1)
+            revision = after["revision"]
+
+        # Пятая смерть: откат исчерпан, но игра не сломана.
+        snapshot = self.play(revision, "t-last", hp_after=0, dead=True)
+        pending = snapshot["state"]["death_choice"]
+        self.assertFalse(pending["rewind_available"])
+        self.assertEqual(pending["rewind_reason"], REWIND_SILENCE)
+        with self.assertRaises(PartyConflict) as caught:
+            self.store.death_choice(self.owner, "p1", snapshot["revision"], REWIND)
+        self.assertIn(REWIND_SILENCE, str(caught.exception))
+
+        # Остальные исходы по-прежнему доступны.
+        after = self.store.death_choice(self.owner, "p1", snapshot["revision"], NEW_LIFE)
+        self.assertEqual(after["state"]["name"], "")
+
+    def test_failed_rewind_does_not_spend_budget(self):
+        state = die(hero("hardcore", hp=4))
+        self.assertIsNone(state.get("checkpoint"))
+        self.store.create(self.owner, "p1", state, [])
+        with self.assertRaises(PartyConflict):
+            self.store.death_choice(self.owner, "p1", 0, REWIND)
+        self.assertEqual(self.store.get(self.owner, "p1")["state"].get("rewinds", 0), 0,
+                         "неудачный откат списал попытку")
+
     def test_choice_refused_when_hero_alive(self):
         self.store.create(self.owner, "p1", hero("standard", hp=9), [])
         with self.assertRaises(PartyConflict):
@@ -404,6 +440,170 @@ class StoreIntegrationTest(unittest.TestCase):
         snapshot = self.play(0, "t1", hp_after=0, dead=True)
         with self.assertRaises(PartyConflict):
             self.store.death_choice(self.owner, "p1", 0, NEW_LIFE)
+
+
+class RewindLimitTest(unittest.TestCase):
+    """Откатов не больше четырёх за кампанию.
+
+    За кампанию, а не за героя: иначе лимит обходится смертью — умер,
+    взял новую жизнь, и снова четыре отката.
+    """
+
+    def test_fresh_campaign_has_full_budget(self):
+        self.assertEqual(rewinds_left(hero()), REWIND_LIMIT)
+
+    def test_budget_counts_down(self):
+        state = hero()
+        for used in range(1, REWIND_LIMIT + 1):
+            state["rewinds"] = used
+            self.assertEqual(rewinds_left(state), REWIND_LIMIT - used)
+
+    def test_budget_never_goes_negative(self):
+        state = hero()
+        state["rewinds"] = 99
+        self.assertEqual(rewinds_left(state), 0)
+
+    def test_garbage_counter_does_not_break_the_rule(self):
+        # Испорченный счётчик не должен открывать бесконечные откаты.
+        for value in (None, "много", 3.7, [1]):
+            state = hero()
+            state["rewinds"] = value
+            self.assertEqual(rewinds_left(state), REWIND_LIMIT, repr(value))
+
+    def test_exhausted_stops_resolve(self):
+        state = die(hero())
+        state["rewinds"] = REWIND_LIMIT
+        state["checkpoint"] = {"state": hero(), "revision": 0}
+        self.assertIsNone(resolve(state, REWIND), "исчерпанный лимит не остановил откат")
+
+    def test_status_explains_exhaustion(self):
+        state = die(hero())
+        state["rewinds"] = REWIND_LIMIT
+        status = rewind_status(state)
+        self.assertFalse(status["available"])
+        self.assertEqual(status["reason"], REWIND_SILENCE)
+        # Причина отказа — именно лимит, а не отсутствие снимка.
+        self.assertNotIn("точка возврата", status["reason"].lower())
+
+    def test_status_prefers_limit_over_missing_checkpoint(self):
+        # Обе причины сразу: игроку важнее узнать про лимит, он необратим.
+        state = die(hero("hardcore", hp=4))
+        state["rewinds"] = REWIND_LIMIT
+        self.assertIsNone(state.get("checkpoint"))
+        self.assertEqual(rewind_status(state)["reason"], REWIND_SILENCE)
+
+    def test_living_hero_status_shows_point_of_death_motive(self):
+        status = rewind_status(hero())
+        self.assertFalse(status["available"])
+
+    def test_catalog_carries_remaining(self):
+        state = hero()
+        state["rewinds"] = 3
+        rewind = next(item for item in choice_catalog(state) if item["choice"] == REWIND)
+        self.assertEqual(rewind["left"], 1)
+        self.assertEqual(rewind["limit"], REWIND_LIMIT)
+
+    def test_pending_carries_remaining(self):
+        state = die(hero())
+        pending = death_choice_pending(state)
+        self.assertEqual(pending["rewinds_left"], REWIND_LIMIT)
+        self.assertEqual(pending["rewind_limit"], REWIND_LIMIT)
+
+    def test_new_life_does_not_refill_budget(self):
+        # Иначе «умри и возьми новую жизнь» обнуляет лимит.
+        state = die(hero())
+        state["rewinds"] = 3
+        fresh = new_life(state)
+        self.assertEqual(fresh.get("rewinds"), 3, "новая жизнь восполнила откаты")
+        self.assertEqual(rewinds_left(fresh), 1)
+
+    def test_end_does_not_spend_budget(self):
+        state = die(hero())
+        state["rewinds"] = 2
+        after = end_story(state)
+        self.assertEqual(after["rewinds"], 2)
+
+    def test_rewind_counter_cannot_exceed_limit(self):
+        before = hero("hardcore", hp=9)
+        before["rewinds"] = REWIND_LIMIT - 1
+        after = copy.deepcopy(before)
+        after.update({"hp": 0, "down": {"state": "dead", "since": 600, "cause": "смерть"}})
+        after = capture_checkpoint(after, before, revision=5)
+        restored, _ = restore_checkpoint(after)
+        self.assertEqual(restored["rewinds"], REWIND_LIMIT)
+        self.assertEqual(rewinds_left(restored), 0)
+
+    def test_card_text_states_the_rule(self):
+        # Правило должно быть видно до выбора, а не после отказа.
+        rewind = next(item for item in choice_catalog() if item["choice"] == REWIND)
+        self.assertIn(str(REWIND_LIMIT), rewind["cost"])
+
+
+class RewindNameTest(unittest.TestCase):
+    """У лимита есть имя и голос, а не только счётчик."""
+
+    def test_exhaustion_speaks(self):
+        state = die(hero())
+        state["rewinds"] = REWIND_LIMIT
+        self.assertEqual(rewind_status(state)["reason"], REWIND_SILENCE)
+
+    def test_no_broken_agreement(self):
+        # «4 мольб» — так не говорят. Фраза не должна ломаться при смене лимита.
+        state = die(hero())
+        state["rewinds"] = REWIND_LIMIT
+        hint = rewind_status(state)["hint"]
+        self.assertNotRegex(hint, r"\d+ мольб\b")
+        self.assertIn("мольбы", hint.lower())
+
+    def test_silence_is_one_sentence(self):
+        # Голос, а не сообщение об ошибке: без кодов, чисел и «исчерпано».
+        self.assertTrue(REWIND_SILENCE.endswith("."))
+        self.assertEqual(REWIND_SILENCE.count("."), 1)
+        self.assertNotRegex(REWIND_SILENCE, r"\d|исчерпан|недоступ", )
+        self.assertIn("мольбы", REWIND_SILENCE)
+
+    def test_available_does_not_speak_too_early(self):
+        state = die(hero())
+        state["checkpoint"] = {"state": hero(), "revision": 0}
+        status = rewind_status(state)
+        self.assertTrue(status["available"])
+        self.assertNotEqual(status["reason"], REWIND_SILENCE)
+        self.assertIn("Мольб осталось", status["reason"])
+
+    def test_number_kept_beside_the_voice(self):
+        # Игрок должен и услышать, и посчитать: одно без другого плохо.
+        state = die(hero())
+        state["rewinds"] = REWIND_LIMIT
+        status = rewind_status(state)
+        self.assertEqual(status["left"], 0)
+        self.assertEqual(status["used"], REWIND_LIMIT)
+        self.assertIn(str(REWIND_LIMIT), status["hint"])
+
+    def test_catalog_carries_the_voice(self):
+        rewind = next(item for item in choice_catalog(die(hero())) if item["choice"] == REWIND)
+        self.assertEqual(rewind["silence"], REWIND_SILENCE)
+        self.assertEqual(rewind["name"], "Мольба")
+
+    def test_card_is_named(self):
+        rewind = next(item for item in choice_catalog() if item["choice"] == REWIND)
+        self.assertEqual(rewind["label"], "Мольба")
+        # Механику не прячем: имя — вывеска, объяснение рядом.
+        self.assertIn("Откат", rewind["summary"])
+
+    def test_pending_carries_the_voice(self):
+        # Бюджет истрачивается ДО гибели: решение собирается один раз,
+        # в момент смерти, и позже не пересчитывается.
+        state = hero()
+        state["rewinds"] = REWIND_LIMIT
+        pending = death_choice_pending(die(state))
+        self.assertEqual(pending["rewind_reason"], REWIND_SILENCE)
+        self.assertIn(str(REWIND_LIMIT), pending["rewind_hint"])
+
+    def test_pending_does_not_lose_the_explanation(self):
+        # Ловушка: поле статуса и объяснение выбора звались одинаково,
+        # и карточка теряла описание того, что выбор делает.
+        rewind = next(item for item in choice_catalog(die(hero())) if item["choice"] == REWIND)
+        self.assertIn("История отматывается", rewind["detail"])
 
 
 class ModesAreIndependentTest(unittest.TestCase):

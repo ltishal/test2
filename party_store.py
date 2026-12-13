@@ -5,8 +5,9 @@ import sqlite3
 from contextlib import closing, contextmanager
 from time import time
 
-from engine.death import (DEAD, END, NEW_LIFE, REWIND, death_choice_pending,
-                          is_finished, resolve)
+from engine.death import (DEAD, END, NEW_LIFE, REWIND, REWIND_LIMIT,
+                          REWIND_SILENCE, death_choice_pending, is_finished,
+                          resolve, rewinds_left)
 
 
 class PartyMissing(Exception):
@@ -255,6 +256,14 @@ class PartyStore:
             if not death_choice_pending(state):
                 raise PartyConflict("Герой жив — выбирать нечего.")
             if choice == REWIND:
+                # Лимит проверяется здесь, а не только в интерфейсе: кнопку
+                # можно нажать из старой вкладки, а счётчик — часть правил.
+                if rewinds_left(state) <= 0:
+                    # Отказ говорит голосом мира, а не счётчиком: игрок должен
+                    # понять, что случилось, не сверяясь с числами.
+                    raise PartyConflict(f"{REWIND_SILENCE} Мольбы за кампанию "
+                                        f"истрачены: {REWIND_LIMIT} из {REWIND_LIMIT}. "
+                                        f"Остаются новая жизнь или конец истории.")
                 restored = resolve(state, REWIND)
                 if not restored:
                     raise PartyConflict("Точки возврата нет: герой погиб до того, "

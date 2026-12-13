@@ -1055,12 +1055,15 @@ function renderStatus() {
     dead: '⚰ Погиб'
   };
   let downChip = '';
+  let rewindChip = '';
   if (state.finished && typeof state.finished === 'object') {
     const f = state.finished;
     downChip = `<div class="status-row"><span class="status-chip dc-up" style="font-size:12px">
       ⚰ История окончена · ${esc(f.hero || 'герой')}${f.level ? ', ур. ' + esc(f.level) : ''}${f.location ? ' · ' + esc(f.location) : ''}
     </span></div>`;
-  } else if (down && DOWN_LABELS[down.state]) {
+  }
+
+  if (!state.finished && down && DOWN_LABELS[down.state]) {
     let detail = '';
     if (down.state === 'dying') {
       detail = ` · успехи ${down.successes || 0}/3 · провалы ${down.failures || 0}/3`;
@@ -1072,6 +1075,20 @@ function renderStatus() {
       ? ` <button class="btn" style="padding:2px 8px;font-size:11px;margin-left:4px"
            onclick="showDeathChoice(true)">Решить</button>` : '';
     downChip = `<div class="status-row"><span class="status-chip ${cls}" style="font-size:12px">${DOWN_LABELS[down.state]}${detail}</span>${reopen}</div>`;
+  }
+
+  // Бюджет откатов показывается заранее: игрок должен знать, сколько раз
+  // может умереть «по-настоящему», до того как это понадобится.
+  const rwLimit = rewindLimit;
+  const rwUsed = Number.isInteger(state.rewinds) ? state.rewinds : 0;
+  if (!state.finished && (state.race || state.class || rwUsed > 0)) {
+    const left = Math.max(0, rwLimit - rwUsed);
+    const tone = left === 0 ? 'dc-up' : '';
+    const tip = left === 0
+      ? rewindSilence
+      : 'Мольба возвращает к мгновению до смертельного удара';
+    rewindChip = `<div class="status-row"><span class="status-chip ${tone}" style="font-size:12px"
+      title="${esc(tip)}">⟲ Мольбы: ${left}/${rwLimit}${left === 0 ? ' · молчат' : ''}</span></div>`;
   }
 
   statusEl.innerHTML = `
@@ -1100,6 +1117,7 @@ function renderStatus() {
       <div class="bar-wrap"><div class="bar-fill bar-hp" style="width:${hpPct}%"></div></div>
       <span class="bar-label">${state.hp}/${state.max_hp}</span></div>
     ${downChip}
+    ${rewindChip}
     <div class="status-row"><span style="color:#5a8ed4;font-size:11px;width:20px">XP</span>
       <div class="bar-wrap"><div class="bar-fill bar-xp" style="width:${xpPct}%"></div></div>
       <span class="bar-label">${state.xp}/${state.xp_next}</span></div>
@@ -1941,13 +1959,15 @@ async function setDeathMode(mode) {
 
 /* ГИБЕЛЬ — три исхода, выбирает игрок в момент смерти */
 let deathChoiceShown = null;
+let rewindLimit = 4;   // обновится из /api/death-choices
+let rewindSilence = 'Силы, даровавшие тебе свободу и волю, больше не слышат твои мольбы.';
 const DEATH_CHOICE_FALLBACK = [
   { choice:'new_life', label:'Новая жизнь', summary:'Другой герой в том же мире',
     detail:'Мир, NPC, квесты и последствия остаются. Начинается другой герой первого уровня — с пустым кошельком и без вещей.',
     cost:'Прошлый герой остаётся в списке павших.' },
-  { choice:'rewind', label:'Откат', summary:'Вернуться к мгновению до гибели',
-    detail:'История отматывается на один ход назад — к состоянию перед смертельным ударом. Всё, что случилось после, стирается.',
-    cost:'Каждый откат записывается в лист.' },
+  { choice:'rewind', label:'Мольба', summary:'Откат: вернуться к мгновению до гибели',
+    detail:'История отматывается назад — к состоянию перед смертельным ударом. Всё, что случилось после, стирается.',
+    cost:'Не больше 4 мольб за кампанию.' },
   { choice:'end', label:'Конец истории', summary:'Закрыть книгу на этой странице',
     detail:'История заканчивается. Ходы больше не принимаются, остаётся лист и последняя сцена.',
     cost:'Вернуться можно только загрузкой сохранения.' }
@@ -1956,9 +1976,20 @@ const DEATH_CHOICE_FALLBACK = [
 function deathChoiceCards(pending) {
   return DEATH_CHOICE_FALLBACK.map(card => {
     const blocked = card.choice === 'rewind' && !pending.rewind_available;
-    const note = blocked
-      ? 'Недоступно: точка возврата не сохранилась.'
-      : esc(card.cost);
+    const isRewind = card.choice === 'rewind';
+    // Причина отказа приходит с сервера: «нет снимка» и «лимит кончился» —
+    // разные вещи, и путать их нельзя.
+    let note = esc(card.cost);
+    if (isRewind) {
+      if (pending.rewind_reason) {
+        note = esc(pending.rewind_reason);
+        // Голос — фразой, остаток — отдельной строкой ниже: числа нужны
+        // для счёта, но объясняет не они.
+        if (pending.rewind_hint) note += `<br><span style="font-style:normal">${esc(pending.rewind_hint)}</span>`;
+      } else if (Number.isInteger(pending.rewinds_left)) {
+        note = `Мольб осталось: ${pending.rewinds_left} из ${pending.rewind_limit || rewindLimit}.`;
+      }
+    }
     return `<div style="border:1px solid ${blocked ? '#333' : '#555'};border-radius:8px;padding:10px 12px;margin-bottom:8px;opacity:${blocked ? 0.5 : 1}">
       <div style="font-weight:600;font-size:14px;margin-bottom:2px">${esc(card.label)}</div>
       <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">${esc(card.summary)}</div>
@@ -1984,6 +2015,8 @@ function showDeathChoice(force) {
     </p>
     <div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px">
       Режим смерти: ${esc(deathModeSummary(state.death_mode))} · смертей за кампанию: ${pending.deaths || 1}
+      ${Number.isInteger(pending.rewinds_used)
+        ? ` · мольб истрачено ${pending.rewinds_used} из ${pending.rewind_limit || rewindLimit}` : ''}
     </div>
     ${deathChoiceCards(pending)}
     <div style="font-size:11px;color:var(--text-secondary);text-align:center">
@@ -2009,7 +2042,7 @@ async function chooseDeath(choice) {
     redrawParty();
     const notes = {
       new_life: 'Прежний герой остался в списке павших. Мастер представит нового.',
-      rewind: 'История отмотана к мгновению до удара.',
+      rewind: 'Мольба услышана. История отмотана к мгновению до удара.',
       end: 'История окончена.'
     };
     addMsg('system', notes[choice] || 'Исход принят.');
@@ -2024,7 +2057,12 @@ async function loadDeathChoices() {
     if (Array.isArray(data?.choices) && data.choices.length === 3) {
       data.choices.forEach((item, i) => {
         if (DEATH_CHOICE_FALLBACK[i]) Object.assign(DEATH_CHOICE_FALLBACK[i], item);
+        if (item.choice === 'rewind') {
+          if (Number.isInteger(item.limit)) rewindLimit = item.limit;
+          if (typeof item.silence === 'string' && item.silence) rewindSilence = item.silence;
+        }
       });
+      renderStatus();
     }
   } catch (error) { /* подсказки остались встроенными — игра не встанет */ }
 }

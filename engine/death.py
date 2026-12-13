@@ -373,6 +373,21 @@ NEW_LIFE = "new_life"
 REWIND = "rewind"
 END = "end"
 
+# Сколько раз за кампанию можно отмотать смерть.
+# За кампанию, а не за героя: иначе «новая жизнь» обнуляла бы счётчик,
+# и вместо лимита получался бы бесконечный откат через смерть.
+REWIND_LIMIT = 4
+
+# Как откат называется в мире. Механическим «откатом» сыт не будешь: лимит
+# должен упираться во что-то, что можно пережить, а не в счётчик.
+REWIND_NAME = "Мольба"
+REWIND_COUNT = "мольб"
+
+# Что слышит игрок, когда истрачена последняя. Это не текст ошибки, поэтому
+# оно не меняется вместе с формулировками интерфейса.
+REWIND_SILENCE = ("Силы, даровавшие тебе свободу и волю, больше не слышат "
+                  "твои мольбы.")
+
 DEATH_CHOICES = {
     NEW_LIFE: {
         "label": "Новая жизнь",
@@ -382,11 +397,11 @@ DEATH_CHOICES = {
         "cost": "Прошлый герой остаётся в списке павших.",
     },
     REWIND: {
-        "label": "Откат",
-        "summary": "Вернуться к мгновению до гибели",
-        "detail": ("История отматывается на один ход назад — к состоянию перед "
-                   "смертельным ударом. Всё, что случилось после, стирается."),
-        "cost": "Каждый откат записывается в лист.",
+        "label": REWIND_NAME,
+        "summary": "Откат: вернуться к мгновению до гибели",
+        "detail": ("История отматывается назад — к состоянию перед смертельным "
+                   "ударом. Всё, что случилось после, стирается."),
+        "cost": f"Не больше {REWIND_LIMIT} {REWIND_COUNT} за кампанию.",
     },
     END: {
         "label": "Конец истории",
@@ -433,14 +448,59 @@ def normalize_choice(value):
     return CHOICE_ALIASES.get(choice)
 
 
+def rewinds_left(state):
+    """Сколько откатов ещё осталось. Отрицательным не бывает."""
+    if not isinstance(state, dict):
+        return REWIND_LIMIT
+    used = state.get("rewinds", 0)
+    used = used if type(used) is int else 0
+    return max(0, REWIND_LIMIT - used)
+
+
+def rewinds_used(state):
+    return REWIND_LIMIT - rewinds_left(state)
+
+
+def rewind_status(state):
+    """Можно ли откатиться и, если нет, чем именно это объясняется.
+
+    Две разные причины — нет снимка и исчерпан лимит — ведут себя одинаково
+    (откат недоступен), но говорят игроку разное. Слить их в одно «нельзя»
+    значит скрыть, что лимит кончился: он решит, что сломалось.
+    """
+    if rewinds_left(state) <= 0:
+        # Голос вместо счётчика: число уже ничего не меняет, объяснять нечего.
+        return {"available": False, "left": 0, "used": REWIND_LIMIT,
+                "limit": REWIND_LIMIT, "reason": REWIND_SILENCE,
+                "hint": f"Мольбы за кампанию истрачены: {REWIND_LIMIT} из {REWIND_LIMIT}."}
+    if checkpoint_state(state) is None:
+        return {"available": False, "left": rewinds_left(state), "used": rewinds_used(state),
+                "limit": REWIND_LIMIT,
+                "reason": "Точка возврата не сохранилась: герой погиб до появления отката.",
+                "hint": f"Мольб осталось: {rewinds_left(state)} из {REWIND_LIMIT}."}
+    left = rewinds_left(state)
+    return {"available": True, "left": left, "used": rewinds_used(state),
+            "limit": REWIND_LIMIT,
+            "reason": f"Мольб осталось: {left} из {REWIND_LIMIT}.", "hint": ""}
+
+
 def choice_catalog(state=None):
     """Три исхода для интерфейса. Откат помечается недоступным без снимка."""
     state = state if isinstance(state, dict) else {}
-    available = checkpoint_state(state) is not None
+    rewind = rewind_status(state) if state else {
+        "available": False, "left": REWIND_LIMIT, "used": 0, "limit": REWIND_LIMIT,
+        "reason": "Будет видно в момент гибели.", "hint": "",
+    }
     catalog = []
     for choice in (NEW_LIFE, REWIND, END):
-        entry = {"choice": choice, **DEATH_CHOICES[choice],
-                 "available": True if choice != REWIND else available}
+        entry = {"choice": choice, **DEATH_CHOICES[choice]}
+        if choice == REWIND:
+            entry.update({"available": rewind["available"], "left": rewind["left"],
+                          "limit": rewind["limit"], "reason": rewind["reason"],
+                          "hint": rewind.get("hint", ""),
+                          "name": REWIND_NAME, "silence": REWIND_SILENCE})
+        else:
+            entry.update({"available": True})
         catalog.append(entry)
     return catalog
 
@@ -478,12 +538,18 @@ def begin_choice(state):
     if death_choice_pending(state):
         return state
     state["deaths"] = int(state.get("deaths", 0) or 0) + 1
+    rewind = rewind_status(state)
     state["death_choice"] = {
         "pending": True,
         "since": _minute(state),
         "cause": down.get("cause") or "",
         "deaths": state["deaths"],
-        "rewind_available": checkpoint_state(state) is not None,
+        "rewind_available": rewind["available"],
+        "rewinds_left": rewind["left"],
+        "rewinds_used": rewind["used"],
+        "rewind_limit": rewind["limit"],
+        "rewind_reason": rewind["reason"],
+        "rewind_hint": rewind.get("hint", ""),
     }
     # Мёртвый герой не может держать незавершённую проверку.
     state["pending_check"] = None
@@ -520,7 +586,11 @@ def capture_checkpoint(updated, previous, revision):
                              "at": _minute(updated)}
     pending = death_choice_pending(updated)
     if pending:
-        pending["rewind_available"] = True
+        rewind = rewind_status(updated)
+        pending["rewind_available"] = rewind["available"]
+        pending["rewinds_left"] = rewind["left"]
+        pending["rewind_reason"] = rewind["reason"]
+        pending["rewind_hint"] = rewind.get("hint", "")
     return updated
 
 
@@ -536,7 +606,8 @@ def restore_checkpoint(state):
     restored = deepcopy(value["state"])
     restored["death_mode"] = normalize_death_mode(state.get("death_mode"))
     restored["deaths"] = int(state.get("deaths", 0) or 0)
-    restored["rewinds"] = int(state.get("rewinds", 0) or 0) + 1
+    # +1 не может выйти за лимит: сюда пускают только при rewinds_left > 0.
+    restored["rewinds"] = min(REWIND_LIMIT, rewinds_used(state) + 1)
     restored.pop("checkpoint", None)
     restored.pop("death_choice", None)
     restored.pop("down", None)
@@ -598,6 +669,11 @@ def resolve(state, choice):
     if choice is None:
         return None
     if choice == REWIND:
+        # Защита, а не основной контроль: настоящая проверка стоит в хранилище
+        # и в интерфейсе. Здесь — чтобы исчерпанный лимит нельзя было обойти
+        # прямым вызовом.
+        if rewinds_left(state) <= 0:
+            return None
         return restore_checkpoint(state)
     if choice == NEW_LIFE:
         return new_life(state)
