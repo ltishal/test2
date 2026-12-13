@@ -14,9 +14,10 @@ from unittest.mock import patch
 
 from campaign import roll_result
 from engine.combat import attack_defense, hero_defense
-from engine.death import (DEAD, DYING, HARDCORE, SOFT, STABLE, STANDARD, UNCONSCIOUS,
-                          allies_present, announced_revival, death_mode_catalog,
-                          death_save_check, normalize_death_mode)
+from engine.death import (DEAD, DEATH_SAVE_DC, DYING, HARDCORE, SAVE_TARGET, SOFT, STABLE,
+                          STANDARD, UNCONSCIOUS, allies_present, announced_revival,
+                          death_mode_catalog, death_save, death_save_check, enter_zero,
+                          normalize_death_mode, player_rules)
 from engine.state import DEFAULT_STATE, apply_state
 from engine.turn_protocol import grounded_event
 
@@ -374,6 +375,70 @@ class PromptTest(unittest.TestCase):
         import inspect
         self.assertIn("DEATH_PROMPT", inspect.getsource(state_module))
         self.assertIn("DEATH_PROMPT", inspect.getsource(turns_module))
+
+
+class PlayerVisibleRulesTest(unittest.TestCase):
+    """Правило видно на карточке, а не выводится игроком из счётчика.
+
+    До этого игрок видел только «успехи 1/3, провалы 0/3» без единого слова
+    о том, что это значит и что делать дальше.
+    """
+
+    def dying(self):
+        state = hero(STANDARD)
+        enter_zero(state)
+        state["pending_check"] = death_save_check(state)
+        return state
+
+    def test_card_carries_the_rule(self):
+        rules = self.dying()["pending_check"]["rules"]
+        self.assertEqual(rules["dc"], DEATH_SAVE_DC)
+        self.assertEqual(rules["need"], SAVE_TARGET)
+        self.assertEqual(rules["expr"], "1d20")
+        self.assertEqual((rules["successes"], rules["failures"]), (0, 0))
+        self.assertGreaterEqual(len(rules["lines"]), 4)
+
+    def test_text_is_built_from_constants_not_copied(self):
+        # Порог и DC в тексте обязаны совпадать с константами движка:
+        # иначе однажды поменяют правило, и подсказка начнёт врать.
+        text = " ".join(self.dying()["pending_check"]["rules"]["lines"])
+        self.assertIn(f"{DEATH_SAVE_DC} и выше", text)
+        self.assertIn(f"{SAVE_TARGET} успеха", text)
+        self.assertIn(f"{SAVE_TARGET} провала", text)
+
+    def test_the_roll_has_no_modifier(self):
+        card = self.dying()["pending_check"]
+        result = roll_result(card, {"expr": "1d20", "rolls": [13], "check_id": card["id"]})
+        self.assertEqual(result["total"], 13)
+
+    def test_counter_follows_the_roll(self):
+        state = self.dying()
+        death_save(state, 15, 15)
+        state["pending_check"] = death_save_check(state)
+        rules = state["pending_check"]["rules"]
+        self.assertEqual((rules["successes"], rules["failures"]), (1, 0))
+
+    def test_failures_are_shown_the_same_way(self):
+        state = self.dying()
+        death_save(state, 1, 1)
+        rules = death_save_check(state)["rules"]
+        self.assertEqual(rules["failures"], 2)
+        self.assertEqual(rules["successes"], 0)
+
+    def test_card_disappears_once_stable(self):
+        state = self.dying()
+        for natural in (12, 14, 16):
+            death_save(state, natural, natural)
+        self.assertIsNone(death_save_check(state))
+        self.assertGreater(state["down"]["wake_at"], state["world_minute"])
+
+    def test_rule_does_not_reveal_the_mode(self):
+        import json
+        text = json.dumps(player_rules({"successes": 0, "failures": 0}), ensure_ascii=False)
+        self.assertNotIn("режим", text.lower())
+
+    def test_player_rules_survive_a_missing_down(self):
+        self.assertEqual(player_rules(None)["successes"], 0)
 
 
 if __name__ == "__main__":

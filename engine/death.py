@@ -28,6 +28,7 @@ STANDARD = "standard"
 HARDCORE = "hardcore"
 
 DEATH_SAVE_DC = 10
+SAVE_TARGET = 3             # успехов до стабилизации и провалов до смерти — поравну
 SOFT_WAKE_MINUTES = 10      # мягкий: очнулся сам через десять минут сцены
 STABLE_WAKE_MINUTES = 60    # обычный: стабилен, очнулся через час
 
@@ -179,8 +180,8 @@ def damage_while_down(state, amount=1):
     if not down:
         return state
     if down["state"] == DYING:
-        down["failures"] = min(3, int(down.get("failures", 0) or 0) + max(1, int(amount)))
-        if down["failures"] >= 3:
+        down["failures"] = min(SAVE_TARGET, int(down.get("failures", 0) or 0) + max(1, int(amount)))
+        if down["failures"] >= SAVE_TARGET:
             down["state"] = DEAD
             down["cause"] = "смертельные раны"
     elif down["state"] in (UNCONSCIOUS, STABLE):
@@ -198,18 +199,43 @@ def death_save(state, total, natural):
     if natural == 20:
         return _wake(state, 1)
     if natural == 1:
-        down["failures"] = min(3, int(down.get("failures", 0) or 0) + 2)
+        down["failures"] = min(SAVE_TARGET, int(down.get("failures", 0) or 0) + 2)
     elif type(total) is int and total >= DEATH_SAVE_DC:
-        down["successes"] = min(3, int(down.get("successes", 0) or 0) + 1)
+        down["successes"] = min(SAVE_TARGET, int(down.get("successes", 0) or 0) + 1)
     else:
-        down["failures"] = min(3, int(down.get("failures", 0) or 0) + 1)
-    if down["failures"] >= 3:
+        down["failures"] = min(SAVE_TARGET, int(down.get("failures", 0) or 0) + 1)
+    if down["failures"] >= SAVE_TARGET:
         down["state"] = DEAD
         down["cause"] = "провал спасбросков от смерти"
-    elif down["successes"] >= 3:
+    elif down["successes"] >= SAVE_TARGET:
         down["state"] = STABLE
         down["wake_at"] = _minute(state) + STABLE_WAKE_MINUTES
     return state
+
+
+def player_rules(down):
+    """Что игрок читает на карточке спасброска: правило, счёт и что делать.
+
+    Текст живёт рядом с механикой и собирается из констант, а не из шаблона:
+    иначе однажды поменят порог, и подсказка начнёт врать игроку.
+    """
+    down = down or {}
+    return {
+        "expr": "1d20",
+        "dc": DEATH_SAVE_DC,
+        "need": SAVE_TARGET,
+        "successes": int(down.get("successes", 0) or 0),
+        "failures": int(down.get("failures", 0) or 0),
+        "lines": [
+            f"Бросок 1d20 без модификатора: {DEATH_SAVE_DC} и выше — успех, ниже — провал.",
+            f"{SAVE_TARGET} успеха — герой стабилизирован и очнётся через {STABLE_WAKE_MINUTES} минут с 1 HP.",
+            f"{SAVE_TARGET} провала — смерть.",
+            "Натуральная 20 — встаёшь сразу, с 1 HP.",
+            "Натуральная 1 — сразу два провала.",
+            "Удар по лежащему добавляет провал за каждое очко урона.",
+        ],
+        "hint": "Лечение союзника поднимает героя сразу — это быстрее любых спасбросков.",
+    }
 
 
 def death_save_check(state):
@@ -223,8 +249,8 @@ def death_save_check(state):
         "scene_id": (state.get("scene") or {}).get("id", "") if isinstance(state.get("scene"), dict) else "",
         "kind": "save",
         "title": "Спасбросок от смерти",
-        "description": ("Герой при смерти. Бросок d20: 10 и выше — успех, ниже — провал. "
-                        "Три успеха стабилизируют, три провала означают смерть."),
+        "description": (f"Герой при смерти. Бросок d20: {DEATH_SAVE_DC} и выше — успех, ниже — провал. "
+                        f"{SAVE_TARGET} успеха стабилизируют, {SAVE_TARGET} провала означают смерть."),
         "target": state.get("name") or "Герой",
         "dc": DEATH_SAVE_DC,
         "expr": "1d20",
@@ -233,6 +259,7 @@ def death_save_check(state):
         "death_save": True,
         "successes": int(down.get("successes", 0) or 0),
         "failures": int(down.get("failures", 0) or 0),
+        "rules": player_rules(down),
     }
 
 
@@ -388,8 +415,8 @@ def status_line(state):
     if down["state"] == DEAD:
         return "погиб"
     if down["state"] == DYING:
-        return (f"при смерти (успехи {down.get('successes', 0)}/3, "
-                f"провалы {down.get('failures', 0)}/3)")
+        return (f"при смерти (успехи {down.get('successes', 0)}/{SAVE_TARGET}, "
+                f"провалы {down.get('failures', 0)}/{SAVE_TARGET})")
     if down["state"] == STABLE:
         return "стабилизирован, без сознания"
     return "без сознания"

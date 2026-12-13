@@ -1579,6 +1579,28 @@ function renderPendingCheck() {
     cancel.onclick = cancelPendingCheck;
     notice.appendChild(cancel);
   }
+  // Правило проверки печатает движок: он один знает порог и DC. Карточка не
+  // пересказывает механику своими словами, иначе текст и бросок разойдутся.
+  const rules = check.rules && typeof check.rules === 'object' ? check.rules : null;
+  if (rules && Array.isArray(rules.lines) && rules.lines.length) {
+    const need = Number.isInteger(rules.need) ? rules.need : 3;
+    const ok = Number.isInteger(rules.successes) ? rules.successes : 0;
+    const bad = Number.isInteger(rules.failures) ? rules.failures : 0;
+    const box = document.createElement('div');
+    box.style.cssText = 'margin-top:8px;padding-top:8px;border-top:1px dashed #3a342f;'
+      + 'font-size:12px;line-height:1.5;text-align:left;color:#c8bfb4;max-width:420px';
+    box.innerHTML = `<div style="color:#e8e0d5;margin-bottom:4px">
+        <b>${esc(check.title || 'Проверка')}</b>
+      </div>
+      <div style="font-family:'SF Mono',Menlo,monospace;margin-bottom:6px">
+        <span style="color:#7fbf7f">успехи ${ok}/${need}</span>
+        <span style="opacity:.5">${'&nbsp;'.repeat(2)}</span>
+        <span style="color:#d45a5a">провалы ${bad}/${need}</span>
+      </div>
+      ${rules.lines.map(line => `<div>• ${esc(line)}</div>`).join('')}
+      ${rules.hint ? `<div style="margin-top:5px;color:#a89f94">${esc(rules.hint)}</div>` : ''}`;
+    notice.appendChild(box);
+  }
   scrollBottom();
 }
 
