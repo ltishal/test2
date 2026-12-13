@@ -1083,6 +1083,12 @@ function renderStatus() {
 /* CHAT */
 function scrollBottom() { chatEl.scrollTop = chatEl.scrollHeight; }
 
+/* На телефоне не поднимаем клавиатуру и не дёргаем видимую область после хода. */
+function focusInput() {
+  if (matchMedia('(pointer: coarse)').matches) return;
+  inputEl.focus();
+}
+
 const SHEET_OPEN = '[[ЛИСТ]]';
 const SHEET_CLOSE = '[[/ЛИСТ]]';
 
@@ -1464,7 +1470,7 @@ async function callAI(pending) {
   } finally {
     setTurnBusy(false);
     refreshPresence();
-    inputEl.focus();
+    focusInput();
   }
 }
 
