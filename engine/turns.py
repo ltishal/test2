@@ -10,6 +10,7 @@ from campaign import (
 from copy import deepcopy
 from dataclasses import dataclass
 from engine.api_budget import BudgetExceeded
+from engine.death import DEATH_PROMPT
 from engine.clock import advance_action
 from engine.combat import (
     COMBAT_PROMPT, combat_context, combat_status, combat_turn, hero_defense, narrated_weapon,
@@ -535,7 +536,7 @@ def prepare_narration(messages, game_state, action, check, result, *,
     messages[0]["content"] += NPC_CONTINUITY_PROMPT
     if inline_enabled:
         messages[0]["content"] += ("\n\n" + PROTOCOL_PROMPT + STATE_EXTRACT_PROMPT + WORLD_PROMPT
-                                     + EFFECT_PROMPT + COMBAT_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT)
+                                     + EFFECT_PROMPT + COMBAT_PROMPT + DEATH_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT)
     else:
         messages[0]["content"] += "\nУчитывай active_effects; тики рассчитывает сервер. Используй npc_rule_effect как окончательный результат урона существу, если он указан."
     return messages, inline_enabled

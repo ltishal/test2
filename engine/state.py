@@ -11,6 +11,11 @@ from campaign import (
 )
 from copy import deepcopy
 from engine.clock import advance_action
+from engine.death import (
+    DEATH_PROMPT, announced_revival, death_save_check, death_mode_catalog,
+    down_state, normalize_death_mode, revive, status_line as death_status,
+    sync as sync_death,
+)
 from engine.combat import (
     COMBAT_PROMPT, SHOT_EVENT, announced_advantage, attack_defense, attack_target,
     bind_ranged_weapon, bounded_int,
@@ -80,7 +85,9 @@ DEFAULT_STATE = {
     "position": "стоит", "cover": "нет",
     "weapon_in_hand": "", "restrained": False,
     "scene": {}, "facts": [],
-    "level_history": [], "xp_event_ids": [], "quest_xp_awards": [], "level_pending": 0
+    "level_history": [], "xp_event_ids": [], "quest_xp_awards": [], "level_pending": 0,
+    # Правило нуля хитов. Влияет только на переход при hp 0.
+    "death_mode": "standard"
 }
 
 # Основные поля листа и краткие условия текущих квестов для мастера.
@@ -575,7 +582,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     new_character = (current.get("character_setup_pending")
                      or not (current.get("race") and current.get("class")))
     state_messages = [{"role": "system", "content": STATE_EXTRACT_PROMPT + NPC_CONTINUITY_PROMPT + WORLD_PROMPT + EFFECT_PROMPT
-                       + COMBAT_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT},
+                       + COMBAT_PROMPT + DEATH_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT},
                       {"role": "user", "content": prompt}]
     if inline_delta is not None and not new_character:
         new_state = validate_delta(inline_delta)
@@ -1064,6 +1071,21 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                 delta < 0 and descriptive_damage(evidence)) else before
         merged["max_hp"] = current.get("max_hp", DEFAULT_STATE["max_hp"])
     merged["hp"] = max(0, min(int(merged.get("hp", 0) or 0), int(merged.get("max_hp", 1) or 1)))
+    # Смерть героя решает hp, а не проза. Правило нуля живёт отдельно от боя.
+    if not new_character:
+        merged["death_mode"] = normalize_death_mode(current.get("death_mode"))
+        if isinstance(current.get("down"), dict):
+            merged["down"] = deepcopy(current["down"])
+        was_dead = bool((down_state(current) or {}).get("state") == "dead")
+        sync_death(merged, result=result)
+        # Чудо возвращает из мёртвых. Лечение — нет. Обычное лечение уже
+        # снимает состояние через hp > 0, а мёртвого поднимает только рассказ.
+        if was_dead and (down_state(merged) or {}).get("state") == "dead":
+            if announced_revival(latest):
+                revive(merged)
+        # Спасбросок от смерти предлагает сервер, а не мастер: иначе он забудет.
+        if (down_state(merged) or {}).get("state") == "dying" and not merged.get("pending_check"):
+            merged["pending_check"] = death_save_check(merged)
     previous_level = max(1, int(current.get("level", 1) or 1))
     derived_level = level_for_xp(merged["xp"])
     merged["level"] = derived_level

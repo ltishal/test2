@@ -1046,6 +1046,25 @@ function renderStatus() {
     ? `<span class="status-chip cover">${covInfo.icon} ${esc(covInfo.label)}</span>` : '';
   const restrChip = state.restrained
     ? `<span class="status-chip dc-up">⛓ Связан</span>` : '';
+  // Состояние на нуле hp. Показываем ровно то, что решил движок.
+  const down = state.down && typeof state.down === 'object' ? state.down : null;
+  const DOWN_LABELS = {
+    unconscious: '💤 Без сознания',
+    dying: '💀 При смерти',
+    stable: '🩹 Стабилизирован',
+    dead: '⚰ Погиб'
+  };
+  let downChip = '';
+  if (down && DOWN_LABELS[down.state]) {
+    let detail = '';
+    if (down.state === 'dying') {
+      detail = ` · успехи ${down.successes || 0}/3 · провалы ${down.failures || 0}/3`;
+    } else if (down.state === 'unconscious' || down.state === 'stable') {
+      detail = ' · очнётся сам';
+    }
+    const cls = down.state === 'dead' ? 'dc-up' : 'pos';
+    downChip = `<div class="status-row"><span class="status-chip ${cls}" style="font-size:12px">${DOWN_LABELS[down.state]}${detail}</span></div>`;
+  }
 
   statusEl.innerHTML = `
     <div class="status-top">
@@ -1072,6 +1091,7 @@ function renderStatus() {
     <div class="status-row"><span style="color:#d45a5a;font-size:11px;width:20px">HP</span>
       <div class="bar-wrap"><div class="bar-fill bar-hp" style="width:${hpPct}%"></div></div>
       <span class="bar-label">${state.hp}/${state.max_hp}</span></div>
+    ${downChip}
     <div class="status-row"><span style="color:#5a8ed4;font-size:11px;width:20px">XP</span>
       <div class="bar-wrap"><div class="bar-fill bar-xp" style="width:${xpPct}%"></div></div>
       <span class="bar-label">${state.xp}/${state.xp_next}</span></div>
@@ -1835,6 +1855,12 @@ async function doSheet() {
     <div class="kv"><span class="k">Уровень</span><span class="v">${state.level}${state.level_pending ? ` · повышение доступно (${state.level_pending})` : ''}</span></div>
     <div class="kv"><span class="k">Опыт</span><span class="v">${state.xp} / ${state.xp_next}</span></div>
     <div class="kv"><span class="k">Здоровье</span><span class="v">${state.hp} / ${state.max_hp}</span></div>
+    <div class="kv" style="align-items:flex-start"><span class="k">Смерть</span><span class="v" style="text-align:right">
+      <select id="deathModeSelect" onchange="setDeathMode(this.value)" style="background:var(--bg-secondary,#1a1a1a);color:inherit;border:1px solid #444;border-radius:6px;padding:4px 6px;font-size:12px">
+        ${deathModeOptions(state.death_mode)}
+      </select>
+      <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;max-width:210px">${esc(deathModeSummary(state.death_mode))}</div>
+    </span></div>
     <div class="kv"><span class="k">Монеты</span><span class="v">${formatCoins(state, true)}</span></div>
     <h3 style="margin-top:12px;font-size:15px">Характеристики</h3>
     <div class="stats-grid">${['str','dex','con','int','wis','cha'].map(k =>
@@ -1852,6 +1878,44 @@ async function doSheet() {
     <button class="btn" style="margin-top:4px" onclick="document.getElementById('modal').classList.remove('open');doSkills();">🎯 Умения и навыки</button>
     <button class="btn primary" style="margin-top:4px" onclick="document.getElementById('modal').classList.remove('open')">Закрыть</button>`;
   modalEl.classList.add('open');
+}
+
+/* Смерть — правило нуля хитов. Меняется отдельно от хода. */
+const DEATH_MODES = [
+  { mode:'soft',     label:'Мягкий',   summary:'Герой теряет сознание, но не умирает' },
+  { mode:'standard', label:'Обычный',  summary:'Спасброски от смерти' },
+  { mode:'hardcore', label:'Жёсткий',  summary:'Герой погибает окончательно' }
+];
+function deathModeOptions(current) {
+  const mode = current || 'standard';
+  return DEATH_MODES.map(m =>
+    `<option value="${m.mode}"${m.mode === mode ? ' selected' : ''}>${m.label}</option>`
+  ).join('');
+}
+function deathModeSummary(current) {
+  const mode = current || 'standard';
+  const found = DEATH_MODES.find(m => m.mode === mode);
+  return found ? found.summary : '';
+}
+async function setDeathMode(mode) {
+  if (!state) return;
+  // Пока партия не создана, режим живёт только в листе.
+  if (!partyRef || partyRef.revision == null) { state.death_mode = mode; renderStatus(); return; }
+  if (busy || draftTurn) { alert('Сначала завершите текущий ход.'); return; }
+  setTurnBusy(true);
+  try {
+    const snapshot = await partyRequest('/api/parties/' + partyRef.id + '/death-mode', {
+      revision: partyRef.revision, mode: mode,
+    });
+    useParty(snapshot);
+    renderStatus();
+    const label = deathModeSummary(mode);
+    addMsg('system', 'Правило смерти: ' + (DEATH_MODES.find(m => m.mode === mode)?.label || mode)
+      + '. ' + label + '. Сложность истории не изменилась.');
+  } catch (error) {
+    addMsg('system', 'Не удалось сменить режим: ' + error.message);
+    renderStatus();
+  } finally { setTurnBusy(false); }
 }
 
 /* NOTES — отдельная вкладка */

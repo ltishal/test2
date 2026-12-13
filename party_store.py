@@ -208,6 +208,23 @@ class PartyStore:
                     break
             return self._snapshot(db, self._party(db, owner, party_id))
 
+    def death_mode(self, owner, party_id, revision, mode):
+        """Смена правила нуля хитов. Это настройка, а не событие истории.
+
+        Отдельный путь нужен потому, что режим не должен зависеть от хода:
+        игрок меняет его в листе, и ни модель, ни бросок к этому не причастны.
+        """
+        with self._write() as db:
+            party = self._party(db, owner, party_id)
+            self._check_revision(party, revision)
+            if self._pending(db, party):
+                raise PartyConflict("Сначала завершите текущий ход.")
+            state = json.loads(party["state"])
+            state["death_mode"] = mode
+            db.execute("UPDATE party SET state=?,revision=revision+1,updated_at=? WHERE id=?",
+                       (_encode(state), time(), party_id))
+            return self._snapshot(db, self._party(db, owner, party_id))
+
     def summary(self, party_id):
         with closing(self._connect()) as db:
             row = db.execute("SELECT summary,folded FROM party WHERE id=?", (party_id,)).fetchone()

@@ -29,6 +29,7 @@ from openai import OpenAI
 from campaign import CANCEL_CHECK_COMMAND, CANCEL_CHECK_REPLY, active_check, formula_key, roll_result
 from engine.api_budget import ApiBudget, BudgetExceeded, estimated_units
 from engine.combat import adjust_damage, profile
+from engine.death import DEATH_MODES, death_mode_catalog, normalize_death_mode
 from engine.effects import control_restriction
 from engine.equipment import require_ammo
 from engine.turn_protocol import check_delta_types, validate_delta
@@ -50,7 +51,7 @@ from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-12-13.world-alpha5.4.5"
+APP_REVISION = "2026-12-13.world-alpha5.4.6"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -1022,6 +1023,26 @@ def api_party_note(party_id):
         ))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/parties/<party_id>/death-mode", methods=["POST"])
+def api_party_death_mode(party_id):
+    data = request.get_json(silent=True) or {}
+    mode = normalize_death_mode(data.get("mode"))
+    if not isinstance(data.get("mode"), str):
+        return jsonify({"error": "Не указан режим смерти."}), 400
+    if mode != data.get("mode"):
+        # Принимаем и русское слово, но отвечаем кодом, чтобы клиент не гадал.
+        pass
+    try:
+        return _snapshot_response(PARTIES.death_mode(_owner(), party_id, _revision(data), mode))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/death-modes")
+def api_death_modes():
+    return jsonify({"modes": death_mode_catalog(), "current": "standard"})
 
 
 @app.route("/api/roll", methods=["POST"])
