@@ -72,6 +72,10 @@
   .bar-hp { background: linear-gradient(90deg, #6b2020, #a63a3a, #d45a5a); }
   .bar-xp { background: linear-gradient(90deg, #2a4a6b, #3a6ea6, #5a8ed4); }
   .bar-label { min-width: 55px; text-align: right; color: var(--text-secondary); font-size: 11px; font-family: monospace; }
+  .enemy-name { width: 104px; flex-shrink: 0; font-size: 11px; color: var(--text-secondary);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .enemy-row.is-target .enemy-name { color: var(--text-primary); }
+  .enemy-row.is-down .enemy-name { text-decoration: line-through; opacity: 0.55; }
   #quick-actions {
     display: flex; gap: 6px; overflow-x: auto;
     padding: 8px 14px; background: rgba(15, 13, 12, 0.95);
@@ -1091,6 +1095,26 @@ function renderStatus() {
       title="${esc(tip)}">⟲ Мольбы: ${left}/${rwLimit}${left === 0 ? ' · молчат' : ''}</span></div>`;
   }
 
+  // HP противника показывается сразу и всё время боя: игрок не должен выуживать цифры у мастера.
+  const battleRows = (() => {
+    const battle = state.combat;
+    if (!battle) return '';
+    const roster = Array.isArray(battle.enemy_ids) && battle.enemy_ids.length
+      ? battle.enemy_ids : battle.target_id ? [battle.target_id] : [];
+    const entities = Array.isArray(state.world_entities) ? state.world_entities : [];
+    return roster.map(id => entities.find(entity => entity && entity.id === id)).filter(Boolean).map(entity => {
+      const hp = Number.isInteger(entity.hp) ? entity.hp : 0;
+      const max = Number.isInteger(entity.max_hp) && entity.max_hp > 0 && entity.max_hp >= hp ? entity.max_hp : Math.max(hp, 1);
+      const pct = Math.max(0, Math.min(100, Math.round(hp * 100 / max)));
+      const target = entity.id === battle.target_id;
+      const tags = [target ? 'is-target' : '', hp <= 0 ? 'is-down' : ''].filter(Boolean).join(' ');
+      return `<div class="status-row enemy-row ${tags}">`
+        + `<span class="enemy-name" title="${esc(entity.name || 'Противник')}">${target ? '🎯' : '⚔'} ${esc(entity.name || 'Противник')}</span>`
+        + `<div class="bar-wrap"><div class="bar-fill bar-hp" style="width:${pct}%"></div></div>`
+        + `<span class="bar-label">${hp}/${max}</span></div>`;
+    }).join('');
+  })();
+
   statusEl.innerHTML = `
     <div class="status-top">
       <div class="identity">
@@ -1116,6 +1140,7 @@ function renderStatus() {
     <div class="status-row"><span style="color:#d45a5a;font-size:11px;width:20px">HP</span>
       <div class="bar-wrap"><div class="bar-fill bar-hp" style="width:${hpPct}%"></div></div>
       <span class="bar-label">${state.hp}/${state.max_hp}</span></div>
+    ${battleRows}
     ${downChip}
     ${rewindChip}
     <div class="status-row"><span style="color:#5a8ed4;font-size:11px;width:20px">XP</span>

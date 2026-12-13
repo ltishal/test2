@@ -46,14 +46,14 @@ from engine.state import (
 from engine.turns import (
     TURN_COMPLETE, NarrationOptions, UnsignedRoll, _engine_command, commit_party_turn,
     refuse_if_closed,
-    narration_budget, prepare_narration, stage_narration, stream_narration,
+    narration_budget, prepare_narration, stage_narration, stream_narration, with_combat_header,
 )
 
 from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-12-13.world-alpha5.4.10"
+APP_REVISION = "2026-12-13.world-alpha5.9.0"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -1228,6 +1228,7 @@ def api_chat():
         record_usage=TOKEN_USAGE.record, reasoning_state=_REASONING_STATE, logger=app.logger,
         error_hint=_error_hint, short_error=_short_error,
     )
+    chunks = with_combat_header(chunks, game_state)
     staged = stage_narration(
         chunks, party=party, parties=PARTIES, owner=owner, request_id=request_id, action=action,
         inline_data=inline_data, logger=app.logger,

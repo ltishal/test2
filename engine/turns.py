@@ -15,7 +15,8 @@ from engine.death import (CHOICE_PROMPT, DEATH_PROMPT, begin_choice,
                           settle_zero)
 from engine.clock import advance_action
 from engine.combat import (
-    COMBAT_PROMPT, combat_context, combat_status, combat_turn, hero_defense, narrated_weapon,
+    COMBAT_PROMPT, combat_context, combat_hp_header, combat_status, combat_turn, hero_defense,
+    narrated_weapon,
 )
 from engine.constructor import (
     CONSTRUCTOR_PROMPT, TYPES, constructor_context, learn_blueprint, recipe_matches, recipes, reconcile_project_claims,
@@ -736,6 +737,18 @@ def stream_narration(messages, *, started_at, turn_id, visitor_id, setup_turn, s
             f"attempts={attempts} output_tokens={getattr(last_usage, 'completion_tokens', '-')}",
             flush=True,
         )
+
+
+def with_combat_header(chunks, game_state):
+    """Ставит HP противников первой строкой ответа мастера, пока идёт бой.
+
+    Нужно для свободных ходов: команда /attack печатает HP сама, а обычное
+    действие в бою уходило в повествование без цифр здоровья.
+    """
+    header = combat_hp_header(game_state)
+    if header:
+        yield header + "\n\n"
+    yield from chunks
 
 
 def stage_narration(chunks, *, party, parties, owner, request_id, action, inline_data, logger):
