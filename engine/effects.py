@@ -118,6 +118,77 @@ def descriptive_damage(value):
 
 
 
+# Направление урона: подпись числа обязана совпадать со смыслом фразы.
+# Раньше проверялось только то, что цитата вообще есть, — и «стрела пробивает
+# горло» с hp_delta +4 лечила героя, а «залечиваешь раны» с -5 калечила.
+HEAL_WORDS = re.compile(
+    r"\b(?:вылеч\w*|исцел\w*|залеч\w*|зажив\w*|затягива\w*|восстанов\w*|"
+    r"регенер\w*|подлеч\w*|леч(?:ит|у|ат|ением)|"
+    # Перевязка — тоже лечение: союзник останавливает кровь, а не ранит.
+    r"перевяз\w*|перевязыва\w*|бинту\w*|жгут|тампонир\w*|останавлива\w*|"
+    r"боль уходит|силы возвращаются|дышится легче|раны закрываются)", re.I)
+HARM_WORDS = re.compile(
+    r"\b(?:ранен\w*|пробива\w*|пробил\w*|попада\w*|попал\w*|урон\w*|ушиб\w*|"
+    r"разруб\w*|рассека\w*|вонза\w*|обжига\w*|ожог\w*|отравлен\w*|"
+    r"кровоточи\w*|кров\w*|бьёт|бьет|бьют|ударя\w*|теряешь|теряет|теряют|"
+    r"боль пронза\w*|яд\w*|горит|сгора\w*)", re.I)
+
+
+def hp_direction_conflict(evidence, delta, others=(), hero=None):
+    """Урон не лечит, лечение не ранит.
+
+    `others` — имена существ на сцене: если вред описан про них, а герой в
+    той же фразе не назван, это чужой урон, и герою он не принадлежит.
+    """
+    if type(delta) is not int or delta == 0:
+        return False
+    text = normalized_evidence(evidence) if isinstance(evidence, str) else ""
+    if not text:
+        return False
+    names = [name.casefold() for name in others
+             if isinstance(name, str) and len(name.strip()) >= 3]
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        heal, harm = HEAL_WORDS.search(sentence), HARM_WORDS.search(sentence)
+        if not heal and not harm:
+            continue
+        if delta > 0 and harm and not heal:
+            return True
+        if delta < 0 and heal and not harm:
+            return True
+        # Чужой вред: существо названо, герой — нет.
+        if delta < 0 and harm and names:
+            lowered = sentence.casefold()
+            if any(name in lowered for name in names) and not HERO_SELF.search(sentence):
+                return True
+        # «Гоблин теряет 4 HP» — теряет не герой. Глаголы страдания ставят
+        # пострадавшего в подлежащее, поэтому смотрим, кто там стоит.
+        if delta < 0 and harm:
+            for subject in SUFFER_SUBJECT.findall(sentence):
+                if not _is_self(subject, hero):
+                    return True
+    return False
+
+
+# Глаголы, у которых подлежащее — тот, кому плохо. «Стрела пробивает горло»
+# сюда не входит: стрела не страдает, страдает тот, в кого попали.
+SUFFER_SUBJECT = re.compile(
+    r"([\w\-]+)\s+(?:теряет|теряют|получает|получают|истекает|истекают|"
+    r"ранен|ранена|ранены|падает|падают|умирает|умирают)\b", re.I)
+
+
+def _is_self(word, hero=None):
+    """Это слово — про героя?"""
+    if HERO_SELF.fullmatch(word):
+        return True
+    if isinstance(hero, str) and len(hero.strip()) >= 4:
+        return word.casefold().startswith(hero.strip().casefold()[:4])
+    return False
+
+
+HERO_SELF = re.compile(r"\b(?:ты|тебя|тебе|тобой|твой|твоя|твои|твоё|"
+                       r"геро[йяюе]|героем|героин[яюе])\b", re.I)
+
+
 def damage_from_story(state, action, reply):
     """Recover clearly stated, realized hero damage from a missing model delta."""
     if re.search(r'\b(?:напомни\w*|перескаж\w*|сверя\w*|вспомина\w*)\b', action, re.I):

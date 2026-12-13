@@ -12,7 +12,7 @@ from campaign import (
 from copy import deepcopy
 from engine.clock import advance_action
 from engine.death import (
-    DEATH_PROMPT, announced_revival, death_save_check, death_mode_catalog,
+    DEATH_PROMPT, announced_revival, death_save_check, death_mode_catalog, settle_zero,
     CHOICE_PROMPT, begin_choice, choice_catalog, death_choice_pending, down_state, is_finished,
     normalize_death_mode, revive, status_line as death_status, sync as sync_death,
 )
@@ -35,12 +35,13 @@ from engine.economy import (
 )
 from engine.effects import (
     EFFECT_PROMPT, STATS, check_bonus, complete_hero_damage, control_restriction, descriptive_damage,
-    effect_context, hero_incapacitated, resolve_effects,
+    effect_context, hero_incapacitated, hp_direction_conflict, resolve_effects,
 )
 from engine.equipment import ammo_kind, consume_ammo, equipment_spec
 from engine.quests import active_quest_items, apply_quest_events, merge_quests, reconcile_quest_transfers
 from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
-from engine.turn_protocol import evidence_ok, grounded_event, validate_delta
+from engine.turn_protocol import (KNOWN_FIELDS, SERVER_OWNED, evidence_ok,
+                                  grounded_event, validate_delta)
 from engine.world import (
     NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
     entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
@@ -967,10 +968,21 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
             current["inventory"].extend(_inventory_with_ids([loan]))
     merged = dict(current)
     merged["pending_check"] = next_check
+    dropped = set()
     for k, v in new_state.items():
-        if v is not None and k not in {"inventory_remove", "level_upgrade", "level_history", "hp_delta", "hp_event",
-                                          "quests", "quest_xp_awards", "quest_xp_paid_ids", "xp_event_ids", "last_state_event_id"}:
-            merged[k] = v
+        if v is None or k in {"inventory_remove", "level_upgrade", "level_history", "hp_delta",
+                              "hp_event", "quests", "quest_xp_awards", "quest_xp_paid_ids",
+                              "xp_event_ids", "last_state_event_id"}:
+            continue
+        # Серверные поля и незнакомые ключи не переносятся: лист — не место,
+        # куда рассказ пишет что угодно. Раньше «bogus» оседал в состоянии,
+        # а «down» убивал живого героя.
+        # Разрешено то, что уже есть в листе, плюс поля протокола: иначе
+        # отсечение мусора задевало бы настоящие поля вроде agenda.
+        if k in SERVER_OWNED or (k not in KNOWN_FIELDS and k not in current):
+            dropped.add(k)
+            continue
+        merged[k] = v
     if isinstance(current.get("stats"), dict) and isinstance(new_state.get("stats"), dict):
         merged["stats"] = {**current["stats"], **new_state["stats"]}
     old_quests = current.get("quests")
@@ -1067,8 +1079,14 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         elif rest == "long_rest" and before > 0:
             merged["hp"] = current.get("max_hp", DEFAULT_STATE["max_hp"])
         else:
-            merged["hp"] = before + delta if type(delta) is int and grounded and not (
-                delta < 0 and descriptive_damage(evidence)) else before
+            wrong_way = hp_direction_conflict(
+                evidence, delta,
+                others=[entry.get("name") for entry in (current.get("world_entities") or [])
+                        if isinstance(entry, dict)],
+                hero=current.get("name"))
+            merged["hp"] = before + delta if (type(delta) is int and grounded
+                                              and not wrong_way
+                                              and not (delta < 0 and descriptive_damage(evidence))) else before
         merged["max_hp"] = current.get("max_hp", DEFAULT_STATE["max_hp"])
     merged["hp"] = max(0, min(int(merged.get("hp", 0) or 0), int(merged.get("max_hp", 1) or 1)))
     # Смерть героя решает hp, а не проза. Правило нуля живёт отдельно от боя.
@@ -1083,7 +1101,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         # Чудо возвращает из мёртвых. Лечение — нет. Обычное лечение уже
         # снимает состояние через hp > 0, а мёртвого поднимает только рассказ.
         if was_dead and (down_state(merged) or {}).get("state") == "dead":
-            if announced_revival(latest):
+            if announced_revival(latest, merged.get("name")):
                 revive(merged)
         # Спасбросок от смерти предлагает сервер, а не мастер: иначе он забудет.
         if (down_state(merged) or {}).get("state") == "dying" and not merged.get("pending_check"):
@@ -1169,4 +1187,12 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                 check["stat"] = stat
                 check["effect_bonus"] = check_bonus(merged, stat)
     merged["effect_log"] = [*(merged.get("effect_log") or []), *design_log, *quest_notes]
-    return merged
+    # Отчёт об отсечённом — здесь, а не в цикле слияния: лог собирается заново
+    # несколькими проходами ниже, и запись из середины пропадала.
+    if dropped:
+        merged["effect_log"].append(
+            "Отклонено: поле листа вне протокола — " + ", ".join(sorted(dropped)[:4]))
+    # Эффекты считаются ПОСЛЕ sync_death: яд, горение и урон способности могли
+    # обнулить hp уже после того, как режим смерти был определён. Второй расчёт
+    # нужен только для этого случая — начатое умирание он не пересчитывает.
+    return settle_zero(merged)

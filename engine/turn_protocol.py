@@ -13,6 +13,23 @@ STRINGS = set('name race class background position cover weapon_in_hand hp_event
 INTS = set('world_minute hp max_hp hp_delta gold silver copper dc_modifier'.split())
 IGNORED = set('xp xp_next level level_pending xp_event_ids quest_xp_awards quest_xp_paid_ids level_history last_state_event_id'.split())
 
+# Всё, что мастер вправе предложить. Список собран из четырёх наборов выше:
+# поле вне его — не «новое свойство листа», а мусор из ответа.
+KNOWN_FIELDS = (OBJECTS | ARRAYS | STRINGS | INTS | IGNORED) | {
+    'restrained',
+    # Поля листа, которые не попали в наборы выше, но писать их можно:
+    # agenda строит update_agenda из schedule и resolve_events.
+    'agenda',
+}
+
+# Решает сервер, а не рассказ. Мастер объявляет смерть через hp_delta, а
+# состояние нуля выводит движок: иначе «На улице тихо» с {"down": {"state":
+# "dead"}} убивало живого героя с 4 HP, а постороннее поле оседало в листе.
+SERVER_OWNED = {
+    'down', 'death_mode', 'deaths', 'rewinds', 'death_choice', 'checkpoint',
+    'finished', 'fallen', 'character_setup_pending', 'last_state_event_id',
+}
+
 
 def validate_delta(value):
     """Check envelope and basic types; semantic checks remain in extract_state."""

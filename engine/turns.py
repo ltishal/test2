@@ -11,7 +11,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from engine.api_budget import BudgetExceeded
 from engine.death import (CHOICE_PROMPT, DEATH_PROMPT, begin_choice,
-                          capture_checkpoint, death_choice_pending, is_finished)
+                          capture_checkpoint, death_choice_pending, is_finished,
+                          settle_zero)
 from engine.clock import advance_action
 from engine.combat import (
     COMBAT_PROMPT, combat_context, combat_status, combat_turn, hero_defense, narrated_weapon,
@@ -821,6 +822,13 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     else:
         print(f"[state] mode=extract turn={request_id}", flush=True)
         updated = extract_state(history, state, request_id, roll)
+    # Смерть приходит и мимо apply_state: бой по серверной команде и эффекты
+    # правят hp напрямую. Без этой строки герой оставался на нуле без статуса,
+    # и режим смерти не срабатывал.
+    updated = settle_zero(updated)
+    # Снимок и выбор — после settle_zero: иначе ревизия и «погиб» разойдутся.
+    updated = capture_checkpoint(updated, state, revision)
+    begin_choice(updated)
     reply = dict(draft["reply"])
     reply.pop("_state_delta", None)
     reply.pop("_engine_state", None)
@@ -892,13 +900,6 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     details.extend(effect_log)
     if details and state.get("race") and state.get("class") and not state.get("character_setup_pending"):
         reply["resolution"] = " · ".join(details)
-    # Точка возврата. Снимается только в миг гибели — для «отката».
-    updated = capture_checkpoint(updated, state, revision)
-    # Решение предлагается здесь, а не только внутри apply_state: состояние
-    # может прийти мёртвым и любым другим путём (загруженное сохранение,
-    # старый формат), и тогда без этой строки партия заблокировалась бы
-    # навсегда — ходы запрещены, а выбора нет.
-    begin_choice(updated)
     saved = parties.commit(owner, party_id, revision, request_id, updated, reply)
     try:
         schedule_summary(saved["messages"], "", request_id, party_id)

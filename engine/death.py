@@ -67,10 +67,27 @@ MODE_ALIASES = {
     "hardcore": HARDCORE, "hard": HARDCORE,
 }
 
+# Только глагольные формы: «воскресенье», «воскрешение», «оживлённая торговля» —
+# не чудо. Широкий `\w*` после корня ловил их все, и герой воскресал от слова
+# «воскресенье» и от «на площади оживлённая торговля».
 REVIVE_WORDS = re.compile(
-    r"воскрес\w*|воскреш\w*|ожив\w*|вернул\w* к жизни|возвращ\w* к жизни",
+    r"\b(?:"
+    r"воскрес|воскресла|воскресли|воскресил[аи]?|воскресит|воскресят|воскресить|"
+    r"воскрешён|воскрешена|воскрешены|"
+    r"ожил|ожила|ожили|оживил[аи]?|оживит|оживят|ожить|"
+    r"оживлён|оживлена|оживлены|"
+    r"воскрес(?:аю|аешь|ает|аем|аете|ают)|"
+    r"оживл(?:яю|яешь|яет|яем|яете|яют)"
+    r")\b"
+    r"|\b(?:вернул(?:ся|ась|ись)|возвраща(?:ется|ются|ешься)|возвратил(?:ся|ась|ись))\s+к\s+жизни"
+    r"|\bподнял(?:ся|ась|ись)\s+из\s+мёртв\w*",
     re.I,
 )
+
+# Кого именно вернули. Слово о воскрешении, сказанное не про героя, —
+# это чужая сцена: «жрец воскресил гоблина» не поднимает игрока.
+HERO_WORDS = re.compile(r"\b(?:ты|тебя|тебе|тобой|твой|твоя|твоё|твои|"
+                        r"геро[йяюе]|героем|героин[яюе]|путник|странник)\b", re.I)
 # Отрицание перед чудом: «не возвращается к жизни», «никто не воскресил».
 # Без этой проверки фраза о том, что герой НЕ встал, поднимала бы его.
 NEGATION = re.compile(r"(?:\bне|\bникто\s+не|\bтак\s+и\s+не|\bбез)\s+(?:\w+\s+){0,2}$", re.I)
@@ -292,7 +309,24 @@ def sync(state, *, result=None, revived=False):
     return tick(state)
 
 
-def announced_revival(text):
+def settle_zero(state):
+    """Приводит к состоянию нуля hp, если смерть пришла мимо apply_state.
+
+    Бой по серверной команде и эффекты меняют hp напрямую. Раньше на выходе
+    получался герой с 0 HP и без статуса: ни потери сознания, ни спасброска,
+    ни смерти — то есть режимы смерти не работали в половине путей урона.
+
+    Трогает только «нет состояния, но hp на нуле»: уже начатое умирание
+    не пересчитывается, иначе за один ход снялось бы два спасброска.
+    """
+    if not isinstance(state, dict) or not isinstance(state.get("hp"), int):
+        return state
+    if state["hp"] > 0 or down_state(state) is not None:
+        return state
+    return sync(state)
+
+
+def announced_revival(text, name=None):
     """Мастер объявил воскрешение. Нужна для перехода из мёртвых.
 
     Отрицание обязательно отсекается: реплика «он не возвращается к жизни»
@@ -300,12 +334,49 @@ def announced_revival(text):
     """
     if not isinstance(text, str):
         return False
-    for match in REVIVE_WORDS.finditer(text):
-        before = text[max(0, match.start() - 24):match.start()]
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", text):
+        match = REVIVE_WORDS.search(sentence)
+        if not match:
+            continue
+        before = sentence[max(0, match.start() - 24):match.start()]
         if NEGATION.search(before):
             continue
+        if _revives_the_hero(sentence, match, name):
+            return True
+    return False
+
+
+def _revives_the_hero(sentence, match, name):
+    """Герой ли тот, кого вернули.
+
+    Смотрим только на соседние слова: русский язык ставит объект и до
+    глагола («тебя оживляет артефакт»), и после («жрец воскресил тебя»).
+    Если рядом с глаголом кто-то другой — «жрец воскресил гоблина» — это
+    чужая сцена, даже когда герой упомянут как свидетель.
+    """
+    after = re.findall(r"[\w\-]+", sentence[match.end():match.end() + 40])[:2]
+    if after and _is_hero_word(after[0], name):
+        return True
+    before = re.findall(r"[\w\-]+", sentence[:match.start()])
+    if before and _is_hero_word(before[-1], name):
+        return True
+    # «воскрешён к жизни», «возвращён из мёртвых» — дополнение в предлоге.
+    if after and after[0].casefold() in {"к", "в", "из", "от", "с", "на", "по", "у"}:
         return True
     return False
+
+
+def _is_hero_word(word, name):
+    """Слово — про героя? Имя может быть из двух слов: «Пук пук»."""
+    if HERO_WORDS.fullmatch(word):
+        return True
+    if not isinstance(name, str):
+        return False
+    first = name.strip().split()[0] if name.strip() else ""
+    if len(first) < 3:
+        return False
+    stem = first.casefold()[:4]
+    return bool(stem) and word.casefold().startswith(stem)
 
 
 def status_line(state):
