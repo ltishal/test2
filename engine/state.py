@@ -12,8 +12,10 @@ from campaign import (
 from copy import deepcopy
 from engine.clock import advance_action
 from engine.combat import (
-    COMBAT_PROMPT, SHOT_EVENT, bind_ranged_weapon, combat_context, hero_defense, narrated_attacker,
-    narrated_ranged_check, narrated_weapon, profile, safe_ability,
+    COMBAT_PROMPT, SHOT_EVENT, attack_defense, attack_target, bind_ranged_weapon, bounded_int,
+    combat_context,
+    hero_cover, hero_defense, narrated_attacker, narrated_ranged_check, narrated_weapon, profile,
+    safe_ability, situation_modifier,
 )
 from engine.constructor import (
     CONSTRUCTOR_PROMPT, apply_blueprints, apply_character_blueprints, attach_item_blueprints,
@@ -678,7 +680,11 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     elif attacker and (not proposed or isinstance(proposed, dict) and proposed.get("kind") in (None, "attack")):
         proposed = {**(proposed or {}), "kind": "attack", "title": f"Атака: {attacker['name']}",
                     "target": current.get("name", "Герой")}
-        next_check = pending_check(latest, proposed, campaign_scene, defense_dc=hero_defense(current))
+        # Защита героя — его собственная, плюс поправка на укрытие и обстановку.
+        hero_dc = hero_defense(current) + hero_cover(current) + situation_modifier(
+            latest, current.get("name", ""), action=action)
+        next_check = pending_check(latest, proposed, campaign_scene,
+                                   defense_dc=bounded_int(hero_dc, 5, 30, hero_defense(current)))
         if next_check:
             practice = bool(re.search(r"учебн|спарринг|тренировоч", action + " " + latest, re.I))
             combat_ready(attacker, "minor" if practice else "normal")
@@ -688,7 +694,18 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                 next_check["actor_id"] = attacker["id"]
                 next_check["practice"] = practice
     else:
-        next_check = pending_check(latest, proposed, campaign_scene)
+        # Сложность попадания по существу берётся из его Защиты, а не из числа в прозе.
+        # Иначе один и тот же гоблин получает 13 на одном ходу и 15 на следующем.
+        target_entity = None
+        if isinstance(proposed, dict) and proposed.get("kind") == "attack":
+            target_entity = attack_target({**current, "world_entities": entities}, proposed)
+        if target_entity is None:
+            next_check = pending_check(latest, proposed, campaign_scene)
+        else:
+            next_check = pending_check(
+                latest, proposed, campaign_scene,
+                defense_dc=attack_defense({**current, "world_entities": entities}, target_entity,
+                                          latest, action, ranged=bool(shot_weapon)))
         if shot_weapon and not attacker:
             bind_ranged_weapon(current, next_check, shot_weapon)
     if (resolved_ammo and next_check and next_check.get("kind") == "damage"

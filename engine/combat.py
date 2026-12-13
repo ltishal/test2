@@ -70,6 +70,10 @@ def profile(entity, proposed=None):
     raw = raw if isinstance(raw, dict) else {}
     threat = entity.get("threat")
     defense, attack, dice, mana = PROFILES.get(threat if isinstance(threat, str) else "", PROFILES["normal"])
+    if isinstance(existing, dict) and type(existing.get("defense")) is int:
+        # Защита фиксируется при первом появлении. Повышение threat в бою делает
+        # существо опаснее, но не меняет сложность попадания у того же класса.
+        defense = bounded_int(existing["defense"], 5, 30, defense)
     resistances = {}
     source = raw.get("resistances")
     if isinstance(source, dict):
@@ -97,6 +101,111 @@ def hero_defense(state):
     armor = equipped(state, 'armor')
     modifier = hero_stat(state, 'dex')
     return max(5, (armor['defense']+(min(modifier,armor['dex_cap']) if armor['dex_cap'] else 0) if armor else 10+modifier))
+
+# ---------------------------------------------------------------------------
+# Защита класса и поправка на ситуацию
+# ---------------------------------------------------------------------------
+# Было: сложность попадания бралась из прозы мастера. Один и тот же гоблин получал
+# «Защита 13» на одном ходу и «DC 15» на следующем — существо незаметно крепчало,
+# а игрок видел число, по которому движок не бросал.
+#
+# Стало: Защита — свойство особи. Фиксируется при первом появлении (из combat_profile
+# или из threat через PROFILES) и дальше не пересчитывается. У существ одного класса
+# она одинакова. Разница между ходами — только из поправки на ситуацию, и та
+# ограничена с двух сторон: без потолка «поправка» снова превратится в выдуманную
+# сложность, просто длиннее.
+
+# Диапазон поправки. Нижняя граница — чтобы укрытие не отменяло бой, верхняя —
+# чтобы любое описание не делало цель неуязвимой.
+SITUATION_LIMIT = (-4, 7)
+
+COVER_BY_STATE = {"нет": 0, "нет укрытия": 0, "открыт": 0, "открытая": 0,
+                  "лёгкое": 2, "легкое": 2, "частичное": 2, "половина": 2,
+                  "среднее": 5, "полное": 5, "тяжёлое": 5, "тяжелое": 5}
+
+# Цель на земле: по лежачему легче попасть вплотную и труднее издали.
+PRONE_TARGET = re.compile(r"\b(?:лежит|лежащ\w*|сбит\w* с ног|упал\w*|повержен\w*|"
+                          r"распласта\w*|на земле|на спине)\b", re.I)
+# Цель движется: описание говорит, что она уходит или мечется.
+MOVING_TARGET = re.compile(r"\b(?:убега\w*|уходит|уходящ\w*|отступает|отбега\w*|"
+                           r"мечется|метнул\w*ся|перебега\w*)\b", re.I)
+AIMED_SHOT = re.compile(r"\b(?:прицел\w*|целится|выцели\w*|не спеша)\b", re.I)
+INTO_MELEE = re.compile(r"\b(?:вплотную|в упор|в свалке|опасаясь задеть)\b", re.I)
+
+
+def creature_defense(entity):
+    """Защита одной особи. Стабильна: считается один раз и не следует за прозой."""
+    stored = entity.get("combat_profile")
+    if isinstance(stored, dict) and type(stored.get("defense")) is int:
+        value = stored["defense"]
+        return max(5, min(30, value))
+    return max(5, min(30, profile(entity)["defense"]))
+
+
+def hero_cover(state):
+    """Укрытие героя из состояния, а не из текста: это поле сервер уже хранит."""
+    value = state.get("cover")
+    return COVER_BY_STATE.get(key(value), 0) if isinstance(value, str) else 0
+
+
+def situation_modifier(reply, target_name="", *, ranged=False, target=None, action=""):
+    """Поправка к сложности попадания по ситуации. Только явно названное.
+
+    Всё, что не названо словами, даёт ноль. Это принципиально: выдумывать поправку
+    из общего описания — значит вернуть ту же болезнь, от которой уходим.
+    """
+    body = f"{action} {reply}" if action else (reply or "")
+    parts = []
+    cover = shot_cover(reply or "", target_name)
+    if cover:
+        parts.append(cover)
+    status = ""
+    if isinstance(target, dict):
+        status = key(target.get("status"))
+        description = target.get("description")
+        if isinstance(description, str):
+            status = f"{status} {key(description)[:400]}"
+    if PRONE_TARGET.search(body) or (status and PRONE_TARGET.search(status)):
+        parts.append(2 if ranged else -2)
+    if MOVING_TARGET.search(body) or (status and MOVING_TARGET.search(status)):
+        parts.append(2)
+    if ranged:
+        if AIMED_SHOT.search(body):
+            parts.append(-2)
+        if INTO_MELEE.search(body):
+            parts.append(2)
+    low, high = SITUATION_LIMIT
+    return max(low, min(high, sum(parts)))
+
+
+def attack_defense(state, target, reply, action="", *, ranged=False):
+    """Сложность попадания по существу: его Защита плюс ограниченная поправка."""
+    name = target.get("name") if isinstance(target, dict) else ""
+    base = creature_defense(target) if isinstance(target, dict) else 10
+    modifier = situation_modifier(reply, name or "", ranged=ranged, target=target, action=action)
+    return bounded_int(base + modifier, 5, 30, base)
+
+
+def attack_target(state, proposal):
+    """Существо, по которому бьют: сначала по ID, потом по имени в текущей сцене."""
+    if not isinstance(proposal, dict):
+        return None
+    ident = proposal.get("world_target_id")
+    entities = records(state)
+    if isinstance(ident, str) and ident:
+        for entity in entities:
+            if entity.get("id") == ident and entity.get("kind") in {"npc", "creature"}:
+                return entity
+    name = key(proposal.get("target"))
+    if not name:
+        return None
+    scene = state.get("scene") if isinstance(state.get("scene"), dict) else {}
+    local = key(scene.get("location"))
+    matches = [entity for entity in entities
+               if entity.get("kind") in {"npc", "creature"}
+               and any(key(alias) == name for alias in entity_names(entity))
+               and (not local or key(entity.get("location")) == local)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def total(dice, roller):
@@ -385,15 +494,17 @@ def shot_cover(reply, target_name=""):
     adjustments = []
     for clause in re.split(r'[.!?;\n]', clean):
         normalized = key(clause)
-        if re.search(r'\b(?:если|возможно|без укрытия|не (?:в|получает|находится))\b', normalized):
+        if re.search(r'\b(?:если|возможно|без укрыти\w*|не (?:в|получает|находится|укрыт\w*))\b', normalized):
             continue
         refers_to_target = re.search(r'\b(?:цел[ьи]|целям|противник\w*|ему|ей|его|е[её])\b', normalized)
         if not refers_to_target and (not target_name or key(target_name) not in normalized):
             continue
         quarters = r'(?:три четверти|трех четверт(?:ей|ях|и)|тремя четвертями)'
-        if re.search(rf'{quarters}[^.!?]{{0,30}}\bукрыти|укрыти\w* (?:(?:на|в) )?{quarters}', normalized):
+        covered = re.search(rf'{quarters}[^.!?]{{0,30}}\bукрыти|укрыти\w* (?:(?:на|в) )?{quarters}', normalized) or re.search(r'на\s+три\s+четверти', normalized)
+        if covered:
             adjustments.append(5)
-        elif re.search(r'половинн\w* укрыти|частичн\w* укрыти', clause, re.I):
+        elif re.search(r'половинн\w* укрыти|частичн\w* укрыти|'
+                       r'наполовину\s+укр|част\w*\s+укр', normalized):
             adjustments.append(2)
     return max(adjustments, default=0)
 
@@ -602,5 +713,5 @@ def combat_turn(original, command, argument, roller=None):
 
 
 COMBAT_PROMPT = """
-У существ и NPC при вступлении в бой указывай threat и combat_profile:{style,resistances,abilities}. style: balanced/aggressive/defensive/caster. resistances: ключи physical/fire/cold/lightning/poison/arcane/radiant/shadow со значением resistant/immune/vulnerable. abilities: [{name,dice,element,cost,cooldown,hits,automatic}]. cost в мане, cooldown в раундах. Эти параметры проверяет сервер: сильный суммарный урон требует затрат маны и перезарядки, учитывается уровень героя или угроза существа. ability_cooldowns — оставшиеся боевые раунды, 0 означает готовность. Не объявляй применение недоступной способности. Для уже изученной способности героя можно передать такой же объект в abilities[].mechanics. При обычной атаке NPC объявляй имя атакующего и одну формулу, DC атаки по герою определит сервер. Результаты combat и rule_effect считай готовыми фактами. В combat.enemies перечислены участники текущего боя. Учитывай состояние каждого по его ID. После победы над одной целью не объявляй завершение, пока в списке есть active. Для подтверждённого бегства запиши status «сбежал» и дословную фразу о событии в world_entities. Сохрани HP беглеца.
+У существ и NPC при вступлении в бой указывай threat и combat_profile:{style,resistances,abilities}. style: balanced/aggressive/defensive/caster. resistances: ключи physical/fire/cold/lightning/poison/arcane/radiant/shadow со значением resistant/immune/vulnerable. abilities: [{name,dice,element,cost,cooldown,hits,automatic}]. cost в мане, cooldown в раундах. Эти параметры проверяет сервер: сильный суммарный урон требует затрат маны и перезарядки, учитывается уровень героя или угроза существа. ability_cooldowns — оставшиеся боевые раунды, 0 означает готовность. Не объявляй применение недоступной способности. Для уже изученной способности героя можно передать такой же объект в abilities[].mechanics. При обычной атаке NPC объявляй имя атакующего и одну формулу, DC атаки по герою определит сервер. При атаке героя по существу называй только формулу броска и не пиши свой DC: сложность — Защита цели, её подставит сервер и покажет в карточке проверки. Укрытие и положение цели описывай словами, поправку к Защите сервер применит сам. Результаты combat и rule_effect считай готовыми фактами. В combat.enemies перечислены участники текущего боя. Учитывай состояние каждого по его ID. После победы над одной целью не объявляй завершение, пока в списке есть active. Для подтверждённого бегства запиши status «сбежал» и дословную фразу о событии в world_entities. Сохрани HP беглеца.
 """
