@@ -84,6 +84,9 @@ class ScriptedProvider:
             return _dump(_stringify_numbers(delta))
         if self.archetype == "unknown-keys":
             return _dump({**delta, "bogus_key": 1})
+        if self.archetype == "irrelevant":
+            # Types are fine, keys are unknown to the engine: parses, applies nothing.
+            return _dump({"mana": 999, "mood": "насторожен"})
         if self.archetype == "trailing-comma":
             return _dump(delta)[:-1] + ",}" if delta else '{"hp":1,}'
         if self.archetype == "fenced":
@@ -116,6 +119,7 @@ SCRIPTED_ARCHETYPES = {
     "chatty": "JSON с пояснением перед ним (extract-путь это терпит)",
     "string-numbers": "числа строками: парсится, но в соло молча не применяется",
     "unknown-keys": "лишний ключ: соло применяет, co-op отбраковывает",
+    "irrelevant": "ключи вне движка: парсится, типы верные, не меняет ничего",
     "trailing-comma": "висячая запятая: JSON не парсится ни там, ни там",
     "truncated": "обрыв по max_tokens: ретрай и StateUnavailable",
     "no-inline": "нет блока [[STATE_DELTA]] в нарративе",

@@ -1,10 +1,11 @@
 """Server-side records of model usage for each game turn."""
 
+import math
 import os
 import secrets
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from flask import Response, current_app, render_template, request
@@ -15,6 +16,17 @@ def state_turn_id(header):
         return UUID(header).hex if header else uuid4().hex
     except ValueError:
         return uuid4().hex
+
+
+def percentile(values, q):
+    """Nearest-rank percentile (q in 0..100). No interpolation: n is small and this is honest."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = math.ceil(q / 100 * len(ordered)) - 1
+    return ordered[max(0, min(rank, len(ordered) - 1))]
 
 
 class TokenUsage:
@@ -30,16 +42,21 @@ class TokenUsage:
                     id INTEGER PRIMARY KEY, turn_id TEXT NOT NULL,
                     recorded_at TEXT NOT NULL, stage TEXT NOT NULL,
                     model TEXT NOT NULL, input_tokens INTEGER,
-                    output_tokens INTEGER, total_tokens INTEGER
+                    output_tokens INTEGER, total_tokens INTEGER, latency_ms INTEGER
                 )
             """)
+            # Existing databases predate latency tracking; add it in place.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(model_usage)")}
+            if "latency_ms" not in columns:
+                db.execute("ALTER TABLE model_usage ADD COLUMN latency_ms INTEGER")
             db.execute("CREATE INDEX IF NOT EXISTS usage_turn_idx ON model_usage (turn_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS usage_time_idx ON model_usage (recorded_at)")
         except sqlite3.Error:
             db.close()
             raise
         return db
 
-    def record(self, turn_id, stage, model, usage):
+    def record(self, turn_id, stage, model, usage, latency_ms=None):
         counts = tuple(getattr(usage, field, None) for field in
                        ("prompt_tokens", "completion_tokens", "total_tokens"))
         if not all(isinstance(value, int) and value >= 0 for value in counts):
@@ -48,12 +65,34 @@ class TokenUsage:
             with closing(self._connect()) as db, db:
                 db.execute("""
                     INSERT INTO model_usage
-                      (turn_id, recorded_at, stage, model, input_tokens, output_tokens, total_tokens)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                      (turn_id, recorded_at, stage, model, input_tokens, output_tokens,
+                       total_tokens, latency_ms)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, (turn_id, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                      stage, model, *counts))
+                      stage, model, *counts, latency_ms))
         except sqlite3.Error:
             current_app.logger.exception("Не удалось записать расход токенов")
+
+    def latency_summary(self, days=7, limit=20_000):
+        """p50/p95 per stage. The average hides the tail, and the tail is what players feel."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            with closing(self._connect()) as db:
+                rows = db.execute("""
+                    SELECT stage, latency_ms FROM model_usage
+                    WHERE latency_ms IS NOT NULL AND recorded_at >= ?
+                    ORDER BY id DESC LIMIT ?
+                """, (cutoff, limit)).fetchall()
+        except sqlite3.Error:
+            current_app.logger.exception("Не удалось прочитать задержки")
+            return []
+        buckets = {}
+        for row in rows:
+            buckets.setdefault(row["stage"], []).append(row["latency_ms"])
+        return [{"stage": stage, "calls": len(values),
+                 "p50": percentile(values, 50), "p95": percentile(values, 95),
+                 "max": max(values)}
+                for stage, values in sorted(buckets.items())]
 
     def recent_turns(self, page):
         with closing(self._connect()) as db:
@@ -99,5 +138,6 @@ class TokenUsage:
         except sqlite3.Error:
             current_app.logger.exception("Не удалось прочитать расход токенов")
             return Response("Token usage temporarily unavailable", 503, headers)
-        return Response(render_template("token_usage.html", turns=turns, page=page, more=more),
+        return Response(render_template("token_usage.html", turns=turns, page=page, more=more,
+                                        latency=self.latency_summary()),
                         headers=headers)

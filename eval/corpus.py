@@ -20,6 +20,9 @@ class Scenario:
     expect: dict = field(default_factory=dict)   # dotted path in state -> expected value
     note: str = ""
     overrides: dict = field(default_factory=dict)  # state adjustments this turn starts from
+    # For turns recorded from real play we cannot know the "right" values, only which state
+    # keys the original delta moved. At least one of them must move again.
+    expect_changed: tuple = ()
 
 
 def base_state():
@@ -119,3 +122,33 @@ def get_path(state, path):
     for part in path.split("."):
         value = value.get(part) if isinstance(value, dict) else None
     return value
+
+
+def scenarios_from_journal(path, limit=200, min_reply=40):
+    """Real turns become scenarios.
+
+    Exact expectations are impossible here: another model may legitimately heal for 3 instead
+    of 4, or name a scene differently. What is checkable is whether the delta still *moves*
+    the same part of the state. So these scenarios judge effect, not values.
+    """
+    from engine.journal import read_entries
+    scenarios = []
+    for index, entry in enumerate(reversed(read_entries(path)), start=1):
+        if len(scenarios) >= limit:
+            break
+        action = (entry.get("action") or "").strip()
+        reply = (entry.get("reply") or "").strip()
+        delta = entry.get("delta")
+        effect = tuple(entry.get("effect") or ())
+        if not action or len(reply) < min_reply or not isinstance(delta, dict) or not effect:
+            continue
+        scenarios.append(Scenario(
+            id=f"log{index:03d}",
+            label=action[:48],
+            action=action,
+            reply=reply,
+            delta=delta,
+            expect_changed=effect,
+            note=f"в игре отвечала модель {entry.get('model')}, режим {entry.get('mode')}",
+        ))
+    return scenarios

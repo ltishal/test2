@@ -31,7 +31,11 @@ from engine.api_budget import ApiBudget, BudgetExceeded, estimated_units
 from engine.combat import adjust_damage, profile
 from engine.effects import control_restriction
 from engine.equipment import require_ammo
+from engine.turn_protocol import check_delta_types, validate_delta
 from engine.provider import ProviderConfigError, resolve_provider
+from copy import deepcopy
+
+from engine.journal import journal_from_env, meaningful_changes
 from engine.state import (
     DEFAULT_STATE, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable, _budgeted_dialogue,
     apply_state, message_event_id, normalize_note,
@@ -45,7 +49,7 @@ from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-12-13.world-alpha5.3.3"
+APP_REVISION = "2026-12-13.world-alpha5.4.0"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -172,6 +176,7 @@ def _saves_dir():
 SAVES_DIR = _saves_dir()
 TOKEN_USAGE = TokenUsage(SAVES_DIR / "token_usage.sqlite3")
 PARTIES = PartyStore(SAVES_DIR / "parties.sqlite3")
+JOURNAL = journal_from_env(SAVES_DIR)
 PARTIES.initialize()
 API_BUDGET = ApiBudget(SAVES_DIR / 'api_budget.sqlite3',
     global_calls=max(1,int(os.getenv('API_DAILY_CALLS','3000'))),
@@ -335,10 +340,12 @@ def _start_completion(messages, *, max_tokens=None, reasoning_effort=None, diag=
 
 def _measured_completion(turn_id, stage, **options):
     response = None
+    started = perf_counter()
     try:
         response = _paid_completion(**options)
         return response
     finally:
+        latency_ms = round((perf_counter() - started) * 1000) if response is not None else None
         usage = getattr(response, "usage", None)
         extra = options.get("extra_body") or {}
         limit = extra.get("max_completion_tokens") or options.get("max_tokens")
@@ -349,7 +356,7 @@ def _measured_completion(turn_id, stage, **options):
                                APP_REVISION, stage, options["model"], completion_tokens, limit, reasoning)
         if turn_id:
             model = getattr(response, "model", None) or options["model"]
-            TOKEN_USAGE.record(turn_id, stage, model, usage)
+            TOKEN_USAGE.record(turn_id, stage, model, usage, latency_ms=latency_ms)
 
 
 def _header_token(name, limit):
@@ -687,6 +694,14 @@ def _fetch_state_delta(turn_id, state_messages, is_setup):
             new_state = clean_json(state_choice.message.content or "")
             if not isinstance(new_state, dict):
                 raise ValueError("ожидался JSON-объект изменений")
+            # Solo used to return anything json.loads accepted. A wrong type
+            # ({"hp_delta": "-3"}) then failed apply_state's `type(...) is int` check and
+            # changed nothing while the turn reported success. Reject wrong types on known
+            # keys so the retry prompt gets a chance; leave unknown keys alone, because
+            # apply_state already ignores those per field and always has.
+            problems = check_delta_types(new_state)
+            if problems:
+                raise ValueError("дельта: " + "; ".join(problems[:3]))
             return new_state
         except ValueError as exc:
             app.logger.warning("Извлечение состояния: ход=%s попытка=%s причина=%s",
@@ -702,8 +717,60 @@ def _fetch_state_delta(turn_id, state_messages, is_setup):
 
 
 def extract_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None):
-    return apply_state(messages, current_state, turn_id, result, inline_delta=inline_delta,
-                       fetch_delta=_fetch_state_delta)
+    captured = {}
+
+    def _capturing_fetch(state_turn_id, state_messages, is_setup):
+        delta = _fetch_state_delta(state_turn_id, state_messages, is_setup)
+        captured["delta"] = delta
+        return delta
+
+    updated = apply_state(messages, current_state, turn_id, result, inline_delta=inline_delta,
+                          fetch_delta=_capturing_fetch)
+    _journal_turn(messages, current_state, updated, turn_id,
+                  inline_delta if inline_delta is not None else captured.get("delta"),
+                  inline_mode=inline_delta is not None)
+    return updated
+
+
+def _delta_effect(messages, before, after, delta):
+    """(state keys the delta actually moved, whether it moved nothing).
+
+    apply_state is deterministic, so replaying the same turn with an empty delta yields the
+    state this turn would have had if the model had said nothing. Whatever differs from that
+    baseline is the delta's real effect; anything identical means the output was wasted.
+    On any doubt we claim nothing.
+    """
+    if not delta:
+        return [], False
+    try:
+        baseline = apply_state(deepcopy(messages), deepcopy(before), None, None,
+                               inline_delta={}, fetch_delta=lambda *_a: {})
+    except Exception:                    # noqa: BLE001
+        return [], False
+    if baseline == after:
+        return [], True
+    return sorted(key for key in set(after) | set(baseline)
+                  if after.get(key) != baseline.get(key)), False
+
+
+def _journal_turn(messages, before, after, turn_id, delta, inline_mode=False):
+    """Record the real turn for the eval. Never raises: the player's turn matters more."""
+    if JOURNAL is None:
+        return
+    try:
+        action = messages[-2].get("content", "") if len(messages) > 1 else ""
+        reply = messages[-1].get("content", "") if messages else ""
+        effect, silent = _delta_effect(messages, before, after, delta)
+        JOURNAL.record(
+            turn_id=turn_id or "",
+            mode="inline" if inline_mode else "extract",
+            action=action, reply=reply, delta=delta,
+            changed=meaningful_changes(before, after),
+            effect=effect, silent=silent,
+            model=MODEL, provider=PROVIDER, party_id=None,
+        )
+    except Exception:                    # noqa: BLE001 - logging must not break the turn
+        app.logger.exception("Журнал ходов: не удалось записать ход")
 
 
 # ─── Сохранения ────────────────────────────────────────────────────────────

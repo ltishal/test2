@@ -51,6 +51,39 @@ def validate_delta(value):
     return cleaned
 
 
+def check_delta_types(value):
+    """Type problems with KNOWN keys only, for the solo extraction path.
+
+    validate_delta rejects the whole envelope, unknown keys included, which is right for the
+    inline block. The extraction path feeds apply_state, which already ignores unknown keys
+    per field and sanitises bad effect payloads — rejecting those outright would turn a
+    tolerated answer into a failed turn. What must not pass is a known key with the wrong
+    type: {"hp_delta": "-3"} parses as JSON, fails apply_state's `type(...) is int` check and
+    changes nothing, so the turn looks successful while the damage never lands.
+    """
+    if not isinstance(value, dict):
+        return ["ожидался объект"]
+    problems = []
+    for key, val in value.items():
+        if key in IGNORED:
+            continue
+        if key in OBJECTS:
+            ok, expected = isinstance(val, dict), "объект"
+        elif key in ARRAYS:
+            ok, expected = isinstance(val, list), "массив"
+        elif key in STRINGS:
+            ok, expected = isinstance(val, str), "строка"
+        elif key in INTS:
+            ok, expected = type(val) is int, "целое число"
+        elif key == 'restrained':
+            ok, expected = type(val) is bool, "true/false"
+        else:
+            continue
+        if not ok:
+            problems.append(f"{key}: ожидался {expected}, получено {type(val).__name__}")
+    return problems
+
+
 class DeltaStream:
     """Incrementally hide a trailing metadata block, even across chunk boundaries."""
     def __init__(self):

@@ -67,8 +67,9 @@ class CorpusExpectationsTest(unittest.TestCase):
         """If this fails, the corpus is measuring something the engine never applies."""
         for scenario in SCENARIOS:
             with self.subTest(scenario=scenario.id):
+                before = scenario_state(scenario)
                 state = self.apply(scenario, scenario.delta)
-                self.assertEqual(_compare(state, scenario.expect), {}, scenario.id)
+                self.assertEqual(_compare(before, state, scenario), {}, scenario.id)
 
     def test_wrong_delta_fails_at_least_one_expectation(self):
         """A scenario whose expectations pass even with a wrong delta measures nothing."""
@@ -76,8 +77,22 @@ class CorpusExpectationsTest(unittest.TestCase):
             if not scenario.expect or scenario.id == "noop":
                 continue
             with self.subTest(scenario=scenario.id):
+                before = scenario_state(scenario)
                 state = self.apply(scenario, {})
-                self.assertNotEqual(_compare(state, scenario.expect), {}, scenario.id)
+                self.assertNotEqual(_compare(before, state, scenario), {}, scenario.id)
+
+    def test_effect_expectation_fails_when_nothing_moves(self):
+        """Journal scenarios judge effect: a delta that moves nothing must not pass."""
+        from eval.corpus import Scenario
+        scenario = Scenario(id="e", label="e", action="Иду.",
+                            reply="Удар приходится в плечо, и ты отступаешь.",
+                            delta={"hp_delta": -3, "hp_event": "Удар приходится в плечо"},
+                            expect_changed=("hp",))
+        before = scenario_state(scenario)
+        self.assertEqual(_compare(before, before, scenario).get("effect"),
+                         {"want": ["hp"], "got": []})
+        moved = self.apply(scenario, {"hp_delta": -3, "hp_event": "Удар приходится в плечо"})
+        self.assertEqual(_compare(before, moved, scenario), {})
 
 
 class ScriptedArchetypeTest(unittest.TestCase):
@@ -92,9 +107,22 @@ class ScriptedArchetypeTest(unittest.TestCase):
                     self.assertTrue(rec["protocol_ok"], rec["error"])
                     self.assertTrue(rec["applied_ok"], rec["mismatch"])
 
-    def test_string_numbers_are_a_silent_failure_in_solo(self):
-        """Parses fine, changes nothing — the exact case that looks like a working turn."""
-        rec = measure_extract(self.by_id("damage"), make_scripted("string-numbers", self.by_id("damage")), "x")
+    def test_stringified_numbers_are_now_a_loud_failure_in_solo(self):
+        """Before alpha 5.4 this parsed and changed nothing. Now the retry prompt gets a go."""
+        scenario = self.by_id("damage")
+        rec = measure_extract(scenario, make_scripted("string-numbers", scenario), "x")
+        self.assertFalse(rec["applied_ok"])
+        self.assertFalse(rec["silent"], "тип проверяется, значит молчания быть не должно")
+        self.assertEqual(rec["attempts"], 2)
+
+    def test_irrelevant_keys_are_the_remaining_silent_case(self):
+        """Types are correct, keys mean nothing to the engine: parses, applies nothing.
+
+        This is why the report keeps a separate `silent` column — protocol success alone
+        would score this model 8/8.
+        """
+        scenario = self.by_id("damage")
+        rec = measure_extract(scenario, make_scripted("irrelevant", scenario), "x")
         self.assertTrue(rec["protocol_ok"])
         self.assertFalse(rec["applied_ok"])
         self.assertTrue(rec["silent"])

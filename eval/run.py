@@ -16,9 +16,9 @@ from copy import deepcopy
 from pathlib import Path
 
 from engine.state import StateUnavailable, apply_state
-from engine.turn_protocol import DeltaStream
+from engine.turn_protocol import DeltaStream, check_delta_types
 
-from eval.corpus import SCENARIOS, get_path, scenario_state
+from eval.corpus import SCENARIOS, get_path, scenario_state, scenarios_from_journal
 from eval.providers import SCRIPTED_ARCHETYPES, OpenAIProvider, make_scripted
 
 # Mirrors app._fetch_state_delta: two attempts, first at 3200 completion tokens.
@@ -45,12 +45,17 @@ def _record(scenario, path, label):
             "prompt_tokens": None, "completion_tokens": None, "mismatch": {}}
 
 
-def _compare(state, expect):
+def _compare(before, after, scenario):
+    """Exact expectations where we know the answer, effect expectations where we do not."""
     bad = {}
-    for path, want in expect.items():
-        got = get_path(state, path)
+    for path, want in scenario.expect.items():
+        got = get_path(after, path)
         if got != want:
             bad[path] = {"want": want, "got": got}
+    if scenario.expect_changed:
+        moved = [key for key in scenario.expect_changed if before.get(key) != after.get(key)]
+        if not moved:
+            bad["effect"] = {"want": sorted(scenario.expect_changed), "got": []}
     return bad
 
 
@@ -76,6 +81,10 @@ def measure_extract(scenario, provider, label):
                 data = parse_json_payload(reply.text)
                 if not isinstance(data, dict):
                     raise ValueError("не объект")
+                # Mirror production: wrong types on known keys are retried, not applied.
+                problems = check_delta_types(data)
+                if problems:
+                    raise ValueError("типы: " + "; ".join(problems[:2]))
                 rec["protocol_ok"] = True
                 return data
             except (ValueError, json.JSONDecodeError) as exc:
@@ -85,15 +94,16 @@ def measure_extract(scenario, provider, label):
 
     messages = [{"role": "user", "content": scenario.action},
                 {"role": "assistant", "content": scenario.reply}]
+    start = scenario_state(scenario)
     try:
-        state = apply_state(messages, scenario_state(scenario), "eval", None, fetch_delta=fetch)
+        state = apply_state(messages, deepcopy(start), "eval", None, fetch_delta=fetch)
     except StateUnavailable as exc:
         rec["error"] = rec["error"] or str(exc)
         return rec
     except Exception as exc:                      # noqa: BLE001 - a crash is a finding
         rec["error"] = f"{type(exc).__name__}: {exc}"
         return rec
-    rec["mismatch"] = _compare(state, scenario.expect)
+    rec["mismatch"] = _compare(start, state, scenario)
     rec["applied_ok"] = not rec["mismatch"]
     rec["silent"] = rec["protocol_ok"] and not rec["applied_ok"]
     return rec
@@ -148,11 +158,12 @@ def measure_inline(scenario, provider, label):
         rec["fallback_to_extract"] = True
         return rec
 
+    start = scenario_state(scenario)
     try:
         state = apply_state(
             [{"role": "user", "content": scenario.action},
              {"role": "assistant", "content": reply.text}],
-            scenario_state(scenario), "eval", None, inline_delta=delta,
+            deepcopy(start), "eval", None, inline_delta=delta,
             fetch_delta=lambda *a: (_ for _ in ()).throw(AssertionError("fetch не должен вызываться")),
         )
     except StateUnavailable as exc:
@@ -161,15 +172,15 @@ def measure_inline(scenario, provider, label):
     except Exception as exc:                      # noqa: BLE001
         rec["error"] = f"{type(exc).__name__}: {exc}"
         return rec
-    rec["mismatch"] = _compare(state, scenario.expect)
+    rec["mismatch"] = _compare(start, state, scenario)
     rec["applied_ok"] = not rec["mismatch"]
     rec["silent"] = rec["protocol_ok"] and not rec["applied_ok"]
     return rec
 
 
-def run(provider_factory, label, paths, only=None):
+def run(scenarios, provider_factory, label, paths, only=None):
     rows = []
-    for scenario in SCENARIOS:
+    for scenario in scenarios:
         if only and scenario.id not in only:
             continue
         for path in paths:
@@ -229,17 +240,29 @@ def main(argv=None):
     ap.add_argument("--only", default="")
     ap.add_argument("--archetypes", default=",".join(SCRIPTED_ARCHETYPES))
     ap.add_argument("--out", default="")
+    ap.add_argument("--from-log", default="",
+                    help="брать ходы из журнала реальной игры (saves/turns.jsonl)")
+    ap.add_argument("--log-limit", type=int, default=200)
     args = ap.parse_args(argv)
 
     paths = [p.strip() for p in args.paths.split(",") if p.strip()]
     only = {s.strip() for s in args.only.split(",") if s.strip()} or None
 
+    scenarios = SCENARIOS
+    if args.from_log:
+        scenarios = scenarios_from_journal(args.from_log, limit=args.log_limit)
+        if not scenarios:
+            ap.error(f"в журнале {args.from_log!r} нет пригодных ходов "
+                     f"(нужны действие, ответ мастера и непустой эффект дельты)")
+        print(f"# ходов из журнала: {len(scenarios)}\n")
+
     if args.provider == "scripted":
         note = ("Офлайн-прогон на scripted-провайдере: проверяет сам харнесс и показывает, "
-                "как выглядит каждая поломка. Цифры НЕ описывают ни одну реальную модель.")
+                "как выглядит каждая поломка. Цифры НЕ описывают ни одну реальную модель."
+                + (" Ходы взяты из журнала реальной игры." if args.from_log else ""))
         blocks, all_rows, all_summary = [], [], {}
         for archetype in [a.strip() for a in args.archetypes.split(",") if a.strip()]:
-            rows = run(lambda sc, a=archetype: make_scripted(a, sc), archetype, paths, only)
+            rows = run(scenarios, lambda sc, a=archetype: make_scripted(a, sc), archetype, paths, only)
             summary = summarise(rows, paths)
             blocks.append(render(rows, summary, f"alpha — архетип `{archetype}`",
                                  f"{SCRIPTED_ARCHETYPES.get(archetype, '')}\n\n{note}"))
@@ -253,8 +276,10 @@ def main(argv=None):
             ap.error("для --provider openai нужны --model и --api-key")
         note = (f"Реальный прогон: модель `{args.model}`"
                 f"{', endpoint ' + args.base_url if args.base_url else ''}. "
-                "Токены и задержки измерены по факту.")
-        rows = run(lambda sc: OpenAIProvider(args.model, args.api_key, args.base_url),
+                "Токены и задержки измерены по факту."
+                + (" Ходы взяты из реальной игры: ожидается эффект дельты, а не точные значения."
+                   if args.from_log else ""))
+        rows = run(scenarios, lambda sc: OpenAIProvider(args.model, args.api_key, args.base_url),
                    args.model, paths, only)
         text = render(rows, summarise(rows, paths), f"eval — {args.model}", note)
         payload = {"provider": "openai", "model": args.model, "rows": rows}

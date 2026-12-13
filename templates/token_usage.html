@@ -29,6 +29,30 @@
     <h1>Расход токенов за ход</h1>
     <p>Один ход может включать ответ мастера, обновление листа и свёртку истории. Итог учитывает все вызовы, по которым провайдер вернул данные.</p>
     {% set labels = {"chat": "Ответ мастера", "state": "Обновление листа", "summary": "Свёртка истории"} %}
+    {% if latency %}
+    <h2 style="color:#efcd85;font:600 20px Georgia,serif;margin:32px 0 10px">Задержка модели за 7 дней</h2>
+    <p>p50 — половина запросов быстрее этого значения. p95 — хвост: именно он превращается в ожидание у игрока.</p>
+    <div class="table-wrap" role="region" aria-label="Задержка по этапам" tabindex="0">
+      <table>
+        <thead>
+          <tr><th scope="col">Этап</th><th scope="col" class="number">Вызовов</th>
+              <th scope="col" class="number">p50</th><th scope="col" class="number">p95</th>
+              <th scope="col" class="number">макс</th></tr>
+        </thead>
+        <tbody>
+        {% for row in latency %}
+          <tr>
+            <td>{{ labels.get(row.stage, row.stage) }}</td>
+            <td class="number">{{ row.calls }}</td>
+            <td class="number">{{ row.p50 }} мс</td>
+            <td class="number">{{ row.p95 }} мс</td>
+            <td class="number">{{ row.max }} мс</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
     {% if turns %}
     <div class="table-wrap" role="region" aria-label="Таблица расхода токенов" tabindex="0">
       <table>
