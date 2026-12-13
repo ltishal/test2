@@ -36,6 +36,7 @@ from engine.provider import ProviderConfigError, resolve_provider
 from copy import deepcopy
 
 from engine.journal import journal_from_env, meaningful_changes
+from journal_admin import journal_view
 from engine.state import (
     DEFAULT_STATE, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable, _budgeted_dialogue,
     apply_state, message_event_id, normalize_note,
@@ -49,7 +50,7 @@ from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-12-13.world-alpha5.4.0"
+APP_REVISION = "2026-12-13.world-alpha5.4.1"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -194,6 +195,8 @@ def _paid_completion(**options):
     return client.chat.completions.create(**options)
 
 app.add_url_rule("/admin/tokens", view_func=TOKEN_USAGE.dashboard)
+# Turns have to be able to leave the server, or the eval corpus stays a theory forever.
+app.add_url_rule("/admin/journal", view_func=journal_view(JOURNAL))
 
 # ─── Лимит параллельных обращений к модели ────────────────────────────────
 # Живёт в памяти процесса: держите РОВНО ОДИН воркер gunicorn,

@@ -1,4 +1,5 @@
 """Alpha 5.4: turn journal, solo delta validation, latency percentiles, smoke test, log corpus."""
+import base64
 import importlib
 import json
 import os
@@ -355,3 +356,90 @@ class SmokeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JournalAdminTest(unittest.TestCase):
+    """The journal had no way off the server; this is the way out."""
+
+    def setUp(self):
+        from flask import Flask
+        from journal_admin import journal_view
+        self.dir = Path(tempfile.mkdtemp(prefix="jadmin-"))
+        self.path = self.dir / "turns.jsonl"
+        self.app = Flask(__name__)
+        self.app.add_url_rule("/admin/journal", view_func=journal_view(TurnJournal(self.path)))
+        self.client = self.app.test_client()
+        self.auth = {"Authorization": "Basic " + base64.b64encode(b"admin:pw").decode()}
+
+    def write(self, entries):
+        self.path.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries),
+                             encoding="utf-8")
+
+    def test_no_password_configured_returns_404(self):
+        """An unset password must hide the route, not offer a login prompt."""
+        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": ""}):
+            self.assertEqual(self.client.get("/admin/journal").status_code, 404)
+
+    def test_wrong_password_returns_401(self):
+        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "pw"}):
+            response = self.client.get("/admin/journal",
+                                       headers={"Authorization": "Basic " +
+                                                base64.b64encode(b"admin:wrong").decode()})
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("WWW-Authenticate", response.headers)
+
+    def test_downloads_ndjson(self):
+        self.write([{"ts": "2026-12-13T10:00:00Z", "turn_id": "t1", "action": "Иду",
+                     "model": "m", "mode": "extract", "effect": ["hp"], "silent": False}])
+        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "pw"}):
+            response = self.client.get("/admin/journal", headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("ndjson", response.headers["Content-Type"])
+        self.assertIn("attachment", response.headers["Content-Disposition"])
+        self.assertIn(b'"turn_id": "t1"', response.data)
+
+    def test_summary_counts_without_downloading(self):
+        self.write([
+            {"ts": "2026-12-13T10:00:00Z", "turn_id": "t1", "model": "m", "mode": "extract",
+             "effect": ["hp"], "silent": False},
+            {"ts": "2026-12-13T10:01:00Z", "turn_id": "t2", "model": "m", "mode": "extract",
+             "effect": [], "silent": True},
+        ])
+        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "pw"}):
+            response = self.client.get("/admin/journal?summary=1", headers=self.auth)
+        payload = json.loads(response.get_data(as_text=True))
+        self.assertEqual(payload["turns"], 2)
+        self.assertEqual(payload["silent"], 1)
+        self.assertEqual(payload["with_effect"], 1)
+        self.assertEqual(payload["models"], {"m": 2})
+
+    def test_empty_journal_explains_itself(self):
+        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "pw"}):
+            response = self.client.get("/admin/journal", headers=self.auth)
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("5.4", response.get_data(as_text=True))
+
+    def test_rotated_part_is_reachable(self):
+        rotated = Path(str(self.path) + ".1")
+        rotated.write_text(json.dumps({"turn_id": "old", "model": "m"}, ensure_ascii=False) + "\n",
+                           encoding="utf-8")
+        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "pw"}):
+            response = self.client.get("/admin/journal?part=1", headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'"old"', response.data)
+
+    def test_disabled_journal_returns_404_with_reason(self):
+        from flask import Flask
+        from journal_admin import journal_view
+        app = Flask(__name__)
+        app.add_url_rule("/admin/journal", view_func=journal_view(None))
+        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "pw"}):
+            response = app.test_client().get("/admin/journal", headers=self.auth)
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("выключен", response.get_data(as_text=True))
+
+    def test_broken_lines_do_not_break_the_summary(self):
+        self.path.write_text('{"turn_id": "ok"}\n{битый\n', encoding="utf-8")
+        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "pw"}):
+            response = self.client.get("/admin/journal?summary=1", headers=self.auth)
+        self.assertEqual(json.loads(response.get_data(as_text=True))["turns"], 1)
