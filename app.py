@@ -31,6 +31,7 @@ from engine.api_budget import ApiBudget, BudgetExceeded, estimated_units
 from engine.combat import adjust_damage, profile
 from engine.effects import control_restriction
 from engine.equipment import require_ammo
+from engine.provider import ProviderConfigError, resolve_provider
 from engine.state import (
     DEFAULT_STATE, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable, _budgeted_dialogue,
     apply_state, message_event_id, normalize_note,
@@ -44,7 +45,7 @@ from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-12-13.world-alpha5.3.2"
+APP_REVISION = "2026-12-13.world-alpha5.3.3"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -75,12 +76,19 @@ if hasattr(app,"config"):
     app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
 
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "300"))
-YANDEX_API_KEY = (os.getenv("YANDEX_API_KEY") or "").strip()
-YANDEX_FOLDER_ID = (os.getenv("YANDEX_FOLDER_ID") or "").strip()
-USE_YANDEX = bool(YANDEX_API_KEY)
-PROVIDER = "Yandex AI Studio" if USE_YANDEX else "OpenAI-compatible"
-KEY_VARIABLE = "YANDEX_API_KEY" if USE_YANDEX else "OPENAI_API_KEY"
-MODEL_VARIABLE = "YANDEX_MODEL" if USE_YANDEX else "OPENAI_MODEL"
+try:
+    PROVIDER_CONFIG = resolve_provider(os.environ)
+except ProviderConfigError as exc:
+    raise SystemExit(str(exc)) from exc
+
+USE_YANDEX = PROVIDER_CONFIG.uses_yandex
+YANDEX_FOLDER_ID = PROVIDER_CONFIG.folder_id
+BASE_URL = PROVIDER_CONFIG.base_url
+API_KEY = PROVIDER_CONFIG.api_key
+MODEL = PROVIDER_CONFIG.model
+PROVIDER = PROVIDER_CONFIG.label
+KEY_VARIABLE = PROVIDER_CONFIG.key_variable
+MODEL_VARIABLE = PROVIDER_CONFIG.model_variable
 
 
 def _model_id(value):
@@ -91,23 +99,10 @@ def _model_id(value):
 
 client_options = {"timeout": LLM_TIMEOUT, "max_retries": 0}
 if USE_YANDEX:
-    if not YANDEX_FOLDER_ID:
-        raise SystemExit("Для Yandex AI Studio задайте YANDEX_FOLDER_ID в Railway Variables.")
-    BASE_URL = "https://ai.api.cloud.yandex.net/v1"
-    API_KEY = YANDEX_API_KEY
-    MODEL = _model_id((os.getenv("YANDEX_MODEL") or "").strip() or "deepseek-v4.1-flash")
     client_options["project"] = YANDEX_FOLDER_ID
-else:
-    BASE_URL = (os.getenv("OPENAI_BASE_URL") or "").strip() or None
-    API_KEY = (os.getenv("OPENAI_API_KEY") or "").strip()
-    MODEL = (os.getenv("OPENAI_MODEL") or "").strip() or "gpt-4o-mini"
-    if not API_KEY and BASE_URL:
-        API_KEY = "ollama"
-    if not API_KEY:
-        raise SystemExit(
-            "В Railway Variables задайте YANDEX_API_KEY и YANDEX_FOLDER_ID для Yandex AI Studio "
-            "или OPENAI_API_KEY для OpenAI."
-        )
+
+if PROVIDER_CONFIG.note:
+    print(f"[provider] {PROVIDER_CONFIG.note}", flush=True)
 
 client = OpenAI(api_key=API_KEY, base_url=BASE_URL, **client_options)
 ROLL_SIGNER = URLSafeSerializer(os.getenv("ROLL_SIGNING_KEY") or API_KEY, salt="rpg-dice-v1")
@@ -786,6 +781,8 @@ def api_health():
         "presence_penalty": PRES_PENALTY,
         "provider": PROVIDER,
         "model": MODEL,
+        "provider_selected_by": PROVIDER_CONFIG.source,
+        "provider_note": PROVIDER_CONFIG.note or None,
         "extract_model": EXTRACT_MODEL,
         "summary_model": SUMMARY_MODEL,
         "base_url_configured": bool(BASE_URL),
@@ -808,6 +805,8 @@ def api_diag():
     result = {
         "provider": PROVIDER,
         "model": MODEL,
+        "provider_selected_by": PROVIDER_CONFIG.source,
+        "provider_note": PROVIDER_CONFIG.note or None,
         "extract_model": EXTRACT_MODEL,
         "summary_model": SUMMARY_MODEL,
         "narration_reasoning": _REASONING_STATE["fix"] if _REASONING_STATE["fix"] is not None else CHAT_REASONING_EFFORT,

@@ -1,0 +1,2763 @@
+{
+  "provider": "scripted",
+  "paths": [
+    "extract",
+    "inline"
+  ],
+  "archetypes": {
+    "strict": "корректный ответ: валидный JSON и блок протокола",
+    "fenced": "JSON в ```json-обёртке (extract-путь это терпит)",
+    "chatty": "JSON с пояснением перед ним (extract-путь это терпит)",
+    "string-numbers": "числа строками: парсится, но в соло молча не применяется",
+    "unknown-keys": "лишний ключ: соло применяет, co-op отбраковывает",
+    "trailing-comma": "висячая запятая: JSON не парсится ни там, ни там",
+    "truncated": "обрыв по max_tokens: ретрай и StateUnavailable",
+    "no-inline": "нет блока [[STATE_DELTA]] в нарративе"
+  },
+  "summary": {
+    "strict": {
+      "extract": {
+        "turns": 8,
+        "protocol_ok": 8,
+        "applied_ok": 8,
+        "silent": 0,
+        "failed": 0,
+        "fallback": 0,
+        "extract_calls": 8
+      },
+      "inline": {
+        "turns": 8,
+        "protocol_ok": 8,
+        "applied_ok": 8,
+        "silent": 0,
+        "failed": 0,
+        "fallback": 0,
+        "extract_calls": 8
+      }
+    },
+    "fenced": {
+      "extract": {
+        "turns": 8,
+        "protocol_ok": 8,
+        "applied_ok": 8,
+        "silent": 0,
+        "failed": 0,
+        "fallback": 0,
+        "extract_calls": 8
+      },
+      "inline": {
+        "turns": 8,
+        "protocol_ok": 0,
+        "applied_ok": 0,
+        "silent": 0,
+        "failed": 8,
+        "fallback": 8,
+        "extract_calls": 8
+      }
+    },
+    "chatty": {
+      "extract": {
+        "turns": 8,
+        "protocol_ok": 8,
+        "applied_ok": 8,
+        "silent": 0,
+        "failed": 0,
+        "fallback": 0,
+        "extract_calls": 8
+      },
+      "inline": {
+        "turns": 8,
+        "protocol_ok": 0,
+        "applied_ok": 0,
+        "silent": 0,
+        "failed": 8,
+        "fallback": 8,
+        "extract_calls": 8
+      }
+    },
+    "string-numbers": {
+      "extract": {
+        "turns": 8,
+        "protocol_ok": 8,
+        "applied_ok": 5,
+        "silent": 3,
+        "failed": 3,
+        "fallback": 0,
+        "extract_calls": 8
+      },
+      "inline": {
+        "turns": 8,
+        "protocol_ok": 6,
+        "applied_ok": 5,
+        "silent": 1,
+        "failed": 3,
+        "fallback": 2,
+        "extract_calls": 8
+      }
+    },
+    "unknown-keys": {
+      "extract": {
+        "turns": 8,
+        "protocol_ok": 8,
+        "applied_ok": 8,
+        "silent": 0,
+        "failed": 0,
+        "fallback": 0,
+        "extract_calls": 8
+      },
+      "inline": {
+        "turns": 8,
+        "protocol_ok": 0,
+        "applied_ok": 0,
+        "silent": 0,
+        "failed": 8,
+        "fallback": 8,
+        "extract_calls": 8
+      }
+    },
+    "trailing-comma": {
+      "extract": {
+        "turns": 8,
+        "protocol_ok": 0,
+        "applied_ok": 0,
+        "silent": 0,
+        "failed": 8,
+        "fallback": 0,
+        "extract_calls": 16
+      },
+      "inline": {
+        "turns": 8,
+        "protocol_ok": 0,
+        "applied_ok": 0,
+        "silent": 0,
+        "failed": 8,
+        "fallback": 8,
+        "extract_calls": 8
+      }
+    },
+    "truncated": {
+      "extract": {
+        "turns": 8,
+        "protocol_ok": 0,
+        "applied_ok": 0,
+        "silent": 0,
+        "failed": 8,
+        "fallback": 0,
+        "extract_calls": 16
+      },
+      "inline": {
+        "turns": 8,
+        "protocol_ok": 0,
+        "applied_ok": 0,
+        "silent": 0,
+        "failed": 8,
+        "fallback": 8,
+        "extract_calls": 8
+      }
+    },
+    "no-inline": {
+      "extract": {
+        "turns": 8,
+        "protocol_ok": 8,
+        "applied_ok": 8,
+        "silent": 0,
+        "failed": 0,
+        "fallback": 0,
+        "extract_calls": 8
+      },
+      "inline": {
+        "turns": 8,
+        "protocol_ok": 0,
+        "applied_ok": 0,
+        "silent": 0,
+        "failed": 8,
+        "fallback": 8,
+        "extract_calls": 8
+      }
+    }
+  },
+  "rows": [
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "extract",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 4.898770999716362
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "inline",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 6.885699000122258
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "extract",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7790839999870514
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "inline",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 1.3327669998943747
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "extract",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5934710002293286
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "inline",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 1.2155240001447964
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "extract",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.003309000225272
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "inline",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 1.137191999987408
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "extract",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.604811999892263
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "inline",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 1.054188999660255
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "extract",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7226809998428507
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "inline",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 1.1065280000366329
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "extract",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.813268000001699
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "inline",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 1.2133840000387863
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "extract",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.6409379998331133
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "inline",
+      "provider": "strict",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 0.8084549999693991
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "extract",
+      "provider": "fenced",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.8123570000861946
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "inline",
+      "provider": "fenced",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.18974199974763906
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "extract",
+      "provider": "fenced",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.656362999961857
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "inline",
+      "provider": "fenced",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.2123849999406957
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "extract",
+      "provider": "fenced",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5637160002152086
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "inline",
+      "provider": "fenced",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.20298200024626567
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "extract",
+      "provider": "fenced",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.8742350000829902
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "inline",
+      "provider": "fenced",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.2930900000137626
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "extract",
+      "provider": "fenced",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.9869450000223878
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "inline",
+      "provider": "fenced",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.24997799982884317
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "extract",
+      "provider": "fenced",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.9915180003190471
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "inline",
+      "provider": "fenced",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.17768900033843238
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "extract",
+      "provider": "fenced",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.9533850002299005
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "inline",
+      "provider": "fenced",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.25435299994569505
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "extract",
+      "provider": "fenced",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.68525699998645
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "inline",
+      "provider": "fenced",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.1834549998420698
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "extract",
+      "provider": "chatty",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7754000002933026
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "inline",
+      "provider": "chatty",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.17937400025402894
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "extract",
+      "provider": "chatty",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.853168000048754
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "inline",
+      "provider": "chatty",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.2009260001614166
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "extract",
+      "provider": "chatty",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7155660000535136
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "inline",
+      "provider": "chatty",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.19149199988532928
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "extract",
+      "provider": "chatty",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.8078489995568816
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "inline",
+      "provider": "chatty",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.18950100002257386
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "extract",
+      "provider": "chatty",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7723319999968226
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "inline",
+      "provider": "chatty",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.23436300034518354
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "extract",
+      "provider": "chatty",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.4110899996921944
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "inline",
+      "provider": "chatty",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.25451500005146954
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "extract",
+      "provider": "chatty",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.8842660001610056
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "inline",
+      "provider": "chatty",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.47030700034156325
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "extract",
+      "provider": "chatty",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.1377890000403568
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "inline",
+      "provider": "chatty",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.49151100029121153
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "extract",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": false,
+      "silent": true,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {
+        "hp": {
+          "want": 9,
+          "got": 12
+        }
+      },
+      "wall_ms": 2.3247359999913897
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "inline",
+      "provider": "string-numbers",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.5809540002701397
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "extract",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": false,
+      "silent": true,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {
+        "hp": {
+          "want": 12,
+          "got": 9
+        }
+      },
+      "wall_ms": 1.8275039997206477
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "inline",
+      "provider": "string-numbers",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.42774899975484004
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "extract",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": false,
+      "silent": true,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {
+        "world_minute": {
+          "want": 495,
+          "got": 480
+        }
+      },
+      "wall_ms": 0.9186530000988569
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "inline",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": false,
+      "silent": true,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {
+        "world_minute": {
+          "want": 495,
+          "got": 480
+        }
+      },
+      "block_found": true,
+      "wall_ms": 3.371548999894003
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "extract",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.3983860003463633
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "inline",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 3.1249960002242005
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "extract",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.8776769998112286
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "inline",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 2.22481799983143
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "extract",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 2.053702000011981
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "inline",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 3.3122820000244246
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "extract",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.7538600000079896
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "inline",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 2.68723300041529
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "extract",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.4166219998514862
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "inline",
+      "provider": "string-numbers",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "wall_ms": 1.9707149999703688
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "extract",
+      "provider": "unknown-keys",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.5901380002105725
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "inline",
+      "provider": "unknown-keys",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.40934400021797046
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "extract",
+      "provider": "unknown-keys",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.9727590001821227
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "inline",
+      "provider": "unknown-keys",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.5301389996930084
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "extract",
+      "provider": "unknown-keys",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.8042950000562996
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "inline",
+      "provider": "unknown-keys",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.47443599987673224
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "extract",
+      "provider": "unknown-keys",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.530102000288025
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "inline",
+      "provider": "unknown-keys",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.2792309996948461
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "extract",
+      "provider": "unknown-keys",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.4703460001328494
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "inline",
+      "provider": "unknown-keys",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.5107529996166704
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "extract",
+      "provider": "unknown-keys",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 2.020663000166678
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "inline",
+      "provider": "unknown-keys",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.44968900010644575
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "extract",
+      "provider": "unknown-keys",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.9693999997798528
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "inline",
+      "provider": "unknown-keys",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.5088989996693272
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "extract",
+      "provider": "unknown-keys",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 1.149442000041745
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "inline",
+      "provider": "unknown-keys",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.3389980001884396
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "extract",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "JSONDecodeError: Illegal trailing comma before end of object: line 1 column 55 (char 54)",
+      "attempts": 2,
+      "finish_reasons": [
+        "stop",
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7292440000128408
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "inline",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.47791099996175035
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "extract",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "JSONDecodeError: Illegal trailing comma before end of object: line 1 column 63 (char 62)",
+      "attempts": 2,
+      "finish_reasons": [
+        "stop",
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5271969998830173
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "inline",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.45775900025546434
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "extract",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "JSONDecodeError: Illegal trailing comma before end of object: line 1 column 71 (char 70)",
+      "attempts": 2,
+      "finish_reasons": [
+        "stop",
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.6028510001669929
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "inline",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.5189069997868501
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "extract",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "JSONDecodeError: Illegal trailing comma before end of object: line 1 column 42 (char 41)",
+      "attempts": 2,
+      "finish_reasons": [
+        "stop",
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5749150000156078
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "inline",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.3589990001273691
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "extract",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "JSONDecodeError: Illegal trailing comma before end of object: line 1 column 56 (char 55)",
+      "attempts": 2,
+      "finish_reasons": [
+        "stop",
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5511260001185292
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "inline",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.3788450003412436
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "extract",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "JSONDecodeError: Illegal trailing comma before end of object: line 1 column 35 (char 34)",
+      "attempts": 2,
+      "finish_reasons": [
+        "stop",
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.601829000061116
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "inline",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.4021609997835185
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "extract",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "JSONDecodeError: Illegal trailing comma before end of object: line 1 column 71 (char 70)",
+      "attempts": 2,
+      "finish_reasons": [
+        "stop",
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5044210001869942
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "inline",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.3014089998032432
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "extract",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "JSONDecodeError: Illegal trailing comma before end of object: line 1 column 8 (char 7)",
+      "attempts": 2,
+      "finish_reasons": [
+        "stop",
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.4234199996062671
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "inline",
+      "provider": "trailing-comma",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.37671900008717785
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "extract",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "ValueError: обрезано по лимиту",
+      "attempts": 2,
+      "finish_reasons": [
+        "length",
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.48105899986694567
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "inline",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.387376000162476
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "extract",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "ValueError: обрезано по лимиту",
+      "attempts": 2,
+      "finish_reasons": [
+        "length",
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.4237299999658717
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "inline",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.4057820001435175
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "extract",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "ValueError: обрезано по лимиту",
+      "attempts": 2,
+      "finish_reasons": [
+        "length",
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5059260001871735
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "inline",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.5003569999644242
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "extract",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "ValueError: обрезано по лимиту",
+      "attempts": 2,
+      "finish_reasons": [
+        "length",
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.6086070002311317
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "inline",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.4015340000478318
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "extract",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "ValueError: обрезано по лимиту",
+      "attempts": 2,
+      "finish_reasons": [
+        "length",
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5036319998907857
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "inline",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.6129560001681966
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "extract",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "ValueError: обрезано по лимиту",
+      "attempts": 2,
+      "finish_reasons": [
+        "length",
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.40913300017564325
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "inline",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.2600040002107562
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "extract",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "ValueError: обрезано по лимиту",
+      "attempts": 2,
+      "finish_reasons": [
+        "length",
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.30602200013163383
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "inline",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.38828500009913114
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "extract",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "ValueError: обрезано по лимиту",
+      "attempts": 2,
+      "finish_reasons": [
+        "length",
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.5533420003303036
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "inline",
+      "provider": "truncated",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок есть, но отклонён (JSON или validate_delta)",
+      "attempts": 1,
+      "finish_reasons": [
+        "length"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": true,
+      "fallback_to_extract": true,
+      "wall_ms": 0.45100900024408475
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "extract",
+      "provider": "no-inline",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 2.117558000009012
+    },
+    {
+      "scenario": "damage",
+      "label": "урон герою",
+      "path": "inline",
+      "provider": "no-inline",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок [[STATE_DELTA]] отсутствует",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": false,
+      "fallback_to_extract": true,
+      "wall_ms": 0.18699200018090778
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "extract",
+      "provider": "no-inline",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7601460001751548
+    },
+    {
+      "scenario": "heal",
+      "label": "лечение",
+      "path": "inline",
+      "provider": "no-inline",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок [[STATE_DELTA]] отсутствует",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": false,
+      "fallback_to_extract": true,
+      "wall_ms": 0.16645599998810212
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "extract",
+      "provider": "no-inline",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.6203849998200894
+    },
+    {
+      "scenario": "travel",
+      "label": "ход времени",
+      "path": "inline",
+      "provider": "no-inline",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок [[STATE_DELTA]] отсутствует",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": false,
+      "fallback_to_extract": true,
+      "wall_ms": 0.14811000028203125
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "extract",
+      "provider": "no-inline",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7135780001590319
+    },
+    {
+      "scenario": "scene",
+      "label": "смена локации",
+      "path": "inline",
+      "provider": "no-inline",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок [[STATE_DELTA]] отсутствует",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": false,
+      "fallback_to_extract": true,
+      "wall_ms": 0.14912300002833945
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "extract",
+      "provider": "no-inline",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.6496080000033544
+    },
+    {
+      "scenario": "note",
+      "label": "запись в журнал",
+      "path": "inline",
+      "provider": "no-inline",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок [[STATE_DELTA]] отсутствует",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": false,
+      "fallback_to_extract": true,
+      "wall_ms": 0.17597299984117853
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "extract",
+      "provider": "no-inline",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7067940000524686
+    },
+    {
+      "scenario": "skill",
+      "label": "новый навык",
+      "path": "inline",
+      "provider": "no-inline",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок [[STATE_DELTA]] отсутствует",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": false,
+      "fallback_to_extract": true,
+      "wall_ms": 0.1470470001549984
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "extract",
+      "provider": "no-inline",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.7743639998807339
+    },
+    {
+      "scenario": "quest",
+      "label": "новый квест",
+      "path": "inline",
+      "provider": "no-inline",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок [[STATE_DELTA]] отсутствует",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": false,
+      "fallback_to_extract": true,
+      "wall_ms": 0.1478819999647385
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "extract",
+      "provider": "no-inline",
+      "protocol_ok": true,
+      "applied_ok": true,
+      "silent": false,
+      "error": null,
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "wall_ms": 0.577570999666932
+    },
+    {
+      "scenario": "noop",
+      "label": "ничего не изменилось",
+      "path": "inline",
+      "provider": "no-inline",
+      "protocol_ok": false,
+      "applied_ok": false,
+      "silent": false,
+      "error": "блок [[STATE_DELTA]] отсутствует",
+      "attempts": 1,
+      "finish_reasons": [
+        "stop"
+      ],
+      "latency_ms": 0.0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "mismatch": {},
+      "block_found": false,
+      "fallback_to_extract": true,
+      "wall_ms": 0.14447900002778624
+    }
+  ]
+}

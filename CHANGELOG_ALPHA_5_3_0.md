@@ -126,3 +126,59 @@ waitress>=3.0,<4; sys_platform == "win32"
 - `python -m pytest -W error::DeprecationWarning`: **232 passed**, предупреждений нет.
 - `GET /` → 200; `/api/health` → `app_revision: 2026-12-13.world-alpha5.3.2`; `/api/saves`, `/api/parties` → 200.
 - JS шаблона проходит `node --check`.
+
+---
+
+# Alpha 5.3.3 — явный выбор провайдера и эвал нарратора
+
+## 1. Убран неявный приоритет Yandex (`engine/provider.py`)
+
+`USE_YANDEX = bool(YANDEX_API_KEY)` означал: остался в Railway старый ключ — он молча
+перебивает `OPENAI_BASE_URL`/`OPENAI_MODEL`, и смена модели выглядит выполненной, хотя
+отвечает прежний провайдер.
+
+Выбор вынесен в `engine/provider.py` (`resolve_provider`):
+
+- `LLM_PROVIDER=yandex|openai` — явное указание, главнее всего;
+- `auto` (по умолчанию) — при заданных обоих ключах теперь выбирается **OpenAI-совместимый**
+  провайдер, а в лог идёт предупреждение с подсказкой `LLM_PROVIDER=yandex`;
+- неизвестное значение `LLM_PROVIDER` — ошибка запуска, а не тихое «авто»;
+- `/api/health` и `/api/diag` отдают `provider_selected_by` и `provider_note`, так что
+  фактическую модель видно одним запросом.
+
+Поведение по умолчанию для всех остальных случаев сохранено: те же base_url, модели по
+умолчанию и подстановка `ollama` для локального сервера.
+
+## 2. Эвал нарратора (`eval/`)
+
+Гоняет настоящий конвейер (`apply_state`, `_fetch_state_delta`-совместимый цикл,
+`DeltaStream`, `validate_delta`) на 8 ходах × 2 путях (соло-extract и co-op-inline).
+Меряет не «JSON распарсился», а «состояние изменилось», и отдельно считает «мёртвую»
+дельту — разобравшуюся, но ничего не применившую.
+
+- `eval/corpus.py` — ходы и ожидания; каждое ожидание проверено на реальном применении.
+- `eval/providers.py` — `OpenAIProvider` (реальный endpoint) и `ScriptedProvider`
+  (8 офлайн-архетипов поломок).
+- `eval/run.py` — CLI, метрики, markdown/json-отчёт.
+
+Запуск на реальной модели:
+
+```
+python -m eval.run --provider openai --base-url <url> --api-key <key> --model <model> \
+    --paths extract,inline --out eval/report-<model>
+```
+
+## 3. Найдено попутно (в код не правил — это поведение, а не баг)
+
+- Путь извлечения (соло) не зовёт `validate_delta`: неверные типы и лишние ключи
+  применяются молча и ничего не меняют. Inline-путь тот же ответ отбраковывает.
+- Отклонённый inline-блок не ломает ход: `apply_state` уходит в `fetch_delta`, то есть
+  делает второй вызов модели. Игрок не замечает, счёт растёт.
+- Co-op system-промпт ≈28 249 символов против ≈6 175 в соло.
+- Обрыв по `max_tokens` стоит двух вызовов модели и заканчивается `StateUnavailable`.
+
+## 4. Проверка
+
+- `python -m pytest`: **254 passed, 240 subtests**.
+- `-W error::DeprecationWarning`: чисто.
+- Новые тесты: `tests/test_alpha53_provider.py` (11), `tests/test_alpha53_eval.py` (11).
