@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from engine.combat import bounded_int, safe_ability
 from engine.equipment import equipment_spec, item_spec
-from engine.world import key, text
+from engine.world import key, names_match, text
 
 TYPES = {'item': 'Предмет', 'race': 'Раса', 'class': 'Класс',
          'spell': 'Заклинание', 'ability': 'Способность'}
@@ -34,23 +34,6 @@ def recipe_matches(state, reference):
     entries = recipes(state)
     exact = [row for row in entries if row['id'] == reference or key(row['name']) == value]
     return exact or [row for row in entries if names_match(row['name'], reference)]
-
-
-def names_match(left, right):
-    a, b = key(left).split(), key(right).split()
-    return bool(a and b and len(a) == len(b) and all(
-        first == second
-        or (len(first) >= 4 and len(second) >= 4 and first[-1] in 'аяую'
-            and second[-1] in 'аяую' and first[:-1] == second[:-1])
-        or (re.sub(r'(?<=\w{4})(?:ый|ий|ого|его|ому|ему|ым|им|ом|ем)$', '', first)
-            == re.sub(r'(?<=\w{4})(?:ый|ий|ого|его|ому|ему|ым|им|ом|ем)$', '', second))
-        or (min(len(first), len(second)) >= 4
-            and (first == second + 'а' or second == first + 'а'))
-        or (min(len(first), len(second)) >= 5 and
-            (first.endswith('ок') and first[:-2] + 'ка' == second
-             or second.endswith('ок') and second[:-2] + 'ка' == first))
-        for first, second in zip(a, b)
-    ))
 
 
 def recipes(state):
@@ -380,7 +363,7 @@ def learned_spell_from_story(reply, hero_name=None):
         prefix = re.sub(r'[*_`]', '', prefix).casefold().replace('ё', 'е').strip()
         if not subject.match(prefix) or re.search(r'\b(?:не|если|бы|мож\w*|говор\w*|сказ\w*)\b', prefix, re.I):
             continue
-        tail = re.split(r'[.!?\n]', reply[match.end():match.end()+220].lstrip(' :—–'), 1)[0]
+        tail = re.split(r'[.!?\n]', reply[match.end():match.end()+220].lstrip(' :—–'), maxsplit=1)[0]
         mechanics = narrated_spell_mechanics(tail)
         if mechanics:
             learned.append({'kind': 'spell', 'name': match[1], 'description': 'Изучено в ходе приключения.',

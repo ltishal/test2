@@ -477,6 +477,11 @@ CASE_TAILS = ('а', 'я', 'у', 'ю', 'ом', 'ем', 'е', 'ы', 'и', 'ой', 
 ROLE_TAILS = CASE_TAILS + ('ого', 'его', 'ому', 'ему', 'ым', 'им', 'ых', 'их', 'ов', 'ев', 'ею', 'ью', 'ья', 'ье')
 
 
+ADJECTIVE_TAILS = re.compile(
+    r'(?<=\w{4})(?:ый|ий|ого|его|ому|ему|ым|им|ом|ем)$'
+)
+
+
 def name_stem(value):
     """Drop a trailing case ending so Марта and Марту compare equal."""
     normalized = key(value)
@@ -484,6 +489,23 @@ def name_stem(value):
         if normalized.endswith(tail) and len(normalized) - len(tail) >= 3:
             return normalized[:-len(tail)]
     return normalized
+
+
+def _word_variant(first, second):
+    """Word-level rules: case stems inside multi-word names, adjectives and -ок/-ка pairs."""
+    if first == second:
+        return True
+    first_stem, second_stem = name_stem(first), name_stem(second)
+    if (first_stem != first or second_stem != second) and first_stem == second_stem and len(first_stem) >= 3:
+        return True
+    if ADJECTIVE_TAILS.sub('', first) == ADJECTIVE_TAILS.sub('', second):
+        return True
+    if min(len(first), len(second)) >= 5:
+        if first.endswith('ок') and first[:-2] + 'ка' == second:
+            return True
+        if second.endswith('ок') and second[:-2] + 'ка' == first:
+            return True
+    return False
 
 
 def names_match(first, second):
@@ -499,7 +521,12 @@ def names_match(first, second):
     # Both forms differ only by their ending (Марта / Марту), so compare the stems.
     first_stem, second_stem = name_stem(first), name_stem(second)
     inflected = first_stem != first or second_stem != second
-    return inflected and first_stem == second_stem and len(first_stem) >= 3
+    if inflected and first_stem == second_stem and len(first_stem) >= 3:
+        return True
+    # Word by word, for multi-word names and forms the stem comparison misses.
+    left, right = first.split(), second.split()
+    return bool(left and right and len(left) == len(right)
+                and all(_word_variant(a, b) for a, b in zip(left, right)))
 
 
 def role_from_word(word):
