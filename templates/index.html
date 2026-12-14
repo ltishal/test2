@@ -1681,6 +1681,14 @@ function showWorldCodex() {
   const entities = Array.isArray(state?.world_entities) ? state.world_entities.filter(e=>e && typeof e.name==='string') : [];
   const kind = e => Object.hasOwn(singular,e.kind) ? e.kind : 'other';
   const normalize = v => String(v??'').toLocaleLowerCase('ru').replace(/ё/g,'е');
+  // Что герой несёт на самом деле — источник истины для пометки «В инвентаре героя».
+  const carried = new Map();
+  (Array.isArray(state?.inventory) ? state.inventory : []).forEach(item => {
+    const name = normalize(typeof item === 'string' ? item : item?.name);
+    if (!name) return;
+    const quantity = Number.isInteger(item?.quantity) && item.quantity > 0 ? item.quantity : 1;
+    carried.set(name, (carried.get(name) || 0) + quantity);
+  });
   const status = e => {
     const access = e.access || (kind(e)==='location' && /(?:проход|вход|въезд)\s+закрыт|перекрыт\w*\s+цепью/iu.test(e.description || '') ? 'closed' : '');
     const value = access || (e.life_state && e.life_state!=='alive' ? e.life_state : e.status || e.life_state);
@@ -1696,8 +1704,20 @@ function showWorldCodex() {
   const tabs=modalContent.querySelector('#world-tabs'), more=modalContent.querySelector('#world-more');
   tabs.innerHTML=categories.map(([id,title])=>'<button type="button" class="btn" data-category="'+id+'" aria-pressed="'+(id==='all')+'">'+esc(title)+'<span class="world-count">'+(id==='all'?entities.length:entities.filter(e=>kind(e)===id).length)+'</span></button>').join('');
   function card(e) {
-    return '<article class="world-entry"><strong>'+esc(e.name)+'</strong><span class="world-meta">'+esc(singular[kind(e)])+'</span>'
-      +(entities.some(other=>other!==e&&kind(other)===kind(e)&&normalize(other.name)===normalize(e.name))?'<p class="world-meta">ID: '+esc(e.id||'')+'</p>':'')
+    const load = kind(e)==='item' ? carried.get(normalize(e.name)) || 0 : 0;
+    const twins = entities.filter(other=>other!==e&&kind(other)===kind(e)&&normalize(other.name)===normalize(e.name));
+    const role = typeof e.role==='string' ? e.role.trim() : '';
+    // Тёзки отличаются не именем, а делом: без роли две карточки читаются как близнецы,
+    // и игрок не понимает, что это два разных человека. Hex-ID оставляем мелким шрифтом.
+    const meta = esc(singular[kind(e)])+(role?' · '+esc(role):'');
+    const twinship = twins.length
+      ? '<p class="world-meta">Запись '+esc((e.id||'').slice(0,6))+' · тёзок с этим именем: '+(twins.length+1)+'</p>'
+      : '';
+    // Энциклопедия и инвентарь должны говорить одно и то же: если предмет уже у героя,
+    // карточка не делает вид, что он всё ещё лежит у торговца.
+    const carriedNote = load ? '<span class="world-meta">В инвентаре героя'+(load>1?' ×'+load:'')+'</span>' : '';
+    return '<article class="world-entry"><strong>'+esc(e.name)+'</strong><span class="world-meta">'+meta+'</span>'
+      +carriedNote+twinship
       +(e.aliases?.length?'<p>Также известен как: '+esc(e.aliases.join(', '))+'</p>':'')
       +(e.location?'<p>📍 '+esc(e.location)+'</p>':'')+(e.description?'<p>'+esc(e.description)+'</p>':'')
       +(e.traits?'<p>'+esc(e.traits)+'</p>':'')+(e.form?'<p>Форма: '+esc(e.form)+'</p>':'')

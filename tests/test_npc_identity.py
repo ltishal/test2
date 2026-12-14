@@ -2,10 +2,12 @@
 import unittest
 
 from engine.world import (
+    entry_roles,
     merge_entities,
     names_match,
     npc_title_and_name,
     role_from_word,
+    role_near_name,
 )
 
 SCENE = {'location': 'Двор заставы'}
@@ -167,3 +169,84 @@ class NameInflectionTest(unittest.TestCase):
     def test_different_people_stay_different(self):
         self.assertFalse(names_match('Марк', 'Марта'))
         self.assertFalse(names_match('Орен', 'Оренбург'))
+
+
+class RoleFromEvidenceTest(unittest.TestCase):
+    """Роль тёзки берём из цитаты: модель часто не присылает поле role.
+    """
+
+    def test_role_before_the_name(self):
+        for evidence in ('Стражник Орен окликает тебя от ворот.',
+                         'Кузнец Орен гремит молотом.',
+                         'Стражник Орена окликает.',
+                         'Кузнецу Орену не до тебя.'):
+            with self.subTest(evidence=evidence):
+                self.assertTrue(role_near_name('Орен', evidence))
+
+    def test_role_attached_after_the_name(self):
+        for evidence, role in (('Орен-стражник у ворот.', 'страж'),
+                               ('Орен, стражник заставы, молчит.', 'страж'),
+                               ('Орен (торговец) кивает.', 'торговец')):
+            with self.subTest(evidence=evidence):
+                self.assertEqual(role_near_name('Орен', evidence), role)
+
+    def test_a_mentioned_profession_is_not_a_role(self):
+        # Иначе каждое упоминание ремесла рядом с именем рождало бы нового тёзку.
+        for evidence in ('Орен торговцев не любит.',
+                         'Ты спрашиваешь Орена о торговце.',
+                         'Оренбург далеко.'):
+            with self.subTest(evidence=evidence):
+                self.assertIsNone(role_near_name('Орен', evidence))
+
+
+class NamesakeRegistrationTest(unittest.TestCase):
+    """Второй Орен регистрируется отдельно, а не стирает первого.
+    """
+
+    def merchant(self):
+        return {'id': 'merchant', 'kind': 'npc', 'name': 'Орен', 'role': 'торговец',
+                'location': SCENE['location'], 'description': 'Торговец у прилавка.'}
+
+    def guard(self):
+        return {'id': 'guard', 'kind': 'npc', 'name': 'Орен', 'role': 'страж',
+                'location': SCENE['location'], 'description': 'Стражник у ворот.'}
+
+    def test_second_namesake_is_registered_without_role_field(self):
+        reply = 'Стражник Орен окликает тебя от ворот.'
+        entities = merge([self.merchant()],
+                         [patch('Орен', reply, description='Стражник у ворот.')], reply)
+        self.assertEqual(len(entities), 2)
+        self.assertEqual([entry.get('role') for entry in entities], ['торговец', 'страж'])
+
+    def test_the_first_namesake_keeps_his_own_biography(self):
+        reply = 'Стражник Орен окликает тебя от ворот.'
+        entities = merge([self.merchant()],
+                         [patch('Орен', reply, description='Стражник у ворот.')], reply)
+        self.assertEqual(entities[0]['description'], 'Торговец у прилавка.')
+
+    def test_the_same_person_is_updated_not_duplicated(self):
+        reply = 'Торговец Орен кивает и называет цену.'
+        entities = merge([self.merchant()],
+                         [patch('Орен', reply, description='Торгует тканями.')], reply)
+        self.assertEqual(len(entities), 1)
+        self.assertEqual(entities[0]['description'], 'Торгует тканями.')
+
+    def test_third_namesake_registers_too(self):
+        reply = 'Кузнец Орен гремит молотом.'
+        entities = merge([self.merchant(), self.guard()],
+                         [patch('Орен', reply, description='Кузнец.')], reply)
+        self.assertEqual(len(entities), 3)
+        self.assertEqual(entities[2]['role'], 'кузнец')
+
+    def test_unknown_role_still_does_not_mint_a_copy(self):
+        # Роли нигде нет — различить нельзя, а копия на каждом ходу хуже пропуска.
+        reply = 'Орен молча смотрит на тебя.'
+        entities = merge([self.merchant(), self.guard()], [patch('Орен', reply)], reply)
+        self.assertEqual(len(entities), 2)
+
+    def test_namesakes_keep_distinguishable_roles(self):
+        reply = 'Стражник Орен окликает тебя от ворот.'
+        entities = merge([self.merchant()], [patch('Орен', reply)], reply)
+        roles = [entry_roles(entry) for entry in entities]
+        self.assertNotEqual(roles[0], roles[1])
+        self.assertEqual(len({entry['id'] for entry in entities}), 2)

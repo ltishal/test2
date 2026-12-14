@@ -168,12 +168,18 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
         location = key(patch.get('location') or scene_location)
         role_matches = []
         proposed_role = None
+        implied_role = None
         if kind == 'npc' or by_id.get(entity_id, {}).get('kind') == 'npc':
             claimed_name = text(patch.get('known_name'), 100) or name or by_id.get(entity_id, {}).get('name')
             if remote_name_claim(result, claimed_name, location, reply):
                 continue
             title, bare_name = npc_title_and_name(name)
             proposed_role = title or NPC_ROLES.get(key(patch.get('role')))
+            if not proposed_role:
+                # Модель часто присылает тёзку без поля role. Без роли второй Орен
+                # молча сливался с первым: энциклопедия показывала одного человека
+                # с чужой биографией. Роль берём из самой цитаты.
+                implied_role = role_near_name(claimed_name, evidence)
             reference = f'{proposed_role} {bare_name}' if proposed_role and bare_name else name
             role_matches = local_npcs_by_title(result, reference, location)
         if entity_id:
@@ -197,8 +203,9 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
                 same = [e for e in matches if key(e.get('location')) == location]
                 unknown = [e for e in matches if not key(e.get('location'))]
                 matches = same or (unknown if len(matches)==1 else [])
-            if kind == 'npc' and proposed_role:
-                matches = [e for e in matches if not entry_roles(e) or proposed_role in entry_roles(e)]
+            deciding_role = proposed_role or implied_role
+            if kind == 'npc' and deciding_role:
+                matches = [e for e in matches if not entry_roles(e) or deciding_role in entry_roles(e)]
             if not matches and location and kind in ('creature', 'npc') and not patch.get('new_entity'):
                 position = encounter_position(name)
                 if position:
@@ -209,7 +216,7 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
                         matches[0]['aliases'] = [*aliases, name][:8]
             if len(matches)>1: continue
             entity = matches[0] if matches else None
-            if entity is None and kind == 'npc' and not proposed_role:
+            if entity is None and kind == 'npc' and not (proposed_role or implied_role):
                 # An explicit new_entity still wins for a single namesake, but once several
                 # locals share the bare name the patch can no longer identify anyone:
                 # it must not mint another copy on every turn.
@@ -270,8 +277,8 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
             spec=equipment_spec(patch.get('mechanics'))
             if spec: entity['mechanics']=spec
         if entity.get('kind') == 'npc' and not entity.get('role'):
-            if proposed_role:
-                entity['role'] = proposed_role
+            if proposed_role or implied_role:
+                entity['role'] = proposed_role or implied_role
         sync_life(entity)
         entity['evidence']=evidence
         name_revealed = text(patch.get('known_name'), 100)
@@ -586,6 +593,38 @@ def npc_title_and_name(value):
     if suffix:
         return NPC_ROLES[suffix[2] or suffix[3]], suffix[1]
     return None, name
+
+
+def role_near_name(name, evidence):
+    """Роль, которая в цитате стоит вплотную к имени: «стражник Орен», «Кузнецу Орену», «Орен-стражник», «Орен, стражник».
+
+    Нужна только там, где модель прислала тёзку без поля role. Слова разбираем по отдельности,
+    а не регуляркой по словарю: «кузнецу Орену» и «стражника Орена» в словаре не лежат.
+    Роль считается только впритык слева, либо справа через дефис, запятую или
+    скобку: иначе «Орен торговцев не любит» рождало бы лишнего тёзку.
+    """
+    if not name or not evidence:
+        return None
+    stem = name_stem(name)
+    if len(stem) < 3:
+        return None
+    tails = set(CASE_TAILS) | {'ого', 'его', 'ому', 'ему', 'ым', 'им',
+                               'ых', 'их', 'ов', 'ев', 'ею'}
+
+    def is_name(token):
+        return token == stem or (token.startswith(stem) and token[len(stem):] in tails)
+
+    clean = evidence.casefold().replace('ё', 'е')
+    tokens = re.findall(r'[-а-я]+', clean)
+    for index, token in enumerate(tokens):
+        if is_name(token) and index and (role := role_from_word(tokens[index - 1])):
+            return role
+    # Справа роль берём, только если она присоединена знаком:
+    # «Орен-стражник», «Орен, стражник заставы». Просто «Орен стражник» без знака
+    # не считаем: «Орен торговцев не любит» иначе рождало бы лишнего тёзку.
+    form = re.escape(stem) + r'(?:(?:' + '|'.join(sorted(tails, key=len, reverse=True)) + r'))?'
+    attached = re.search(form + r'\s*[-—,(]\s*([-а-я]+)', clean)
+    return role_from_word(attached[1]) if attached else None
 
 
 def local_npcs_by_title(entities, name, location):
@@ -930,5 +969,5 @@ NPC_CONTINUITY_PROMPT = (
 
 
 WORLD_PROMPT = '''
-ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
+ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя, поэтому для тёзки всегда указывай role — без неё записи не различить. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
 '''

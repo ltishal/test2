@@ -1,6 +1,7 @@
 """Server XP for verified noncombat achievements."""
 import re
 from hashlib import sha256
+from uuid import uuid4
 
 from engine.combat import award_victory, hostile
 from engine.economy import COINS, coin_mentions, wallet
@@ -153,14 +154,42 @@ def settle_rewards(merged, current, old_quests, *, outcomes, latest, achievement
                 found_coins.extend(coin_mentions(clause))
     for currency, balance in wallet(current).items():
         proposed = merged.get(currency)
+        proposed = proposed if type(proposed) is int else balance
         award = quest_awards.get(currency, 0)
         if new_character:
             continue
-        grounded_find = type(proposed) is int and (currency, proposed - balance) in found_coins
+        grounded_find = (currency, proposed - balance) in found_coins
         if letter_rejected or controls_wallet or newly_completed or award:
-            merged[currency] = balance + award
-        elif type(proposed) is int and proposed > balance and not grounded_find:
+            # Прибавку движок не подтверждает: награду объявляет контракт квеста, а не проза.
+            # Но списание сохраняем — иначе оплата на ходу завершения квеста возвращалась
+            # игроку, и «передал деньги за товар» снова расходилось с кошельком.
+            merged[currency] = min(proposed, balance) + award
+        elif proposed > balance and not grounded_find:
             merged[currency] = balance
+        else:
+            merged[currency] = proposed
+    # Предметная награда: список названий в rewards. Раньше он только показывался в
+    # контексте мастера, а в инвентарь попадал лишь по милости модели.
+    item_rewards = []
+    for quest in newly_completed.values():
+        condition = quest.get("reward_condition")
+        if condition and quest.get("reward_status") != "paid":
+            continue
+        reward = quest.get("rewards")
+        names = reward if isinstance(reward, list) else (
+            reward.get("items") if isinstance(reward, dict) else None)
+        for name in names if isinstance(names, list) else []:
+            if isinstance(name, str) and name.strip():
+                item_rewards.append(" ".join(name.split())[:90])
+    if item_rewards and isinstance(merged.get("inventory"), list):
+        owned = {" ".join(str(item.get("name") if isinstance(item, dict) else item).casefold().split())
+                 for item in merged["inventory"]}
+        for name in item_rewards:
+            key = " ".join(name.casefold().split())
+            if key in owned:
+                continue
+            merged["inventory"].append({"id": uuid4().hex, "name": name, "quantity": 1})
+            owned.add(key)
     merged["quest_xp_awards"] = sorted(paid)
     merged["quest_xp_paid_ids"] = sorted(paid_ids)
 

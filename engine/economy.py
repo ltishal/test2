@@ -96,14 +96,75 @@ def mentions_item(name, evidence):
                                          item_words(evidence)) for word in words)
 
 
+RECEIVE = re.compile(
+    r"\b(?:\u043f\u043e\u043b\u0443\u0447\u0430\w+|\u0431\u0435\u0440[\u0435\u0451]\u0448\u044c|\u0431\u0435\u0440\u0443\b|\u0437\u0430\u0431\u0438\u0440\u0430\w+|\u043d\u0430\u0445\u043e\u0434\u0438\u0448\u044c|\u043d\u0430\u0445\u043e\u0434\u0438\u0442|"
+    r"\u043d\u0430\u0433\u0440\u0430\u0436\u0434\u0430\w+|\u043d\u0430\u0433\u0440\u0430\u0434\u0430|\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u044e|\u043b[\u0430\u0438]?)|\u0432\u0440\u0443\u0447\u0430\w+|"
+    r"\u043f\u0440\u043e\u0442\u044f\u0433\u0438\u0432\u0430\w+|\u043f\u043e\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u043b|\u0440\u0438\u043b\w*)|\u043f\u0435\u0440\u0435\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u043b[\u0430\u0438]?)|"
+    r"\u043e\u0442\u0441\u0447\u0438\u0442\u044b\u0432\u0430\w+|\u0432\u044b\u0441\u044b\u043f\u0430\w+|\u043f\u043b\u0430\u0442\u0438\u0442|\u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\w+|"
+    r"\u043f\u0440\u0435\u043f\u043e\u0434\u043d\u043e\u0441\w+|\u0432\u0440\u0443\u0447\u0438\u043b\w+)\b", re.I)
+POSSESSION = re.compile(
+    r"\b(?:\u0443 \u0442\u0435\u0431\u044f|\u0443 \u0432\u0430\u0441|\u0432 \u0442\u0432\u043e\u0438\u0445 \u0440\u0443\u043a\u0430\u0445|\u0432 \u0442\u0432\u043e\u0435\u0439 \u0440\u0443\u043a\u0435|"
+    r"\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0439|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u044f|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0451|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0438)\b", re.I)
+
+
+def clauses(value):
+    return [part for part in re.split(r"(?<=[.!?;:])\s+|\n+", value or "") if part.strip()]
+
+
+def item_handoff(name, reply, evidence=None):
+    """Предмет вручён, получен или оказался у героя по тексту.
+
+    Прежде движок требовал от модели отдельное поле resource_events с цитатой.
+    Если оно не приходило, награда и подарок молча терялись: в прозе
+    предмет есть, а в инвентаре нет. Теперь правило читается по самой реплике,
+    но требование остаётся: имя и передача должны быть в тексте.
+    """
+    if isinstance(evidence, str) and grounded({"evidence": evidence}, reply):
+        return True
+    if not mentions_item(name, reply):
+        return False
+    return any(mentions_item(name, clause) and (RECEIVE.search(clause) or POSSESSION.search(clause))
+               for clause in clauses(reply))
+
+
+def coin_change_grounded(coin, before, after, reply, evidence=None):
+    """Кошелёк меняется только на сумму, которая названа в тексте.
+
+    Списание принимается по упоминанию суммы: «берёт пять серебряных».
+    Поступление — только с глаголом получения: иначе «цена — пять
+    серебряных» зачисляло бы деньги на счёт героя.
+    """
+    if coin not in COINS or type(after) is not int or after < 0:
+        return False
+    if isinstance(evidence, str) and grounded({"evidence": evidence}, reply):
+        return True
+    if type(before) is not int:
+        return False
+    delta = after - before
+    if not delta:
+        return True
+    paid = abs(delta)
+    for clause in clauses(reply):
+        if (coin, paid) not in coin_mentions(clause):
+            continue
+        if delta < 0 or RECEIVE.search(clause):
+            return True
+    return False
+
+
 def trade_evidence(proposal, reply, *, quantity=1):
     if not grounded(proposal, reply): return False
     evidence=proposal['evidence'].casefold().replace('ё','е')
     if not mentions_item(proposal.get('item'), evidence): return False
-    if not any(c==proposal.get('currency') and n==proposal.get('price') for c,n in coin_mentions(evidence)): return False
+    price = proposal.get('price')
+    stated = {n for coin, n in coin_mentions(evidence) if coin == proposal.get('currency')}
+    # Цена может быть названа за штуку, а в прозе стоять общие деньги:
+    # «берёт десять серебряных» при цене 5 за два кинжала.
+    if price not in stated and not (quantity > 1 and price * quantity in stated): return False
     if not re.search(r'сто[ия]|цен|прода|куп|отда|покуп|предлага|вручает|протягивает|принимает|получаешь|(?:за|по)\s|[—–:]', evidence): return False
     if re.search(r'\b(?:не прода|не куп|не отда|отказ|если|може[тш])\w*',evidence): return False
-    if quantity>1 and stated_stock(evidence) != quantity: return False
+    if quantity > 1 and quantity not in {stated_stock(evidence),
+                                         stated_item_count(evidence, proposal.get('item'))}: return False
     return True
 
 
@@ -182,6 +243,29 @@ ADJACENT_STOCK = re.compile(
 
 TRADE_CONTEXT = re.compile(r'торгов|продав|лавк|прилав|таблич|прайс|дощечк\w* с (?:меловой )?надписью', re.I)
 ASK_PRICE = re.compile(r'\b(?:спрашива\w*|уточня\w*|узна\w*|покажи\w*)\b[^.?!]{0,80}\b(?:цен\w*|стоит)\b', re.I)
+
+
+def stated_item_count(value, item):
+    """Количество, названное через сам предмет: «два кинжала», «три пайка».
+
+    stated_stock() знает только «2 штуки» и «три предмета».
+    Живая проза так не говорит, поэтому покупка двух
+    предметов упиралась в проверку склада и отклонялась целиком.
+    """
+    words = [word for word in item_key(item).split() if len(word) >= 3]
+    if not words or not isinstance(value, str):
+        return None
+    stem = re.escape(words[-1][:max(3, len(words[-1]) - 2)])
+    # Беглое е/ё/й в корне гуляет: «паёк» в прозе становится «пайком».
+    stem = stem.replace('е', '[еёй]')
+    match = re.search(rf'(?:^|[^\w])({COUNT})\s+(?:[\u0430-\u044f\u0451-]+\s+){{0,2}}?' + stem,
+                      item_words(value), re.I)
+    if not match:
+        return None
+    count = match[1].casefold()
+    if count in ('оба', 'обе'):
+        return 2
+    return int(count) if count.isdigit() else WORDS.get(count)
 
 
 def stated_stock(value):
@@ -327,7 +411,8 @@ def confirmed_purchase(proposal, reply):
     if not isinstance(proposal, dict) or PURCHASE_CANCELLED.search(reply):
         return None
     quantity = proposal.get('quantity', 1)
-    quantity = quantity if type(quantity) is int else 1
+    # Отсутствующее количество — это одна штука, а не повод отклонить сделку.
+    quantity = quantity if type(quantity) is int and 0 < quantity <= 99 else 1
     chunks = re.split(r'(?<=[.!?])\s+|\n+', reply)
     windows = [*chunks, *(' '.join(chunks[i:i + 2]) for i in range(len(chunks) - 1))]
     for evidence in [proposal.get('evidence'), *windows]:
@@ -337,7 +422,7 @@ def confirmed_purchase(proposal, reply):
         # deal. Keep them together, without accepting an unrelated transaction.
         if not PURCHASE_COMPLETE.search(evidence):
             continue
-        candidate = {**proposal, 'evidence': evidence}
+        candidate = {**proposal, 'quantity': quantity, 'evidence': evidence}
         if trade_evidence(candidate, reply, quantity=quantity):
             return candidate
     return None

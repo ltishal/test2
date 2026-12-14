@@ -29,9 +29,9 @@ from engine.constructor import (
     unrecorded_weapon_receipt,
 )
 from engine.economy import (
-    COINS, PURCHASE_CANCELLED, TRADE_PROMPT, apply_exchange, apply_purchase, confirmed_purchase,
-    current_offers, exchange_from_story, grounded as trade_grounded, merge_offers, same_item,
-    settle_offer, trade_key,
+    COINS, PURCHASE_CANCELLED, TRADE_PROMPT, apply_exchange, apply_purchase, coin_change_grounded,
+    confirmed_purchase, current_offers, exchange_from_story, grounded as trade_grounded,
+    item_handoff, mentions_item, merge_offers, same_item, settle_offer, trade_key,
 )
 from engine.effects import (
     EFFECT_PROMPT, STATS, check_bonus, complete_hero_damage, control_restriction, descriptive_damage,
@@ -370,6 +370,32 @@ def _transfer_items(items, transfers, latest, *, letter_transfer=None):
                        "detail": f"Передано: {quantity}.", "holder": holder,
                        "source": event["evidence"], "status": "confirmed"})
     return items, owners
+
+
+def narrated_receipts(inventory, entities, reply, location):
+    """Предметы, вручённые герою по тексту и уже записанные в энциклопедию.
+
+    Модель часто рассказывает о подарке и забывает поле inventory: в энциклопедии
+    предмет есть, в инвентаре — нет. Здесь источник истины — запись мира,
+    поэтому подарить выдуманный предмет нельзя: его просто нет в списке.
+    """
+    if not isinstance(entities, list) or not isinstance(reply, str):
+        return []
+    owned = {_item_name(item) for item in inventory or []}
+    place = " ".join(str(location or "").casefold().split())
+    granted = []
+    for entity in entities:
+        if not isinstance(entity, dict) or entity.get("kind") != "item":
+            continue
+        name = entity.get("name")
+        if not isinstance(name, str) or _item_name(entity) in owned:
+            continue
+        saved = " ".join(str(entity.get("location") or "").casefold().split())
+        if saved and place and saved != place:
+            continue
+        if item_handoff(name, reply):
+            granted.append(name)
+    return granted
 
 
 def _remove_inventory_items(items, removals):
@@ -851,7 +877,10 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     if resolved_ammo or (shot_weapon and not next_check and not ROLL_COMMAND.search(latest) and SHOT_EVENT.search(latest)
                          and not re.search(r"\bне\s+(?:стреляешь|выпускаешь|выстреливаешь)\b", latest, re.I)):
         ammo_log.append(consume_ammo(current, owned_ammo))
-    if owned_ammo:
+    if owned_ammo and ammo_log:
+        # Движок уже списал патрон — правку модели выбрасываем, иначе выстрел съест два.
+        # Если движок НЕ списывал (выстрел без готовой проверки), правка модели остаётся:
+        # иначе проза говорит «стрела ушла», а в инвентаре всё ещё пять.
         for field in ("inventory", "inventory_remove"):
             if isinstance(new_state.get(field), list):
                 new_state[field] = [item for item in new_state[field] if ammo_kind(item) != owned_ammo]
@@ -916,9 +945,15 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                     seller=next((e for e in entities if e['id']==quote['seller_id']),None)
                     if not seller or trade_key(seller['name']) not in trade_key(purchase['evidence']):
                         raise ValueError("Покупка не привязана к продавцу.")
-                if quote and (type(purchase.get("quantity")) is not int or purchase.get("currency") != quote["currency"]
-                              or purchase.get("price") != quote["price"] * purchase["quantity"]):
-                    raise ValueError("Цена покупки не совпадает с подтверждённой ценой продавца.")
+                if quote:
+                    quantity = purchase.get("quantity")
+                    quantity = quantity if type(quantity) is int and quantity > 0 else 1
+                    if purchase.get("price") == quote["price"] and quantity > 1:
+                        # Модель назвала цену за штуку — считаем по прайсу продавца.
+                        purchase = {**purchase, "price": quote["price"] * quantity}
+                    if (purchase.get("currency") != quote["currency"]
+                            or purchase.get("price") != quote["price"] * quantity):
+                        raise ValueError("Цена покупки не совпадает с подтверждённой ценой продавца.")
                 trade_log.append(settle_offer(current,quote,purchase["quantity"]) if quote else apply_purchase(current,purchase))
             except ValueError as exc:
                 # A failed settlement must not replace the matching offer with a
@@ -932,16 +967,43 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     resources = new_state.pop("resource_events", {})
     resources = resources if isinstance(resources, dict) else {}
     if not new_character:
-        for group, fields in (
-            ("inventory", ("inventory", "inventory_remove")),
-            ("wallet", ("gold", "silver", "copper")),
-        ):
-            evidence = resources.get(group)
-            cancelled = PURCHASE_CANCELLED.search(latest) and isinstance(evidence, str) and re.search(
-                r"покуп|прод|па[её]к|серебрян|золот|медн|цен|плат", evidence, re.I)
-            if cancelled or not grounded_event(evidence, latest):
-                for field in fields:
-                    new_state.pop(field, None)
+        inventory_evidence = resources.get("inventory")
+        wallet_evidence = resources.get("wallet")
+        cancelled = PURCHASE_CANCELLED.search(latest) and any(
+            isinstance(value, str) and re.search(r"покуп|прод|па[её]к|серебрян|золот|медн|цен|плат", value, re.I)
+            for value in (inventory_evidence, wallet_evidence))
+        if cancelled:
+            for field in ("inventory", "inventory_remove", *COINS):
+                new_state.pop(field, None)
+        else:
+            # Поле resource_events больше не обязательно и больше не решает всё за нас.
+            # Раньше его отсутствие стирало ЛЮБЫЕ изменения инвентаря и кошелька — вместе
+            # с патронами, израсходованными движком, и с наградой, которую проза уже
+            # объявила. Теперь правило читает саму реплику: новый предмет принимается,
+            # только если он назван и передан герою, а списание — если предмет упомянут.
+            proposed = new_state.get("inventory")
+            if isinstance(proposed, list):
+                owned = {_item_name(item) for item in current.get("inventory") or []}
+                kept = [item for item in proposed
+                        if _item_name(item) and (_item_name(item) in owned
+                                                 or item_handoff(_item_name(item), latest, inventory_evidence))]
+                if kept:
+                    new_state["inventory"] = kept
+                else:
+                    new_state.pop("inventory", None)
+            removals = new_state.get("inventory_remove")
+            if isinstance(removals, list):
+                kept = [item for item in removals
+                        if _item_name(item) and (mentions_item(_item_name(item), latest)
+                                                 or grounded_event(inventory_evidence, latest))]
+                if kept:
+                    new_state["inventory_remove"] = kept
+                else:
+                    new_state.pop("inventory_remove", None)
+            for coin in COINS:
+                if coin in new_state and not coin_change_grounded(
+                        coin, current.get(coin, 0), new_state[coin], latest, wallet_evidence):
+                    new_state.pop(coin, None)
     inventory = current.get("inventory")
     if isinstance(inventory, list):
         removals = new_state.get("inventory_remove")
@@ -1031,6 +1093,10 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                     updated_items.append(item)
                 new_items = updated_items
             merged[f] = list(new_items) + [item for item in old if ident(item) not in seen]
+    if not new_character and isinstance(merged.get("inventory"), list):
+        for name in narrated_receipts(merged["inventory"], entities, latest,
+                                      (campaign_scene or {}).get("location")):
+            merged["inventory"].extend(_inventory_with_ids([name]))
     quest_notes = []
     if not letter_rejected:
         quest_notes = apply_quest_events(merged, quest_inventory, quest_events, action, latest, result, npc_outcome,
