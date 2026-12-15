@@ -818,6 +818,41 @@ def refuse_if_closed(state):
         raise PartyConflict(DEAD_CHOICE_ERROR)
 
 
+REFUSAL_LINE = re.compile(r"Эффект \d+ не применён:|Отклонено:")
+
+
+def narration_over_refusals(content, effect_log, prior_log, location):
+    """Keep the story when an effect was refused; fall back to a stub only if there is none.
+
+    The previous rule was unconditional: if any line in the effect log matched a refusal, the
+    whole reply was replaced with "Сцена продолжается" and the current location. The player
+    lost the scene, the surroundings and every description, and the turn looked like a broken
+    game rather than a turn that resolved nothing — retrying could not help, because this is
+    the designed output, not an error path.
+
+    Wiping was never needed for the job. The refusal already reaches the player in
+    `reply["resolution"]`, the confirmed-result strip, and that is what the strip is for: the
+    engine's version shown beside the narration rather than instead of it. On top of that,
+    `details.extend(effect_log)` puts the same lines there, so the stub said nothing new.
+
+    Two narrowings remain, both cheap:
+      * a non-empty narration is never touched — there is a story worth keeping;
+      * lines are compared with the previous turn's log, so a carried-over refusal cannot blank
+        a fresh turn.
+
+    The stub survives for the one case it is actually good at: a turn whose narration is empty.
+    """
+    if (content or "").strip():
+        return content
+    prior = set(prior_log or ())
+    fresh = [line for line in (effect_log or [])
+             if line not in prior and REFUSAL_LINE.match(line)]
+    if not fresh:
+        return content
+    stub = "Сцена продолжается. Подтверждённый результат хода указан ниже."
+    return f"{stub} Текущее место: {location}." if location else stub
+
+
 def commit_party_turn(parties, owner, party_id, revision, request_id, *,
                       inline_state_enabled, extract_state, schedule_summary, logger):
     party, draft = parties.turn(owner, party_id, revision, request_id)
@@ -884,11 +919,9 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     next_check = updated.get("pending_check")
     prior_check = active_check(state, party["messages"])
     effect_log = updated.get("effect_log") or []
-    if any(re.match(r"Эффект \d+ не применён:|Отклонено:", line) for line in effect_log):
-        reply["content"] = "Сцена продолжается. Подтверждённый результат хода указан ниже."
-        location = (updated.get("scene") or {}).get("location")
-        if location:
-            reply["content"] += f" Текущее место: {location}."
+    reply["content"] = narration_over_refusals(
+        reply.get("content"), effect_log, state.get("effect_log"),
+        (updated.get("scene") or {}).get("location"))
     rejected_quest = any(line.startswith("Квест «") and "без изменений: не подтверждён переход" in line
                          for line in effect_log)
     previous_completed = {quest["id"] for quest in state.get("quests", [])

@@ -1217,14 +1217,31 @@ class InlineIntegrationTest(unittest.TestCase):
             updated=self.m.extract_state(history,state,'test')
         self.assertEqual(updated['mana'],2); self.assertEqual(updated['active_effects'],[]); self.assertNotIn('hero_form',updated)
 
-    def test_rejected_effect_is_not_in_published_story(self):
+    def test_rejected_effect_keeps_the_story_and_names_the_refusal(self):
+        """Was `test_rejected_effect_is_not_in_published_story`, and the assertion was inverted.
+
+        That version required the master's text to be *deleted* whenever an effect was refused.
+        The invariant it protected is real - the player must not be left believing in something
+        the engine did not apply - but deletion was not what protected it. The refusal goes into
+        `reply["resolution"]`, the confirmed-result strip shown right beside the narration, and
+        that strip is the whole reason the player can tell the two apart.
+
+        What deletion actually cost was the scene: on a turn with any refused effect the player
+        got "Сцена продолжается. Подтверждённый результат хода указан ниже." and nothing else -
+        no surroundings, no description, no story - which is what a live game started doing
+        after character creation. Retrying could not help, because this was the designed output
+        rather than an error path.
+
+        So the assertion moves to the invariant rather than the remedy: the story stays, and the
+        refusal is still named where the player will see it.
+        """
         import json
         story = 'Мост замерзает.'
         delta = {'effects': [{'type': 'environment', 'target': 'unknown', 'environment': 'лёд', 'evidence': story}]}
         self.stream(story + START + json.dumps(delta, ensure_ascii=False) + END)
         with patch.object(self.m, '_measured_completion', side_effect=AssertionError('Unexpected call')):
             saved = self.commit()
-        self.assertNotIn(story, saved['messages'][-1]['content'])
+        self.assertIn(story, saved['messages'][-1]['content'])
         self.assertIn('Цель не найдена', saved['messages'][-1]['resolution'])
 
     def test_long_narration_preserves_the_player_action_for_the_clock(self):
