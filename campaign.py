@@ -5,6 +5,8 @@ from hashlib import sha256
 from html import unescape
 from uuid import uuid4
 
+from engine.rejections import DUPLICATE, EVIDENCE, OVERFLOW, collect
+
 ROLL_COMMAND = re.compile(r"/roll\s+((?:\d*)d\d+(?:k[hl]\d+)?(?:[+-]\d+)?)", re.I)
 DICE_PARTS = re.compile(r"(\d*)d(\d+)(?:(k[hl])(\d+))?([+-]\d+)?", re.I)
 # The master writes the target number in Russian far more often than as "DC": a real turn
@@ -312,14 +314,30 @@ def merge_scene(previous, update):
     return scene
 
 
-def merge_facts(previous, updates):
+def merge_facts(previous, updates, rejected=None):
+    """Apply fact patches; a patch without a subject or a detail is not a fact.
+
+    `rejected` is where the refusal is written down. Without it the same silent `continue`
+    covers two very different turns: the model reported nothing, and the model reported
+    something unreadable. The player sees the same unchanged journal either way.
+    """
+    rejected = collect(rejected)
     previous = previous if isinstance(previous, list) else []
     facts = {_text(fact.get("id"), 90).casefold(): fact for fact in previous if isinstance(fact, dict)}
-    for patch in (updates[:12] if isinstance(updates, list) else []):
+    rows = updates if isinstance(updates, list) else []
+    if len(rows) > 12:
+        rejected.add("facts", f"обрезано до 12 из {len(rows)}", kind=OVERFLOW)
+    for index, patch in enumerate(rows[:12]):
+        path = f"facts[{index}]"
         if not isinstance(patch, dict):
+            rejected.add(path, "не объект")
             continue
         key = _text(patch.get("id"), 90).casefold()
-        if not key or key.startswith("npc-action:"):
+        if not key:
+            rejected.add(path, "нет id")
+            continue
+        if key.startswith("npc-action:"):
+            # Not a refusal: these are routed to record_npc_actions instead.
             continue
         entry = dict(facts.pop(key, {}))
         entry.update({field: _text(patch[field], 340) for field in FACT_FIELDS if isinstance(patch.get(field), str)})
@@ -328,19 +346,38 @@ def merge_facts(previous, updates):
             entry["status"] = "reported"
         if entry.get("subject") and entry.get("detail"):
             facts[key] = entry
+        else:
+            missing = " и ".join(name for name in ("subject", "detail") if not entry.get(name))
+            rejected.add(path, f"нет {missing}")
     return list(facts.values())
 
 
-def record_npc_actions(facts, patches, scene, minute, grounded):
+def record_npc_actions(facts, patches, scene, minute, grounded, rejected=None):
+    rejected = collect(rejected)
     records = list(facts)
     known = {fact["id"] for fact in facts if isinstance(fact.get("id"), str)}
-    for patch in patches[:8] if isinstance(patches, list) else []:
-        if not isinstance(patch, dict) or not grounded(patch.get("evidence")):
+    rows = patches if isinstance(patches, list) else []
+    if len(rows) > 8:
+        rejected.add("npc_actions", f"обрезано до 8 из {len(rows)}", kind=OVERFLOW)
+    for index, patch in enumerate(rows[:8]):
+        path = f"npc_actions[{index}]"
+        if not isinstance(patch, dict):
+            rejected.add(path, "не объект")
+            continue
+        if not grounded(patch.get("evidence")):
+            rejected.add(path, "действие не подтверждено последней репликой", kind=EVIDENCE)
             continue
         actor = _text(patch.get("actor"), 100)
         event = _text(patch.get("id"), 75).casefold()
         key = "npc-action:" + event
-        if not actor or not event or key in known:
+        if not actor:
+            rejected.add(path, "нет actor")
+            continue
+        if not event:
+            rejected.add(path, "нет id")
+            continue
+        if key in known:
+            rejected.add(path, "действие уже записано", kind=DUPLICATE)
             continue
         records.append({
             "id": key, "kind": "npc_action", "subject": actor,

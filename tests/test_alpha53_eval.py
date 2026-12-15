@@ -115,35 +115,68 @@ class ScriptedArchetypeTest(unittest.TestCase):
         self.assertFalse(rec["silent"], "тип проверяется, значит молчания быть не должно")
         self.assertEqual(rec["attempts"], 2)
 
-    def test_irrelevant_keys_are_the_remaining_silent_case(self):
+    def test_irrelevant_keys_are_a_noop_not_a_dead_delta(self):
         """Types are correct, keys mean nothing to the engine: parses, applies nothing.
 
-        This is why the report keeps a separate `silent` column — protocol success alone
-        would score this model 8/8.
+        Alpha 5.9.7 changed the verdict, and the old one was an artefact. This test used to
+        assert `silent` here. But `silent` is supposed to mean "there was something to apply
+        and it did not apply", and `{"mana": 999}` has nothing applicable at all. The turn
+        still fails its expectations - the state did not move the way a damage turn must - so
+        `applied_ok` stays false. What changed is the diagnosis: not a dead delta, not a
+        protocol error, just a model that answered the wrong question.
         """
         scenario = self.by_id("damage")
         rec = measure_extract(scenario, make_scripted("irrelevant", scenario), "x")
         self.assertTrue(rec["protocol_ok"])
         self.assertFalse(rec["applied_ok"])
-        self.assertTrue(rec["silent"])
+        self.assertEqual(rec["applicable"], [])
+        self.assertTrue(rec["noop"], "применять было нечего")
+        self.assertFalse(rec["silent"], "мёртвая дельта — это когда было что и не применилось")
 
-    def test_unknown_keys_apply_in_solo_but_are_rejected_in_coop(self):
-        """The asymmetry: validate_delta guards the inline path only."""
+    def test_the_recorded_delta_is_what_the_model_sent(self):
+        """apply_state fills the delta in place; a reference would record that, not the answer.
+
+        Before alpha 5.9.7 every recorded delta carried default `scene`, `world_minute` and
+        `facts`, because the harness kept the same dict apply_state was merging into. That made
+        every delta look applicable, so `noop` never once fired - a ruler that always read zero.
+        """
+        scenario = self.by_id("damage")
+        rec = measure_extract(scenario, make_scripted("irrelevant", scenario), "x")
+        self.assertEqual(set(rec["delta"]), {"mana", "mood"})
+
+    def test_unknown_key_no_longer_costs_the_whole_delta(self):
+        """Alpha 5.9.4: the inline path drops the foreign field and keeps the damage.
+
+        Before, validate_delta refused the envelope for one unknown key, so `hp_delta: -3`
+        landed nowhere and production paid for an extraction call. The archetype still says
+        "solo applies, co-op rejects" — that label is now historical; both paths apply it.
+        """
         scenario = self.by_id("damage")
         solo = measure_extract(scenario, make_scripted("unknown-keys", scenario), "x")
         coop = measure_inline(scenario, make_scripted("unknown-keys", scenario), "x")
         self.assertTrue(solo["applied_ok"])
-        self.assertFalse(coop["protocol_ok"])
-        self.assertTrue(coop["block_found"])
-        self.assertTrue(coop["fallback_to_extract"])
+        self.assertTrue(coop["applied_ok"], coop["mismatch"])
+        self.assertTrue(coop["protocol_ok"])
+        self.assertFalse(coop.get("fallback_to_extract"))
+        self.assertEqual(len(coop["rejected"]), 1, "поле отказано и это видно")
 
-    def test_trailing_comma_and_truncation_retry_then_fail(self):
+    def test_truncation_retries_then_fails(self):
+        """`truncated` is now alone in this test, because `trailing-comma` stopped failing.
+
+        5.9.8 made the comma readable in the shared parser, so it no longer costs a retry and
+        no longer belongs in a test about retries. Truncation still does: nothing in a
+        half-written object says what the rest of it was.
+        """
         scenario = self.by_id("damage")
-        for archetype in ("trailing-comma", "truncated"):
-            with self.subTest(archetype=archetype):
-                rec = measure_extract(scenario, make_scripted(archetype, scenario), "x")
-                self.assertFalse(rec["applied_ok"])
-                self.assertEqual(rec["attempts"], 2)
+        rec = measure_extract(scenario, make_scripted("truncated", scenario), "x")
+        self.assertFalse(rec["applied_ok"])
+        self.assertEqual(rec["attempts"], 2)
+
+    def test_trailing_comma_no_longer_costs_a_retry(self):
+        scenario = self.by_id("damage")
+        rec = measure_extract(scenario, make_scripted("trailing-comma", scenario), "x")
+        self.assertTrue(rec["applied_ok"], rec["error"])
+        self.assertEqual(rec["attempts"], 1, "правка формы не требует повторного запроса")
 
     def test_fenced_and_chatty_survive_solo(self):
         for archetype in ("fenced", "chatty"):

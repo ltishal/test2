@@ -71,4 +71,8 @@ class EffectsTest(unittest.TestCase):
         s=self.run_effects(self.p('drain',target='wolf',recipient='hero',resource='mana',amount=5),state={**self.state,'mana':10,'max_mana':20})
         self.assertEqual(s['mana'],15); self.assertEqual(s['world_entities'][0]['mana'],15)
     def test_protocol_effects_and_protected_fields(self):
-        self.assertEqual(validate_delta({'effects':[]}),{'effects':[]}); self.assertIsNone(validate_delta({'effects':{}})); self.assertIsNone(validate_delta({'active_effects':[]}))
+        self.assertEqual(validate_delta({'effects':[]}),{'effects':[]})
+        # 5.9.7: a wrongly typed proposal carries no consequence and `active_effects` belongs to
+        # the server. Both are reported and dropped; neither kills the block any more.
+        self.assertEqual(validate_delta({'effects':{}}),{})
+        self.assertEqual(validate_delta({'active_effects':[]}),{})

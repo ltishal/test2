@@ -23,6 +23,9 @@ class Scenario:
     # For turns recorded from real play we cannot know the "right" values, only which state
     # keys the original delta moved. At least one of them must move again.
     expect_changed: tuple = ()
+    # A turn from the journal where the original delta moved nothing. It carries no
+    # expectation, so it never counts as a pass or a fail: it measures the base rate.
+    diagnostic: bool = False
 
 
 def base_state():
@@ -124,15 +127,22 @@ def get_path(state, path):
     return value
 
 
-def scenarios_from_journal(path, limit=200, min_reply=40):
+def scenarios_from_journal(path, limit=200, min_reply=40, include_silent=True):
     """Real turns become scenarios.
 
     Exact expectations are impossible here: another model may legitimately heal for 3 instead
     of 4, or name a scene differently. What is checkable is whether the delta still *moves*
     the same part of the state. So these scenarios judge effect, not values.
+
+    Turns whose delta moved nothing are kept too, flagged `diagnostic`. They used to be
+    dropped by `and effect` — which removed exactly the population the `silent` metric exists
+    for: on the hand-written corpus silence is counted, on real play it was structurally
+    impossible. A diagnostic turn carries no expectation, so it can neither pass nor fail; it
+    answers one question: at what rate does a non-empty delta change nothing?
     """
-    from engine.journal import read_entries
-    entries = read_entries(path)
+    from engine.journal import usable_entries
+    # Stale lines are dropped, not reinterpreted: their `delta` is not what the model sent.
+    entries, _skipped = usable_entries(path)
 
     # Without an identity in the starting state, apply_state treats every turn as character
     # creation and takes the extraction path, so the inline path would never be exercised.
@@ -143,8 +153,10 @@ def scenarios_from_journal(path, limit=200, min_reply=40):
         reply = (entry.get("reply") or "").strip()
         delta = entry.get("delta")
         effect = tuple(entry.get("effect") or ())
+        # An empty delta is a legitimate answer ("nothing changed") and a different failure
+        # from a delta that claims changes and moves nothing. Only the second is measured.
         eligible = (action and len(reply) >= min_reply
-                    and isinstance(delta, dict) and effect)
+                    and isinstance(delta, dict) and bool(delta))
         if eligible:
             snapshot = entry.get("state_before") if isinstance(entry.get("state_before"), dict) else {}
             merged = {**identity, **snapshot}
@@ -156,9 +168,18 @@ def scenarios_from_journal(path, limit=200, min_reply=40):
 
     scenarios = []
     for index, (entry, action, reply, delta, effect, seen) in enumerate(reversed(found[-limit:]), start=1):
+        # The journal already decided this turn was silent; the effect list is the fallback
+        # for older lines written before `silent` existed.
+        recorded_silent = entry.get("silent")
+        diagnostic = bool(recorded_silent) if recorded_silent is not None else not effect
+        if diagnostic and not include_silent:
+            continue
         overrides = {key: value for key, value in seen.items() if key != "hp"}
         if overrides.get("race") and overrides.get("class"):
             overrides.setdefault("character_setup_pending", False)
+        note = f"в игре отвечала модель {entry.get('model')}, режим {entry.get('mode')}"
+        if diagnostic:
+            note += "; дельта не сдвинула ничего — диагностический ход"
         scenarios.append(Scenario(
             id=f"log{index:03d}",
             label=action[:48],
@@ -167,6 +188,7 @@ def scenarios_from_journal(path, limit=200, min_reply=40):
             delta=delta,
             expect_changed=effect,
             overrides=overrides,
-            note=f"в игре отвечала модель {entry.get('model')}, режим {entry.get('mode')}",
+            note=note,
+            diagnostic=diagnostic,
         ))
     return scenarios

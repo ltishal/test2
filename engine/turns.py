@@ -704,6 +704,10 @@ def stream_narration(messages, *, started_at, turn_id, visitor_id, setup_turn, s
                 yield "".join(buffered)
             if emitted and inline_enabled:
                 inline_data["delta"] = parser.finish()
+                # Kept apart from the delta: the delta is what apply_state may use, this is
+                # what the engine threw away and why. Both go to the turn journal.
+                inline_data["rejected"] = list(parser.rejected)
+                inline_data["reason"] = parser.reason
             if emitted and not complete:
                 yield "\n[Ошибка API: ответ мастера оборвался. Ход можно повторить.]"
                 return
@@ -761,6 +765,8 @@ def stage_narration(chunks, *, party, parties, owner, request_id, action, inline
                 staged_reply = {"role": "assistant", "content": "".join(parts)}
                 if inline_data["delta"] is not None:
                     staged_reply["_state_delta"] = inline_data["delta"]
+                if inline_data.get("rejected"):
+                    staged_reply["_state_delta_rejected"] = inline_data["rejected"]
                 parties.stage(owner, party["id"], party["revision"], request_id, action, staged_reply)
             except PartyConflict:
                 yield "\n[Ошибка API: партия изменилась. Откройте её снова.]"
@@ -823,13 +829,17 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     history = party["messages"] + [draft["action"], draft["reply"]]
     state = party["state"]
     delta = draft["reply"].get("_state_delta") if inline_state_enabled else None
+    # Fields the engine refused while reading the inline block. Only used for the journal:
+    # the player must not see why a field was dropped, but the eval must.
+    rejected = draft["reply"].get("_state_delta_rejected") if inline_state_enabled else None
     roll = draft["action"].get("roll")
     engine_state = draft["reply"].get("_engine_state")
     if isinstance(engine_state, dict):
         updated = engine_state
     elif delta is not None:
         try:
-            updated = extract_state(history, state, request_id, roll, inline_delta=delta)
+            updated = extract_state(history, state, request_id, roll, inline_delta=delta,
+                                    rejected=rejected)
             print(f"[state] mode=inline turn={request_id}", flush=True)
         except (StateUnavailable, ValueError, TypeError, KeyError, AttributeError):
             logger.warning("state_mode=fallback turn=%s", request_id)
@@ -851,6 +861,7 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     begin_choice(updated)
     reply = dict(draft["reply"])
     reply.pop("_state_delta", None)
+    reply.pop("_state_delta_rejected", None)
     reply.pop("_engine_state", None)
     details = []
     for key, label, unit in (("xp", "Опыт", " XP"), ("gold", "Золото", " зм"),

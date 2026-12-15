@@ -383,7 +383,12 @@ class InlineIntegrationTest(unittest.TestCase):
             saved = self.commit()
             self.assertEqual(saved, self.commit())
         self.assertGreater(extract.call_args_list[1].kwargs['max_tokens'], extract.call_args_list[0].kwargs['max_tokens'])
-        self.assertIn('один полный компактный JSON', extract.call_args.kwargs['messages'][-1]['content'])
+        # 5.9.7: the retry names the failure instead of repeating the request verbatim. A model
+        # that ran out of tokens has no reason to behave differently otherwise.
+        retry = extract.call_args.kwargs['messages'][-1]['content']
+        self.assertIn('один компактный JSON-объект', retry)
+        self.assertIn('ПРАВКА ФОРМАТА', retry)
+        self.assertIn('обрезано по лимиту', retry, 'причина названа, а не «попробуй ещё раз»')
         state = saved['state']
         self.assertEqual((saved['revision'], state['gold'], state['xp']), (1, 2, 0))
         self.assertEqual(state['inventory'][0]['name'], 'Отметка с белой цаплей')

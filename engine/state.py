@@ -39,6 +39,7 @@ from engine.effects import (
 )
 from engine.equipment import ammo_kind, consume_ammo, equipment_spec
 from engine.quests import active_quest_items, apply_quest_events, merge_quests, reconcile_quest_transfers
+from engine.rejections import EVIDENCE, collect
 from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
 from engine.turn_protocol import (KNOWN_FIELDS, SERVER_OWNED, evidence_ok,
                                   grounded_event, validate_delta)
@@ -342,24 +343,40 @@ def installed_pin(items, action, reply):
     return pins[0] if len(pins) == 1 else None
 
 
-def _transfer_items(items, transfers, latest, *, letter_transfer=None):
+def _transfer_items(items, transfers, latest, *, letter_transfer=None, rejected=None):
+    """Hand items to a named holder. Every `continue` here is a transfer that did not happen."""
+    rejected = collect(rejected)
     owners = []
     applied = set()
     if not isinstance(transfers, list):
         return items, owners
-    for event in transfers:
-        if not isinstance(event, dict) or (event is not letter_transfer and not grounded_event(event.get("evidence"), latest)):
+    for index, event in enumerate(transfers):
+        path = f"item_transfers[{index}]"
+        if not isinstance(event, dict):
+            rejected.add(path, "не объект")
+            continue
+        if event is not letter_transfer and not grounded_event(event.get("evidence"), latest):
+            rejected.add(path, "передача не подтверждена последней репликой", kind=EVIDENCE)
             continue
         item_id, quantity, holder = event.get("id"), event.get("quantity"), event.get("holder")
-        if not isinstance(item_id, str) or type(quantity) is not int or quantity <= 0:
+        if not isinstance(item_id, str):
+            rejected.add(path, "нет id предмета")
+            continue
+        if type(quantity) is not int or quantity <= 0:
+            rejected.add(path, "количество не целое положительное")
             continue
         if not isinstance(holder, str) or not holder.strip():
+            rejected.add(path, "нет получателя")
             continue
         transfer = (item_id, quantity, _item_name(holder), event["evidence"].strip())
         if transfer in applied:
             continue
         item = next((item for item in items if isinstance(item, dict) and item.get("id") == item_id), None)
-        if not item or type(item.get("quantity", 1)) is not int or item.get("quantity", 1) < quantity:
+        if not item:
+            rejected.add(path, "предмета с таким id нет в инвентаре")
+            continue
+        if type(item.get("quantity", 1)) is not int or item.get("quantity", 1) < quantity:
+            rejected.add(path, "в инвентаре меньше предметов, чем передают")
             continue
         items = _remove_inventory_items(items, [{"id": item_id, "quantity": quantity}])
         applied.add(transfer)
@@ -398,17 +415,24 @@ def narrated_receipts(inventory, entities, reply, location):
     return granted
 
 
-def _remove_inventory_items(items, removals):
+def _remove_inventory_items(items, removals, rejected=None):
+    rejected = collect(rejected)
     if not isinstance(removals, list):
         return items
     remaining = list(items)
-    for removal in removals:
+    for index, removal in enumerate(removals):
+        path = f"inventory_remove[{index}]"
         if not isinstance(removal, dict):
+            rejected.add(path, "не объект")
             continue
         name = _item_name(removal)
         item_id = removal.get("id")
         quantity = removal.get("quantity", 1)
-        if (not name and not isinstance(item_id, str)) or type(quantity) is not int or quantity <= 0:
+        if not name and not isinstance(item_id, str):
+            rejected.add(path, "нет ни id, ни названия")
+            continue
+        if type(quantity) is not int or quantity <= 0:
+            rejected.add(path, "количество не целое положительное")
             continue
         updated = []
         for item in remaining:
@@ -534,7 +558,8 @@ class StateUnavailable(Exception):
 
 STATE_HISTORY_CHARS = 1800
 
-def apply_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None, fetch_delta):
+def apply_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None, fetch_delta,
+                rejected=None):
     current = dict(DEFAULT_STATE)
     if isinstance(current_state, dict):
         current.update(deepcopy(current_state))
@@ -684,7 +709,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         if isinstance(fact_id, str) and fact_id.startswith("npc-action:"):
             npc_actions.append({"id": fact_id.removeprefix("npc-action:"),
                                 "actor": fact.get("subject"), "evidence": fact.get("detail")})
-    campaign_facts = record_npc_actions(campaign_facts, npc_actions, campaign_scene, minute, grounded)
+    campaign_facts = record_npc_actions(campaign_facts, npc_actions, campaign_scene, minute, grounded,
+                                        rejected=rejected)
     effect_proposals = new_state.pop("effects", None)
     # Never trust direct writes to engine-owned fields, including legacy extraction.
     for protected in ("active_effects", "effect_log", "mana", "max_mana", "hero_form",
@@ -871,7 +897,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                 fact_updates = [patch for patch in fact_updates if not isinstance(patch, dict) or not (
                     isinstance(patch.get("subject"), str) and SEALED_LETTER.search(patch["subject"])
                     or isinstance(patch.get("id"), str) and patch["id"].casefold() in letter_facts)]
-    new_state["facts"] = merge_facts(new_state["facts"], fact_updates)
+    new_state["facts"] = merge_facts(new_state["facts"], fact_updates, rejected=rejected)
     owned_ammo = resolved_ammo or (shot_weapon or {}).get("ammo")
     ammo_log = []
     if resolved_ammo or (shot_weapon and not next_check and not ROLL_COMMAND.search(latest) and SHOT_EVENT.search(latest)
@@ -892,6 +918,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     if transfers and not new_character:
         current["inventory"], transfer_facts = _transfer_items(
             _inventory_with_ids(current.get("inventory")), transfers, latest, letter_transfer=letter_transfer,
+            rejected=rejected,
         )
         new_state["facts"] = merge_facts(new_state["facts"], transfer_facts)
         transferred_names = {_item_name(fact["subject"]) for fact in transfer_facts}
@@ -1017,7 +1044,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
             removals.append({"name": _item_name(pin), "id": pin_id, "quantity": 1})
             if isinstance(new_state.get("inventory"), list):
                 new_state["inventory"] = [item for item in new_state["inventory"] if not PIN.search(_item_name(item))]
-        current["inventory"] = _remove_inventory_items(inventory, removals)
+        current["inventory"] = _remove_inventory_items(inventory, removals, rejected=rejected)
         proposed_items = new_state.get("inventory")
         proposed_items = proposed_items if isinstance(proposed_items, list) else []
         if not new_character and receives_sealed_letter(action, latest) and not any(
@@ -1057,7 +1084,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         reward_outcomes = None
     else:
         merged["quests"] = merge_quests(
-            old_quests, quest_changes if isinstance(quest_changes, list) else [],
+            old_quests, quest_changes if isinstance(quest_changes, list) else [], rejected=rejected,
         )
     # Preserve arrays when the model accidentally returns empty/missing arrays.
     for f in ("inventory", "notes", "conditions", "relationships", "faction_clocks",

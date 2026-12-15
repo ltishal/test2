@@ -19,6 +19,15 @@ DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 # what makes "silent delta" mean "the model's change did not land" rather than "a timestamp moved".
 NOISE_KEYS = frozenset({"last_state_event_id"})
 
+# Bumped when what a recorded field *means* changes, not when a field is added.
+#
+# 2 (5.9.7): `delta` is what the model sent. Before this the journal held a reference to the
+# dict apply_state fills in place while merging, so every line carried a normalized delta with
+# a default scene, world_minute and facts. `noop` could not fire on any such line, and a corpus
+# built from them would rebuild the eval on the ruler that lied. There is no way to recover the
+# real deltas - they were never written - so old lines are excluded rather than reinterpreted.
+JOURNAL_SCHEMA = 2
+
 # Without the state a turn started from, replaying it is guesswork: whether the hero already
 # existed, whether a roll was pending, where they stood — all of it changes the outcome. Only
 # small scalar keys and two bounded structures are kept; a snapshot must never bloat the log.
@@ -35,6 +44,62 @@ def state_snapshot(state):
         if key in state and state[key] is not None:
             snapshot[key] = state[key]
     return snapshot
+
+
+# Which state keys a delta field is allowed to move. Only unambiguous pairs are listed: a field
+# that might touch anything is evidence of nothing, and guessing would turn a measurement into
+# an opinion. `hp_event` and similar are deliberately absent — they are narration, not state.
+DELTA_TARGETS = {
+    "hp": ("hp",), "hp_delta": ("hp",), "max_hp": ("max_hp",),
+    "gold": ("gold",), "silver": ("silver",), "copper": ("copper",),
+    "facts": ("facts",), "npc_actions": ("facts",),
+    "quests": ("quests",), "quest_events": ("quests",),
+    "inventory": ("inventory",), "inventory_remove": ("inventory",),
+    "item_transfers": ("inventory",),
+    "scene": ("scene",), "notes": ("notes",),
+    "world_minute": ("world_minute",), "elapsed": ("world_minute",),
+    "schedule": ("agenda",), "agenda": ("agenda",),
+    "relationships": ("relationships",),
+    "stats": ("stats",), "skills": ("skills",), "abilities": ("abilities",),
+    "position": ("position",), "cover": ("cover",), "weapon_in_hand": ("weapon_in_hand",),
+    "languages": ("languages",), "proficiencies": ("proficiencies",),
+    "dc_modifier": ("dc_modifier",),
+}
+
+
+def refused_fields(lines):
+    """Top-level field names out of `facts[1]: нет id` style lines."""
+    found = set()
+    for line in lines or []:
+        head = str(line).split("[", 1)[0].split(":", 1)[0].strip()
+        if head:
+            found.add(head)
+    return found
+
+
+def inert_fields(delta, before, after, refused=()):
+    """Applicable fields that were accepted, merged, and changed nothing.
+
+    The fourth outcome, and the one that had no name. `rejected` covers what the engine threw
+    away, `noop` covers a delta with nothing to apply, `effect` covers what moved. A known field
+    that arrives, merges, and leaves the state identical was invisible in all three — the same
+    silence this work started from.
+
+    `refused` holds fields that already have element-level refusals. A field that refused
+    everything it was given did not "merge to nothing"; it was rejected, and counting it twice
+    would inflate the number.
+    """
+    if not isinstance(delta, dict) or not isinstance(before, dict) or not isinstance(after, dict):
+        return []
+    refused = set(refused or ())
+    inert = []
+    for field in delta:
+        targets = DELTA_TARGETS.get(field)
+        if not targets or field in refused:
+            continue
+        if all(before.get(key) == after.get(key) for key in targets):
+            inert.append(field)
+    return sorted(set(inert))
 
 
 def meaningful_changes(before, after):
@@ -61,10 +126,12 @@ class TurnJournal:
 
     def record(self, *, turn_id, mode, action, reply, delta, changed,
                model=None, provider=None, setup_turn=False, party_id=None,
-               silent=None, effect=None, state_before=None):
+               silent=None, effect=None, state_before=None, rejected=None,
+               reject_reason=None, repaired=None, inert=None):
         if silent is None:
             silent = bool(delta) and not changed
         entry = {
+            "schema": JOURNAL_SCHEMA,
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "turn_id": _clip(turn_id, 64),
             "party_id": _clip(party_id, 64),
@@ -80,6 +147,17 @@ class TurnJournal:
             # state keys this delta actually moved, isolated from per-turn bookkeeping
             "effect": list(effect or []),
             "silent": silent,
+            # Fields the model sent and the engine refused, with the reason. Empty on most
+            # turns; a line here is the difference between "the model said nothing" and
+            # "the model said something the engine dropped", which used to look identical.
+            "rejected": [str(item)[:160] for item in (rejected or [])][:12],
+            "reject_reason": _clip(reject_reason, 200),
+            # Fields the corrective retry then recovered. A refusal and its repair belong to
+            # the same turn: seeing one without the other is how the cost stays honest.
+            "repaired": [str(item)[:40] for item in (repaired or [])][:6],
+            # Accepted, merged, moved nothing. Neither a refusal nor an empty delta, so until
+            # now it showed up nowhere: the turn looked fine and the state stayed put.
+            "inert": [str(item)[:40] for item in (inert or [])][:8],
         }
         try:
             line = json.dumps(entry, ensure_ascii=False, default=str)
@@ -105,6 +183,24 @@ class TurnJournal:
                 self.path.replace(self.path.with_suffix(self.path.suffix + ".1"))
         except OSError:
             pass
+
+
+def schema_trusted(entry):
+    """Whether a line was written under a schema whose fields still mean what they say."""
+    return isinstance(entry, dict) and entry.get("schema") == JOURNAL_SCHEMA
+
+
+def usable_entries(path, limit=None):
+    """(lines written under the current schema, how many were skipped as stale).
+
+    The count is returned rather than logged because the caller is the one that can say it to
+    a person: silently dropping half a journal looks exactly like an empty journal.
+    """
+    entries = read_entries(path)
+    trusted = [entry for entry in entries if schema_trusted(entry)]
+    if limit is not None:
+        trusted = trusted[-limit:]
+    return trusted, len(entries) - len(trusted)
 
 
 def read_entries(path, limit=None):

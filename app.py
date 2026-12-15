@@ -33,11 +33,13 @@ from engine.death import (choice_catalog, death_mode_catalog, normalize_choice,
                           normalize_death_mode)
 from engine.effects import control_restriction
 from engine.equipment import require_ammo
-from engine.turn_protocol import check_delta_types, validate_delta
+from engine import repair
+from engine.rejections import Rejections
+from engine.turn_protocol import check_delta_types, payload_json, validate_delta
 from engine.provider import ProviderConfigError, resolve_provider
 from copy import deepcopy
 
-from engine.journal import journal_from_env, meaningful_changes
+from engine.journal import inert_fields, journal_from_env, meaningful_changes, refused_fields
 from journal_admin import journal_view
 from engine.state import (
     DEFAULT_STATE, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable, _budgeted_dialogue,
@@ -53,7 +55,11 @@ from party_store import PartyConflict, PartyMissing, PartyStore
 from token_usage import TokenUsage, state_turn_id
 
 BASE_DIR = Path(__file__).resolve().parent
-APP_REVISION = "2026-12-13.world-alpha5.9.2"
+# Версия сборки, а не дата сборки. Рукописная дата здесь один раз уже соврала: код 5.9.8
+# полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+# неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+# меняется вместе с кодом, дата - нет, поэтому дата убрана.
+APP_REVISION = "world-alpha5.9.8"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -649,14 +655,13 @@ def roll_dice(expr):
 
 
 def clean_json(text):
-    text = text.strip()
-    text = re.sub(r"^```(?:json)?\s*", "", text)
-    text = re.sub(r"\s*```$", "", text)
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError("Нет JSON")
-    return json.loads(text[start:end + 1])
+    """Solo's reader for the extraction answer — a wrapper, not a second parser.
+
+    It used to be its own regex-and-slice. That is how the two paths ended up disagreeing about
+    a trailing comma: neither accepted it, and neither could tell, because each was only ever
+    measured on its own. One implementation means a fix lands on both or on neither.
+    """
+    return payload_json(text)[0]
 
 
 def _signed_roll(message, state, history, *, party=None):
@@ -676,17 +681,16 @@ def _fetch_state_delta(turn_id, state_messages, is_setup):
     qwen_state = _is_yandex_qwen(EXTRACT_MODEL)
     # Reasoning providers may count internal tokens against the same completion limit.
     state_limits = (state_limit, min(4400, state_limit * 2)) if qwen_state else (3200, 6400)
+    problem = ""                      # what the first attempt got wrong, quoted in the second
     for attempt, limit in enumerate(state_limits, start=1):
         state_options = _qwen_service_options(EXTRACT_MODEL, limit) or {"max_tokens": limit}
         request_messages = state_messages
         if attempt == 2:
+            # The reason, not just "try again": a model that was cut off by max_tokens or wrote
+            # "-3" as a string has no reason to behave differently unless told what went wrong.
             request_messages = [state_messages[0], {
-                "role": "user", "content": state_messages[1]["content"] + (
-                    "\nПредыдущая сверка не вернула читаемый объект. Начни прямо с { и заверши }. "
-                    "Верни один полный компактный JSON без Markdown и объяснений. "
-                    "Для передачи предмета обнови инвентарь, цепочку владельцев и только выполненные этапы. "
-                    "Если видимый ответ не подтверждает событие, опусти его."
-                ),
+                "role": "user",
+                "content": state_messages[-1]["content"] + "\n" + repair.parse_brief(problem),
             }]
         try:
             with llm_slot() as ok:
@@ -710,8 +714,9 @@ def _fetch_state_delta(turn_id, state_messages, is_setup):
                 raise ValueError("дельта: " + "; ".join(problems[:3]))
             return new_state
         except ValueError as exc:
+            problem = str(exc) or type(exc).__name__
             app.logger.warning("Извлечение состояния: ход=%s попытка=%s причина=%s",
-                               turn_id, attempt, type(exc).__name__)
+                               turn_id, attempt, problem[:120])
             if attempt == 2:
                 raise StateUnavailable("Мастер ответил, но изменения листа не удалось прочитать. "
                                        "Повторите сохранение.") from exc
@@ -722,20 +727,63 @@ def _fetch_state_delta(turn_id, state_messages, is_setup):
             raise StateUnavailable("Лист не обновился. Можно повторить сохранение этого хода.") from exc
 
 
-def extract_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None):
+def extract_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None,
+                  rejected=None, reject_reason=None):
+    """Apply one turn, recording both halves of what was refused.
+
+    Two kinds of refusal meet here and share one journal field. The protocol layer refuses
+    whole fields (`world_second: неизвестное поле`); apply_state refuses individual nested
+    elements (`facts[2]: нет subject`). A player sees neither, and before this both were
+    equally invisible — a turn that changed nothing looked like a model with nothing to say.
+    """
     captured = {}
+    refusals = Rejections()
+    refusals.extend(rejected)
 
     def _capturing_fetch(state_turn_id, state_messages, is_setup):
         delta = _fetch_state_delta(state_turn_id, state_messages, is_setup)
-        captured["delta"] = delta
+        # A copy, not the object: apply_state fills the delta in place as it merges, so holding
+        # a reference meant the journal recorded a delta the model never sent - complete with
+        # default scene and world_minute. Anything measuring what arrived has to snapshot here.
+        captured["delta"] = deepcopy(delta) if isinstance(delta, dict) else delta
         return delta
 
+    inline_snapshot = deepcopy(inline_delta) if isinstance(inline_delta, dict) else inline_delta
     updated = apply_state(messages, current_state, turn_id, result, inline_delta=inline_delta,
-                          fetch_delta=_capturing_fetch)
+                          fetch_delta=_capturing_fetch, rejected=refusals)
+    repaired = _repair_refused(updated, messages, refusals, turn_id)
     _journal_turn(messages, current_state, updated, turn_id,
-                  inline_delta if inline_delta is not None else captured.get("delta"),
-                  inline_mode=inline_delta is not None)
+                  inline_snapshot if inline_delta is not None else captured.get("delta"),
+                  inline_mode=inline_delta is not None,
+                  rejected=refusals.entries(), reject_reason=reject_reason,
+                  repaired=repaired)
     return updated
+
+
+def _repair_refused(updated, messages, refusals, turn_id):
+    """Ask once for elements refused over their shape. Returns the fields that then landed.
+
+    The engine will not invent a fact and will not accept one it cannot ground; what it can do
+    is tell the model that `facts[2]` had no id instead of dropping it in silence. Only shape
+    refusals qualify — see engine/repair.py for why evidence is left alone.
+    """
+    if not refusals.fields():
+        return []
+    try:
+        return repair.attempt(
+            updated, messages, refusals,
+            lambda msgs: _fetch_state_delta(turn_id, msgs, False),
+            latest=messages[-1].get("content", "") if messages else "",
+        )
+    except BudgetExceeded:
+        # The guard is the same one the main turn uses, and it fires before the request is sent,
+        # so a repair never overspends - it only declines. Logged apart from a failure because
+        # an operator needs to tell "we ran out of budget" from "the repair itself went wrong".
+        app.logger.info("Повтор отклонённых элементов пропущен: дневной лимит обращений")
+        return []
+    except Exception:                    # noqa: BLE001 - a failed repair must not lose the turn
+        app.logger.exception("Повтор отклонённых элементов: не удалось")
+        return []
 
 
 def _delta_effect(messages, before, after, delta):
@@ -759,7 +807,8 @@ def _delta_effect(messages, before, after, delta):
                   if after.get(key) != baseline.get(key)), False
 
 
-def _journal_turn(messages, before, after, turn_id, delta, inline_mode=False):
+def _journal_turn(messages, before, after, turn_id, delta, inline_mode=False,
+                  rejected=None, reject_reason=None, repaired=None):
     """Record the real turn for the eval. Never raises: the player's turn matters more."""
     if JOURNAL is None:
         return
@@ -767,6 +816,8 @@ def _journal_turn(messages, before, after, turn_id, delta, inline_mode=False):
         action = messages[-2].get("content", "") if len(messages) > 1 else ""
         reply = messages[-1].get("content", "") if messages else ""
         effect, silent = _delta_effect(messages, before, after, delta)
+        # The fourth outcome: fields that were accepted, merged, and moved nothing.
+        refused = refused_fields(rejected)
         JOURNAL.record(
             turn_id=turn_id or "",
             mode="inline" if inline_mode else "extract",
@@ -774,6 +825,8 @@ def _journal_turn(messages, before, after, turn_id, delta, inline_mode=False):
             changed=meaningful_changes(before, after),
             effect=effect, silent=silent, state_before=before,
             model=MODEL, provider=PROVIDER, party_id=None,
+            rejected=rejected, reject_reason=reject_reason,
+            inert=inert_fields(delta, before, after, refused), repaired=repaired,
         )
     except Exception:                    # noqa: BLE001 - logging must not break the turn
         app.logger.exception("Журнал ходов: не удалось записать ход")
@@ -950,7 +1003,7 @@ def _snapshot_response(snapshot):
     if isinstance(snapshot, dict) and isinstance(snapshot.get("draft"), dict):
         draft = snapshot["draft"]
         snapshot = {**snapshot, "draft": {**draft, "reply": {k: v for k, v in draft["reply"].items()
-                                                            if k not in {"_state_delta", "_engine_state"}}}}
+                                                            if k not in {"_state_delta", "_state_delta_rejected", "_engine_state"}}}}
     response = jsonify(snapshot)
     response.headers["Cache-Control"] = "no-store"
     return response

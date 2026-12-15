@@ -1,6 +1,8 @@
 """Quest records, progression and model context."""
 import json
 import random
+
+from engine.rejections import collect
 import re
 from copy import deepcopy
 from itertools import chain
@@ -619,11 +621,23 @@ def quest_steps_open(quest):
     return isinstance(stages, list) and any(isinstance(stage, dict) and not stage.get("done") for stage in stages)
 
 
-def merge_quests(old, changes):
+def merge_quests(old, changes, rejected=None):
+    """Apply quest changes; every `continue` below writes down why it refused.
+
+    The stage case is the one worth having: a model that lists stages as conditions
+    (`{"condition": "..."}`) instead of text gets the whole quest dropped, and before this
+    it looked exactly like a model that said nothing about quests at all.
+    """
+    rejected = collect(rejected)
     merged = [deepcopy(quest) if quest.get("event_driven") else quest
               for value in old if (quest := normalize_quest(value))]
-    for change in changes:
-        if not isinstance(change, dict) or not quest_name(change):
+    for index, change in enumerate(changes):
+        path = f"quests[{index}]"
+        if not isinstance(change, dict):
+            rejected.add(path, "не объект")
+            continue
+        if not quest_name(change):
+            rejected.add(path, "нет name")
             continue
         change = dict(change)
         change.pop("reward_terms_evidence", None)
@@ -642,6 +656,7 @@ def merge_quests(old, changes):
             staged_rows = item.get("stages")
             if (not stages and isinstance(staged_rows, list)
                     and any(isinstance(row, dict) and "condition" in row for row in staged_rows)):
+                rejected.add(path, "стадии заданы условиями, а не текстом")
                 continue
             if stages:
                 item.update(stages=stages, status="offered", current_stage=0, event_driven=True)

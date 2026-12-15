@@ -257,9 +257,15 @@ class LatencyTest(unittest.TestCase):
 
 class JournalCorpusTest(unittest.TestCase):
     def write(self, entries):
+        """Fixture lines get the current schema, because without it they are unreadable.
+
+        Since 5.9.8 `scenarios_from_journal` drops lines written before the delta was recorded
+        faithfully. A fixture that omits the marker would test an empty corpus and pass.
+        """
+        from engine.journal import JOURNAL_SCHEMA
         path = Path(tempfile.mkdtemp(prefix="corpus-")) / "turns.jsonl"
-        path.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries),
-                        encoding="utf-8")
+        path.write_text("".join(json.dumps({"schema": JOURNAL_SCHEMA, **e}, ensure_ascii=False)
+                                + "\n" for e in entries), encoding="utf-8")
         return path
 
     def test_real_turns_become_scenarios(self):

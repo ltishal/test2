@@ -17,10 +17,15 @@ class ProtocolTest(unittest.TestCase):
             self.assertEqual(p.finish(),payload)
 
     def test_invalid_truncated_and_null_fall_back(self):
-        for suffix in ('{broken'+END, '{"scene":{}}', 'null'+END, '{}'+END+'more', '{"world_entities":42}'+END):
+        for suffix in ('{broken'+END, '{"scene":{}}', 'null'+END, '{}'+END+'more'):
             p=DeltaStream()
             self.assertEqual(p.feed('Текст'+START+suffix),'Текст')
             self.assertIsNone(p.finish())
+        # 5.9.7: a harmless wrong type inside an otherwise readable block is dropped and reported.
+        # It used to take the whole block with it, and co-op paid an extraction call for that.
+        p=DeltaStream(); p.feed('Текст'+START+'{"world_entities":42}'+END)
+        self.assertEqual(p.finish(), {})
+        self.assertTrue(any("world_entities" in line for line in p.rejected), p.rejected)
 
     def test_missing_block_and_empty_delta(self):
         p=DeltaStream(); self.assertEqual(p.feed('Обычный текст.'),'Обычный текст.'); self.assertIsNone(p.finish())
@@ -28,8 +33,16 @@ class ProtocolTest(unittest.TestCase):
 
     def test_protected_fields_and_bad_types(self):
         self.assertEqual(validate_delta({'xp':1000,'level':99,'hp_delta':-3}),{'hp_delta':-3})
-        for v in ({'hp_delta':True},{'scene':[]},{'bogus':1},{'facts':[{'bad':float('nan')}]},{'gold':10**20}):
+        # Envelope failures still refuse everything: an unsafe value means the answer cannot be
+        # trusted field by field.
+        for v in ({'hp_delta':True},{'facts':[{'bad':float('nan')}]},{'gold':10**20}):
             self.assertIsNone(validate_delta(v))
+        # Alpha 5.9.7: a field the engine cannot use - unknown, or of a harmless wrong type -
+        # is dropped and reported instead of costing the whole block. While "nothing to apply"
+        # and "applied nothing" were indistinguishable, refusing was the only honest option;
+        # the eval records them apart now, so the block is no longer thrown away to stay honest.
+        for v in ({'scene':[]},{'bogus':1}):
+            self.assertEqual(validate_delta(v), {})
 
     def test_overlong_metadata_not_visible(self):
         p=DeltaStream(); self.assertEqual(p.feed('Текст'+START+'x'*25000+END),'Текст'); self.assertIsNone(p.finish())
