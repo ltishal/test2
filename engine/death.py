@@ -37,6 +37,24 @@ DYING = "dying"
 STABLE = "stable"
 DEAD = "dead"
 
+# Нулевое состояние есть не только у героя. Существа приходят к нулю хитов по тем же
+# правилам, и переход там так же односторонний. Словарь живёт рядом с правилами героя:
+# иначе карточка спасброска и карточка существа однажды разойдутся в том, что считать
+# смертью, — а расхождение игрок увидит как ожившего покойника.
+TERMINAL_LIFE = ("dead", "destroyed")
+ENTITY_DOWN_TEXT = "побеждён (0 HP)"
+ENTITY_DEAD_TEXT = "погиб"
+
+
+def entity_terminal(entity):
+    """Существо уже мертво. Этот переход не отменяется описанием сцены."""
+    return isinstance(entity, dict) and entity.get("life_state") in TERMINAL_LIFE
+
+
+def entity_zero_text(entity):
+    """Что писать в status, когда хиты существа дошли до нуля."""
+    return ENTITY_DEAD_TEXT if entity_terminal(entity) else ENTITY_DOWN_TEXT
+
 DEATH_MODES = {
     SOFT: {
         "label": "Мягкий",

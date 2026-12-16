@@ -6,6 +6,7 @@ from copy import deepcopy
 import re
 from uuid import uuid4
 from engine.world import records, merge_entities, key, text, KINDS, life_state
+from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, entity_terminal
 
 STATS = {'str','dex','con','int','wis','cha'}
 CONTROLS = {'sleep','paralysis','hypnosis','fear','restrained','stun','silence','other'}
@@ -70,8 +71,12 @@ def change_pool(obj, resource, delta):
     need(not (resource=='hp' and (before==0 or life_state(obj)!='alive') and delta>0), 'Обычное лечение не воскрешает')
     after=max(0,min(maximum,before+delta)); obj[resource]=after
     if resource=='hp' and after==0 and obj.get('kind') in ('npc','creature'):
-        obj['status']='побеждён (0 HP)'
-        if life_state(obj) not in ('dead','destroyed'): obj['life_state']='defeated'
+        # Тот же односторонний переход, что и в apply_npc_damage: погибший остаётся
+        # погибшим, побеждённый — побеждённым.
+        if entity_terminal(obj):
+            obj['life_state']='dead'; obj['status']=ENTITY_DEAD_TEXT
+        else:
+            obj['status']=ENTITY_DOWN_TEXT; obj['life_state']='defeated'
     return after-before
 
 def active(state):

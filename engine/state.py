@@ -44,7 +44,7 @@ from engine.rewards import level_for_xp, settle_rewards, xp_threshold_for_level
 from engine.turn_protocol import (KNOWN_FIELDS, SERVER_OWNED, evidence_ok,
                                   grounded_event, validate_delta)
 from engine.world import (
-    NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
+    DEAD_STATES, NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
     entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
     restore_scene_people, sync_life, world_context,
 )
@@ -803,7 +803,14 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
                 protected_target.pop("status", None)
             if type(existing_target.get("hp")) is int:
                 protected_target["hp"] = existing_target["hp"]
-    new_state["world_entities"] = apply_npc_damage(entities, npc_outcome)
+    # Мастер вправе объявить смерть описанием. Если он это сделал про того же, кому
+    # сейчас обнулили хиты, обнуление обязано записать смерть, а не «побеждён».
+    lethal = bool(npc_outcome) and any(
+        isinstance(patch, dict) and world_key(patch.get("status")) in DEAD_STATES
+        and (patch.get("id") == npc_outcome["id"]
+             or world_key(patch.get("name")) == world_key(npc_outcome.get("name")))
+        for patch in (world_patches or []))
+    new_state["world_entities"] = apply_npc_damage(entities, npc_outcome, lethal=lethal)
     if next_check and next_check is not previous_check:
         bind_damage_target({"world_entities": entities}, next_check, proposed)
         if last_event_id:

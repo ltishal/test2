@@ -5,6 +5,7 @@ from copy import deepcopy
 from uuid import uuid4
 
 from engine.turn_protocol import evidence_ok
+from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE, entity_terminal
 
 KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
 # Relative power within the world's fiction, not scaled to the player's level.
@@ -144,6 +145,17 @@ def remote_name_claim(entities, name, location, reply):
     )
 
 
+def name_of_the_dead(entities, name):
+    """Имя принадлежит погибшему. Живой NPC с тем же именем — отдельная запись.
+
+    Не путать с remote_name_claim: там имя звучит из чужого места, здесь — из прошлого.
+    """
+    return bool(name) and any(
+        entry.get('kind') in ('npc', 'creature') and entity_terminal(entry)
+        and any(key(alias) == key(name) for alias in entity_names(entry))
+        for entry in entities)
+
+
 def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=None):
     """Apply small evidence-grounded patches; identity and combat HP belong to the server."""
     result = deepcopy(records(state))
@@ -194,6 +206,13 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
         else:
             if not name or not isinstance(kind,str) or kind not in KINDS: continue
             matches = [e for e in result if e.get('kind')==kind and any(key(alias) == key(name) for alias in entity_names(e))]
+            # Патч о живом человеке не переписывает запись погибшего: иначе биография
+            # покойника переезжает на нового NPC, а карточка в энциклопедии остаётся одна.
+            if kind in ('npc','creature') and any(entity_terminal(e) for e in matches):
+                living = [e for e in matches if not entity_terminal(e)]
+                if not living and name_of_the_dead(result, name):
+                    continue
+                matches = living
             location = key(patch.get('location'))
             if role_matches:
                 matches = role_matches
@@ -907,6 +926,12 @@ def world_context(state, query, limit=12, *, player_query=None):
     for e in ranked:
         if len(selected) >= limit:
             break
+        # Погибшего показываем только тем, кто о нём спросил. Иначе он стоит в контексте
+        # рядом с похожим живым NPC, описания совпадают, и рассказ сшивает их в одного:
+        # так убитый Йорен вернулся именем случайного путника с фонарём.
+        if (e.get('kind') in ('npc','creature') and life_state(e) in TERMINAL_LIFE
+                and not any(mentions(alias, explicit) for alias in entity_names(e))):
+            continue
         entry = {k: text(e.get(k), n) for k,n in {'id':80,'name':160,'kind':30,'description':260,
                  'location':180,'role':40,'traits':160,'status':120,'threat':30,'form':120,'environment':160,
                  'access':24,'arrival_evidence':180}.items() if isinstance(e.get(k),str)}
@@ -949,11 +974,21 @@ def bind_damage_target(state, check, proposal):
         check['world_target_id']=target['id']
 
 
-def apply_npc_damage(entities, outcome):
+def apply_npc_damage(entities, outcome, *, lethal=False):
+    """Обнуление хитов: единственное место, где существо переходит в ноль.
+
+    Смерть необратима. Раньше здесь безусловно писалось «побеждён», и это затирало
+    «погиб», объявленный на этом же ходу: мастер убивал противника, движок возвращал
+    его в «побеждён», и на следующем ходу рассказ достраивал живого из покойника.
+    """
     for e in entities:
         if outcome and e['id']==outcome['id']:
             e['hp']=outcome['hp_after']
-            if e['hp']==0: e['status']='побеждён (0 HP)'; e['life_state']='defeated'
+            if e['hp']==0:
+                if lethal or entity_terminal(e):
+                    e['life_state']='dead'; e['status']=ENTITY_DEAD_TEXT
+                else:
+                    e['life_state']='defeated'; e['status']=ENTITY_DOWN_TEXT
     return entities
 
 

@@ -1,0 +1,88 @@
+{
+  "diff_summary": {
+    "files": {
+      "engine/death.py": {
+        "added": 18,
+        "removed": 0
+      },
+      "engine/world.py": {
+        "added": 37,
+        "removed": 2
+      },
+      "engine/effects.py": {
+        "added": 7,
+        "removed": 2
+      },
+      "engine/state.py": {
+        "added": 9,
+        "removed": 2
+      },
+      "app.py": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    "added": 72,
+    "removed": 7
+  },
+  "findings": [],
+  "mutations": [
+    {
+      "file": "engine/death.py",
+      "token": "TERMINAL_LIFE",
+      "verdict": "KILLED",
+      "reason": "[chat] queue_ms=0 first_text_ms=4 response_ms=16 attempts=1 output_tokens=-"
+    },
+    {
+      "file": "engine/death.py",
+      "token": "entity_terminal",
+      "verdict": "KILLED",
+      "reason": "[chat] queue_ms=0 first_text_ms=7 response_ms=23 attempts=1 output_tokens=-"
+    },
+    {
+      "file": "engine/world.py",
+      "token": "entity_terminal",
+      "verdict": "KILLED",
+      "reason": "[chat] queue_ms=0 first_text_ms=4 response_ms=18 attempts=1 output_tokens=-"
+    },
+    {
+      "file": "engine/world.py",
+      "token": "TERMINAL_LIFE",
+      "verdict": "KILLED",
+      "reason": "[chat] queue_ms=0 first_text_ms=7 response_ms=26 attempts=1 output_tokens=-"
+    },
+    {
+      "file": "engine/effects.py",
+      "token": "entity_terminal",
+      "verdict": "KILLED",
+      "reason": "[chat] queue_ms=0 first_text_ms=7 response_ms=25 attempts=1 output_tokens=-"
+    }
+  ],
+  "repro": [],
+  "invariants": [
+    {
+      "id": "INV-1",
+      "title": "Нулевое состояние одностороннее"
+    },
+    {
+      "id": "INV-2",
+      "title": "Писателей нулевого состояния — один"
+    },
+    {
+      "id": "INV-3",
+      "title": "Смерть назначает мастер и бросок, не ноль хитов"
+    },
+    {
+      "id": "INV-4",
+      "title": "Имя погибшего не наследуется"
+    },
+    {
+      "id": "INV-5",
+      "title": "Труп вне контекста, пока о нём не спросили"
+    },
+    {
+      "id": "INV-6",
+      "title": "Патч без цитаты не применяется"
+    }
+  ]
+}
