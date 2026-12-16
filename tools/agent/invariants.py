@@ -256,20 +256,54 @@ def describe():
     return "\n".join(lines).rstrip()
 
 
+def audit_diff(root, targets):
+    """Синтетический дифф из целых файлов: сплошной аудит, а не только новых строк.
+
+    `--diff` смотрит лишь добавленные строки — это верно для проверки правки, но не
+    отвечает на вопрос «где это правило уже нарушено». Тот же сканер получает дифф,
+    в котором «добавлен» весь файл, и проверяет каждую функцию.
+    """
+    root = Path(root)
+    files = []
+    for target in targets:
+        path = Path(target)
+        if not path.is_absolute():
+            path = root / path
+        if path.is_dir():
+            files.extend(sorted(p for p in path.rglob("*.py") if "__pycache__" not in p.parts))
+        elif path.exists() and path.suffix == ".py":
+            files.append(path)
+    chunks = []
+    for path in files:
+        try:
+            rel = path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = path.name
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        chunks.append(f"--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{len(lines)} @@")
+        chunks.extend("+" + line for line in lines)
+    return "\n".join(chunks)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Статический скан диффа против каталога инвариантов")
     ap.add_argument("--diff", help="файл с унифицированным диффом; '-' читает stdin")
+    ap.add_argument("--paths", nargs="+",
+                    help="файлы и/или каталоги для сплошного аудита всего кода (вместо --diff)")
     ap.add_argument("--root", default=".", help="корень репозитория")
     ap.add_argument("--json", action="store_true", help="машинный вывод")
     ap.add_argument("--list", action="store_true", help="показать каталог инвариантов")
     args = ap.parse_args(argv)
 
-    if args.list or not args.diff:
+    if args.list or (not args.diff and not args.paths):
         print(describe())
         return 0
 
-    text = sys.stdin.read() if args.diff == "-" else Path(args.diff).read_text(encoding="utf-8")
-    findings = scan(text, args.root)
+    if args.paths:
+        findings = scan(audit_diff(args.root, args.paths), args.root)
+    else:
+        text = sys.stdin.read() if args.diff == "-" else Path(args.diff).read_text(encoding="utf-8")
+        findings = scan(text, args.root)
     if args.json:
         print(json.dumps([asdict(item) for item in findings], ensure_ascii=False, indent=2))
     else:

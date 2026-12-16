@@ -53,7 +53,7 @@ DOWN_STATES = {'defeated','unconscious','побежден','побеждена',
 
 def life_state(entity):
     saved=entity.get('life_state')
-    if saved in ('dead','destroyed'): return saved
+    if saved in TERMINAL_LIFE: return saved
     status=key(entity.get('status'))
     if status in DEAD_STATES: return 'destroyed' if status.startswith(('уничтож','destroy')) else 'dead'
     if saved in ('unconscious','defeated'): return saved
@@ -265,7 +265,7 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
         # Life-state is sticky; a model cannot resurrect by changing prose.
         if entity.get('kind') in ('npc','creature'):
             prior = life_state(entity)
-            if prior in ('dead','destroyed'): entity['life_state'] = prior
+            if prior in TERMINAL_LIFE: entity['life_state'] = prior
             elif key(patch.get('status')) in DEAD_STATES or (prior=='alive' and key(patch.get('status')) in DOWN_STATES):
                 # hp принадлежит движку. Существо с положительным hp не гибнет от описания:
                 # это решает урон числом. Иначе «больше не поднимается» убивает цель с 1 HP,

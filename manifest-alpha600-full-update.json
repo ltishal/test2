@@ -1,0 +1,187 @@
+{
+  "archive": "alpha600-full-update.zip",
+  "built": "2026-12-16",
+  "base": "alpha 5.9.8 → 6.0.0 + агенты",
+  "files": [
+    {
+      "group": "5.9.9",
+      "path": "engine/turns.py",
+      "size": 74142,
+      "sha256": "51eb4bf631a54e58830e1f6df7a36987d62e679df10a744f895b572cbc6aba74"
+    },
+    {
+      "group": "5.9.9",
+      "path": "tests/test_alpha599_narration_kept.py",
+      "size": 5059,
+      "sha256": "36ae9eaca4a58a6b7008b52dc831fb886eae7584818a4d3833dfa115feccc8e1"
+    },
+    {
+      "group": "5.9.9",
+      "path": "tests/test_inline_integration.py",
+      "size": 159938,
+      "sha256": "c59ee490f01b6446ba8c5cbcb153ec0ebbadeff10a2a2d28f0aa0e8acc3fe76b"
+    },
+    {
+      "group": "5.9.9",
+      "path": "RELEASE-alpha598.txt",
+      "size": 5418,
+      "sha256": "0a13db01ba6e913a17985dbd1c7699fa9043df64f460e1c12bff7de52cf45c4d"
+    },
+    {
+      "group": "5.9.9",
+      "path": "RELEASE-alpha599.txt",
+      "size": 5586,
+      "sha256": "41a5cc8d0bf2ff7bc2eac96df6ba447560fbe6d5dfadb6062a237b65795b3f66"
+    },
+    {
+      "group": "6.0.0",
+      "path": "engine/death.py",
+      "size": 39571,
+      "sha256": "d9c0bbd443f301498f4ca0e877ab857b51780d87279034cb912f4b2e690a71b3"
+    },
+    {
+      "group": "6.0.0",
+      "path": "engine/effects.py",
+      "size": 29617,
+      "sha256": "9161bde65b67a6d20629fa8593fe5517bf84ea54b97ea02ea922431a5b14535d"
+    },
+    {
+      "group": "6.0.0",
+      "path": "engine/state.py",
+      "size": 95978,
+      "sha256": "b2dcc0c610c28dd0e330f0b8b8621f8df61e6ea3de15e0449ff8e816ad36684d"
+    },
+    {
+      "group": "6.0.0",
+      "path": "engine/world.py",
+      "size": 66440,
+      "sha256": "560d436519d14c7ad9a422dc5618bc2d5a5f41635ad768cf37dc8576ebc33211"
+    },
+    {
+      "group": "6.0.0",
+      "path": "app.py",
+      "size": 71087,
+      "sha256": "49f14da31a5a1784ff47b1fe20d7e6fda1837312900c633aa48f5f250ae67376"
+    },
+    {
+      "group": "6.0.0",
+      "path": "tests/test_alpha600_entity_death.py",
+      "size": 8229,
+      "sha256": "3030a861c451f1cee51508088fa1a1e428bc9683f5900a23113b0fab2c4bfd55"
+    },
+    {
+      "group": "6.0.0",
+      "path": "README-alpha600-entity-death.txt",
+      "size": 7117,
+      "sha256": "4d56210800668645281efdab0e8bb4d452ff13fe1a8535685bb60df049914077"
+    },
+    {
+      "group": "6.0.0",
+      "path": "RELEASE-alpha600.txt",
+      "size": 13469,
+      "sha256": "616d313ade5938092973d9f6935a63af80dacdebd6a90e050f7e293fe5492ec0"
+    },
+    {
+      "group": "6.0.0",
+      "path": "alpha600-entity-death.patch",
+      "size": 8762,
+      "sha256": "eef8419da52e1ce9f223f03caf842ac1f04652dcbb54c0952061c03598bde9d6"
+    },
+    {
+      "group": "6.0.0",
+      "path": "alpha600-release.patch",
+      "size": 9387,
+      "sha256": "b8f2244d673165be91467d153917aeb1775d646138189f6d1a9bb360a6f5bb0d"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/.gitignore",
+      "size": 25,
+      "sha256": "3047fe428b7fff8e238694857b8a0219d6414c8dd1af44b6664f664ecc1e404d"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/README.md",
+      "size": 9932,
+      "sha256": "6cd107ffaea18f2cf5e3938e1544cc754d06ec382ad930357650e75edc389132"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/__init__.py",
+      "size": 854,
+      "sha256": "243c7213616c9e4a9d6c853e415ca37219682d9aa7a913783c7f696de3046b6c"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/fixtures/yoren-state.json",
+      "size": 554,
+      "sha256": "fb34c7f8954ac53fcf6df06e31e63a45e6a393ba8adfbe4cde1cdc41e5d46f17"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/fixtures/yoren.jsonl",
+      "size": 966,
+      "sha256": "2f86d3887b17349e846c9b26c5cd5b82991d573172c9555362c3d66fc404c4e9"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/invariants.py",
+      "size": 13431,
+      "sha256": "70565a2dc922fd864052467d9f9de76ddbeafd633916ca9c4c73787b7de10035"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/mutate.py",
+      "size": 8052,
+      "sha256": "bb988b3d1c501742f7b32d05de595908e8ad871d3acace14bdafab3acc94e3d4"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/prompts/reviewer.md",
+      "size": 3943,
+      "sha256": "e74509412d673c74ab2b4c49ce4e302918df4b48b5d483f81e215bb7bb8d0ca3"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/repro.py",
+      "size": 10077,
+      "sha256": "ca91f82d730ca62c396b37b09cda8439b515403047c3173c9007f561538ceb56"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/reviewer.py",
+      "size": 4686,
+      "sha256": "e2bb9a29fab77f1bfd29cb4a121a6a5873dfa2cdcfc803eef970b5097b8d4e7f"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/run.py",
+      "size": 6011,
+      "sha256": "87f3d1ce1a12788dcdd57f3b41e3d6625460558c5bc89a82bc4949a9ac2d8f04"
+    },
+    {
+      "group": "agents",
+      "path": "tools/agent/run_agent.bat",
+      "size": 2245,
+      "sha256": "aa47ce4bf042476df1b5536689f8063073919191210b0c6cef241490f8ab4e87"
+    },
+    {
+      "group": "agents",
+      "path": "tests/test_agent_tools.py",
+      "size": 5508,
+      "sha256": "a909a45cdf3b157b117e272cfad6352402c0b09c9c5825948012ffafc8b42a77"
+    },
+    {
+      "group": "agents",
+      "path": ".github/workflows/agent-review.yml",
+      "size": 1165,
+      "sha256": "b613e539badeaa5db7da4f41431deeee3d8b309599a003bdc06809e2a6e68465"
+    },
+    {
+      "group": "docs",
+      "path": "README-alpha600-agent-tools.txt",
+      "size": 2638,
+      "sha256": "571f9a5e875b62cc25fd434ffeac14b959f4be900080a101a60f14b1e53ccc23"
+    }
+  ]
+}

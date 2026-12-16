@@ -34,6 +34,7 @@ from engine.death import (choice_catalog, death_mode_catalog, normalize_choice,
 from engine.effects import control_restriction
 from engine.equipment import require_ammo
 from engine import repair
+from engine.memory import fold as fold_memory
 from engine.rejections import Rejections
 from engine.turn_protocol import check_delta_types, payload_json, validate_delta
 from engine.provider import ProviderConfigError, resolve_provider
@@ -59,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
 # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
 # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
 # меняется вместе с кодом, дата - нет, поэтому дата убрана.
-APP_REVISION = "world-alpha6.0.0"
+APP_REVISION = "world-alpha6.1.0"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -495,6 +496,10 @@ RECENT_HISTORY_CHARS = max(800, int(os.getenv("RECENT_HISTORY_CHARS", "2400")))
 SUMMARY_INPUT_CHARS = max(600, int(os.getenv("SUMMARY_INPUT_CHARS", "1800")))
 SUMMARY_MAX_TOKENS = max(128, int(os.getenv("SUMMARY_MAX_TOKENS", "400")))
 SUMMARY_MAX_SESSIONS = int(os.getenv("SUMMARY_MAX_SESSIONS", "128"))
+# Как ведётся память прошлого: local — движок сводит сам (engine/memory.py, ноль вызовов
+# модели), llm — отдельный вызов модели (как до 6.1), off — выжимку не вести.
+SUMMARY_MODE = (os.getenv("SUMMARY_MODE") or "local").strip().lower()
+SUMMARY_MAX_CHARS = max(400, int(os.getenv("SUMMARY_MAX_CHARS", "1600")))
 
 # Резюме прошлого живёт на сервере, по session_id. Клиент его не хранит
 # и не присылает — иначе оно пересчитывалось бы каждый ход.
@@ -567,6 +572,13 @@ def _messages_with_memory(messages, session_id, *, character_setup=False, party_
     return system + tail
 
 
+def _store_summary(party_id, session_id, text, folded):
+    if party_id:
+        PARTIES.save_summary(party_id, text, folded)
+    else:
+        _summary_put(session_id, text, folded)
+
+
 def _refresh_summary(dialogue, session_id, turn_id, party_id=None):
     summary = PARTIES.summary(party_id) if party_id else _summary_get(session_id)
     folded = summary["folded"]
@@ -576,6 +588,16 @@ def _refresh_summary(dialogue, session_id, turn_id, party_id=None):
     recent = _budgeted_dialogue(dialogue[folded:target], SUMMARY_INPUT_CHARS)
     new_text = "\n".join(f"{message['role']}: {message['content']}" for message in recent if message.get("content"))
     if not new_text:
+        return
+
+    if SUMMARY_MODE == "off":
+        _store_summary(party_id, session_id, summary["text"], target)
+        return
+    if SUMMARY_MODE != "llm":
+        # Движок сводит память сам: те же реплики, ноль запросов к модели.
+        text = fold_memory(summary["text"], recent, max_chars=SUMMARY_MAX_CHARS)
+        if text:
+            _store_summary(party_id, session_id, text, target)
         return
 
     previous = summary["text"]
@@ -598,10 +620,7 @@ def _refresh_summary(dialogue, session_id, turn_id, party_id=None):
         choice = resp.choices[0]
         summary_text = (choice.message.content or "").strip()
         if summary_text and getattr(choice, "finish_reason", None) != "length":
-            if party_id:
-                PARTIES.save_summary(party_id, summary_text, target)
-            else:
-                _summary_put(session_id, summary_text, target)
+            _store_summary(party_id, session_id, summary_text, target)
     except Exception as exc:
         app.logger.warning("Не удалось обновить резюме: %s", type(exc).__name__)
 
@@ -901,6 +920,8 @@ def api_health():
         "narration_setup_tokens": NARRATION_SETUP_TOKENS,
         "narration_retry_tokens": NARRATION_RETRY_TOKENS,
         "recent_history_chars": RECENT_HISTORY_CHARS,
+        "summary_mode": SUMMARY_MODE,
+        "summary_max_chars": SUMMARY_MAX_CHARS,
         "summary_input_chars": SUMMARY_INPUT_CHARS,
         "summary_max_tokens": SUMMARY_MAX_TOKENS,
         "frequency_penalty": FREQ_PENALTY,
