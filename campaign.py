@@ -99,8 +99,53 @@ CHECK_ABILITIES = {"str", "dex", "con", "int", "wis", "cha",
                    "сила", "ловкость", "телосложение", "интеллект", "мудрость", "харизма"}
 SPECIAL_ABILITIES = ("Второе дыхание", "Дыхание дракона")
 
+# Сложность проверки/спасброска назначает движок: число в прозе мастера — подсказка, а не
+# механика. База — «средняя» по шкале правил; сцена двигает её полем dc_modifier
+# (структурная дельта состояния), а не текстом ответа.
+CHECK_DC_BASE = 12
+DC_MODIFIER_LIMIT = 10
+CHECK_DC_LIMIT = (5, 30)
+# Класс сложности особи: голый гоблин — 8, обычный человек — 10, тролль — 16–18.
+# Ступень угрозы (relative power в мире) и есть уровень существа; по ней класс
+# считается один раз и запоминается в combat_profile, чтобы один и тот же враг
+# не менял DC от хода к ходу и одинаковые враги получали одинаковое число.
+CREATURE_DC = {"minor": 8, "normal": 10, "dangerous": 13, "elite": 16, "legendary": 18}
+CREATURE_DC_DEFAULT = 10
 
-def pending_check(reply, proposed=None, scene=None, *, defense_dc=None):
+
+def creature_difficulty(entity):
+    """Класс сложности особи. Стабилен: закреплённый в профиле класс важнее threat."""
+    if not isinstance(entity, dict):
+        return CREATURE_DC_DEFAULT
+    stored = entity.get("combat_profile")
+    if isinstance(stored, dict) and type(stored.get("dc")) is int:
+        value = stored["dc"]
+    else:
+        threat = entity.get("threat")
+        value = CREATURE_DC.get(threat if isinstance(threat, str) else "", CREATURE_DC_DEFAULT)
+    low, high = CHECK_DC_LIMIT
+    return max(low, min(high, value))
+
+
+def server_check_dc(state, target=None):
+    """Серверная сложность проверки: класс цели (если проверка против существа) или
+    средняя 12 для препятствия, плюс поправка сцены."""
+    if isinstance(target, dict):
+        base = creature_difficulty(target)
+    else:
+        base = CHECK_DC_BASE
+    if not isinstance(state, dict):
+        return base
+    modifier = state.get("dc_modifier")
+    if type(modifier) is int:
+        modifier = max(-DC_MODIFIER_LIMIT, min(DC_MODIFIER_LIMIT, modifier))
+    else:
+        modifier = 0
+    low, high = CHECK_DC_LIMIT
+    return max(low, min(high, base + modifier))
+
+
+def pending_check(reply, proposed=None, scene=None, *, defense_dc=None, check_dc=None):
     """A check must be announced in the actual reply. Older replies can be inferred."""
     if not isinstance(reply, str):
         return None
@@ -119,7 +164,8 @@ def pending_check(reply, proposed=None, scene=None, *, defense_dc=None):
             return None
         skill, dc, modifier = request.groups()
         return pending_check(f"{request[0]}. /roll 1d20{modifier}",
-                             {**suggested, "kind": "check", "title": suggested.get("title") or skill}, scene)
+                             {**suggested, "kind": "check", "title": suggested.get("title") or skill}, scene,
+                             check_dc=check_dc)
     formulas = {formula_key(match[1]) for match in commands}
     if None in formulas or len(formulas) != 1:
         return None
@@ -139,6 +185,11 @@ def pending_check(reply, proposed=None, scene=None, *, defense_dc=None):
     nearby = reply[max(0, command.start() - 470):command.start()].replace("*", "")
     targets = list(DIFFICULTY.finditer(nearby))
     dc = defense_dc if defense_dc is not None else next(iter(difficulties), None)
+    # Серверный DC заменяет число из прозы для check/save. Нужен и для определения
+    # вида проверки, когда мастер не написал число словами.
+    server_dc = check_dc if type(check_dc) is int and 1 <= check_dc <= 100 else None
+    if dc is None and server_dc is not None:
+        dc = server_dc
     suggested = proposed if isinstance(proposed, dict) else {}
     title = _text(suggested.get("title"))
     kind = suggested.get("kind")
@@ -167,6 +218,8 @@ def pending_check(reply, proposed=None, scene=None, *, defense_dc=None):
         # The previous comparison can be quoted in a request for damage.
         if not suggested and nearby.rfind("урон") < targets[-1].start():
             kind = "attack"
+    if kind in {"check", "save"} and server_dc is not None:
+        dc = server_dc
     if kind in {"check", "attack", "save"} and (dc is None or not 1 <= dc <= 100):
         return None
     if kind not in {"check", "attack", "save"}:
@@ -203,7 +256,8 @@ def check_instructions_in_card(reply, check):
     commands = list(ROLL_COMMAND.finditer(reply))
     if not commands or any(formula_key(match[1]) != formula_key(check.get("announced_expr", check["expr"])) for match in commands):
         return reply
-    if (check.get("ammo") or check.get("actor_id")) and type(check.get("dc")) is int:
+    if (check.get("ammo") or check.get("actor_id")
+            or check.get("kind") in {"check", "save"}) and type(check.get("dc")) is int:
         # The card carries the resolved formula and DC. Keep mechanical
         # numbers mentioned in prose consistent with that card.
         reply = re.sub(r"(\*\*|`)(" + ROLL_COMMAND.pattern + r")\s*,?\s*"

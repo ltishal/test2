@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
 # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
 # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
 # меняется вместе с кодом, дата - нет, поэтому дата убрана.
-APP_REVISION = "world-alpha6.1.0"
+APP_REVISION = "world-alpha6.2.1"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -747,7 +747,7 @@ def _fetch_state_delta(turn_id, state_messages, is_setup):
 
 
 def extract_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None,
-                  rejected=None, reject_reason=None):
+                  rejected=None, reject_reason=None, mode=None, party_id=None):
     """Apply one turn, recording both halves of what was refused.
 
     Two kinds of refusal meet here and share one journal field. The protocol layer refuses
@@ -773,7 +773,7 @@ def extract_state(messages, current_state, turn_id=None, result=None, *, inline_
     repaired = _repair_refused(updated, messages, refusals, turn_id)
     _journal_turn(messages, current_state, updated, turn_id,
                   inline_snapshot if inline_delta is not None else captured.get("delta"),
-                  inline_mode=inline_delta is not None,
+                  inline_mode=inline_delta is not None, mode=mode, party_id=party_id,
                   rejected=refusals.entries(), reject_reason=reject_reason,
                   repaired=repaired)
     return updated
@@ -827,7 +827,7 @@ def _delta_effect(messages, before, after, delta):
 
 
 def _journal_turn(messages, before, after, turn_id, delta, inline_mode=False,
-                  rejected=None, reject_reason=None, repaired=None):
+                  rejected=None, reject_reason=None, repaired=None, mode=None, party_id=None):
     """Record the real turn for the eval. Never raises: the player's turn matters more."""
     if JOURNAL is None:
         return
@@ -839,11 +839,11 @@ def _journal_turn(messages, before, after, turn_id, delta, inline_mode=False,
         refused = refused_fields(rejected)
         JOURNAL.record(
             turn_id=turn_id or "",
-            mode="inline" if inline_mode else "extract",
+            mode=mode or ("inline" if inline_mode else "extract"),
             action=action, reply=reply, delta=delta,
             changed=meaningful_changes(before, after),
             effect=effect, silent=silent, state_before=before,
-            model=MODEL, provider=PROVIDER, party_id=None,
+            model=MODEL, provider=PROVIDER, party_id=party_id,
             rejected=rejected, reject_reason=reject_reason,
             inert=inert_fields(delta, before, after, refused), repaired=repaired,
         )
@@ -1024,7 +1024,8 @@ def _snapshot_response(snapshot):
     if isinstance(snapshot, dict) and isinstance(snapshot.get("draft"), dict):
         draft = snapshot["draft"]
         snapshot = {**snapshot, "draft": {**draft, "reply": {k: v for k, v in draft["reply"].items()
-                                                            if k not in {"_state_delta", "_state_delta_rejected", "_engine_state"}}}}
+                                                            if k not in {"_state_delta", "_state_delta_rejected",
+                                                                         "_state_delta_reason", "_engine_state"}}}}
     response = jsonify(snapshot)
     response.headers["Cache-Control"] = "no-store"
     return response
