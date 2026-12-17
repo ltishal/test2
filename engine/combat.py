@@ -7,11 +7,12 @@ from campaign import ROLL_COMMAND, ability_key, apply_ability_event, creature_di
 from engine.effects import change_pool, effect_context, check_bonus, hero_incapacitated
 from engine.clock import advance_action
 from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, WEAPONS, ARMOR
-from engine.world import combat_ready, encounter_position, entity_names, key, records, text, is_present, life_state
+from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, records, text, is_present, life_state
 
 ELEMENTS = {"physical", "fire", "cold", "lightning", "thunder", "poison", "arcane", "radiant", "shadow"}
 STYLE = {"balanced", "aggressive", "defensive", "caster"}
 PROFILES = {
+    "civilian": (10, 1, "1d4", 0),
     "minor": (10, 2, "1d4", 4),
     "normal": (12, 3, "1d6+1", 8),
     "dangerous": (14, 5, "1d8+2", 12),
@@ -28,7 +29,7 @@ BUILTIN_ABILITIES = {
     "волшебная стрела": {"dice": "1d4+1", "element": "arcane", "cost": 2,
                          "cooldown": 0, "hits": 3, "automatic": True},
 }
-VICTORY_XP = {"minor": 25, "normal": 50, "dangerous": 100, "elite": 200, "legendary": 400}
+VICTORY_XP = {"civilian": 5, "minor": 25, "normal": 50, "dangerous": 100, "elite": 200, "legendary": 400}
 
 
 def bounded_int(value, low, high, default):
@@ -505,12 +506,6 @@ def start_encounter(state, enemies, roller, log):
             "initiative": [actor[0] for actor in initiative], "enemy_cooldowns": {}}
 
 
-def hostile(entity):
-    return bool(entity.get("encounter_position") or re.match(
-        r"^(?:hostile|враждеб|напада|атакует)", key(entity.get("status"))
-    ))
-
-
 def npc_turn(state, actor, enemy, guarding, enemy_guard, round_number, npc_cooldowns, roller):
     control = active_control(state, actor["id"])
     if control & {"sleep", "paralysis", "stun"}:
@@ -711,12 +706,13 @@ def narrated_ranged_check(state, weapon, action, reply, proposal):
             return bind_ranged_weapon(state, check, weapon)
         return None
     target, = targets
-    spec = profile(target)
+    threat = default_threat(target)
+    spec = profile({**target, "threat": threat})
     check = pending_check(reply, {'kind': 'attack', 'title': 'Выстрел', 'target': target['name']},
                           scene, defense_dc=spec['defense'] + shot_cover(reply, target['name']))
     if not check or formula_key(check["expr"])[1] != 20:
         return None
-    combat_ready(target, 'normal')
+    combat_ready(target, threat)
     if type(target.get('hp')) is not int:
         return None
     bind_ranged_weapon(state, check, weapon)
@@ -766,7 +762,7 @@ def combat_turn(original, command, argument, roller=None):
     if not target_arg:
         raise ValueError("Укажите цель, например /attack имя.")
     target = find_combatant(state, target_arg)
-    combat_ready(target, "normal")
+    combat_ready(target, default_threat(target))
     location = state["scene"]["location"]
     if not combatant_available(target, location):
         raise ValueError("Этот противник недоступен для боя.")
@@ -788,7 +784,7 @@ def combat_turn(original, command, argument, roller=None):
                         and key(entity.get("location")) == key(location) and is_present(entity)][:MAX_ENEMIES - 1]
         enemies = list({entity["id"]: entity for entity in [target, *selected]}.values())
         for entity in enemies:
-            combat_ready(entity, "normal")
+            combat_ready(entity, default_threat(entity))
             if extra_targets and not combatant_available(entity, location):
                 raise ValueError(f"«{entity['name']}» недоступен для боя.")
         enemies = [entity for entity in enemies if combatant_available(entity, location)]
@@ -888,5 +884,5 @@ def combat_turn(original, command, argument, roller=None):
 
 
 COMBAT_PROMPT = """
-У существ и NPC при вступлении в бой указывай threat и combat_profile:{style,resistances,abilities}. style: balanced/aggressive/defensive/caster. resistances: ключи physical/fire/cold/lightning/poison/arcane/radiant/shadow со значением resistant/immune/vulnerable. abilities: [{name,dice,element,cost,cooldown,hits,automatic}]. cost в мане, cooldown в раундах. Эти параметры проверяет сервер: сильный суммарный урон требует затрат маны и перезарядки, учитывается уровень героя или угроза существа. ability_cooldowns — оставшиеся боевые раунды, 0 означает готовность. Не объявляй применение недоступной способности. Для уже изученной способности героя можно передать такой же объект в abilities[].mechanics. При обычной атаке NPC объявляй имя атакующего и одну формулу, DC атаки по герою определит сервер. При атаке героя по существу называй только формулу броска и не пиши свой DC: сложность — Защита цели, её подставит сервер и покажет в карточке проверки. Укрытие и положение цели описывай словами, поправку к Защите сервер применит сам. Результаты combat и rule_effect считай готовыми фактами. В combat.enemies перечислены участники текущего боя. Учитывай состояние каждого по его ID. После победы над одной целью не объявляй завершение, пока в списке есть active. Не объявляй исход удара раньше урона: пока hp существа выше нуля, оно в сознании и может действовать. «Падает и больше не поднимается» допустимо только когда урон уже применён и hp стало 0 — иначе на следующем ходу придётся себе противоречить. Для подтверждённого бегства запиши status «сбежал» и дословную фразу о событии в world_entities. Сохрани HP беглеца. Начало боя показывай явно: перечисли противников, у каждого свой HP в виде «имя» — X/Y HP, цель пометь. HP бери только из combat.enemies (hp, max_hp) и из строк движка: не придумывай цифры, не округляй, не выводи здоровье из описаний ран и не заставляй игрока выяснять его самому.
+У существ и NPC при вступлении в бой указывай threat и combat_profile:{style,resistances,abilities}. style: balanced/aggressive/defensive/caster. resistances: ключи physical/fire/cold/lightning/poison/arcane/radiant/shadow со значением resistant/immune/vulnerable. abilities: [{name,dice,element,cost,cooldown,hits,automatic}]. cost в мане, cooldown в раундах. Эти параметры проверяет сервер: сильный суммарный урон требует затрат маны и перезарядки, учитывается уровень героя или угроза существа. ability_cooldowns — оставшиеся боевые раунды, 0 означает готовность. Не объявляй применение недоступной способности. Для уже изученной способности героя можно передать такой же объект в abilities[].mechanics. При обычной атаке NPC объявляй имя атакующего и одну формулу, DC атаки по герою определит сервер. При атаке героя по существу называй только формулу броска и не пиши свой DC: сложность — Защита цели, её подставит сервер и покажет в карточке проверки. Укрытие и положение цели описывай словами, поправку к Защите сервер применит сам. Результаты combat и rule_effect считай готовыми фактами. В combat.enemies перечислены участники текущего боя. Учитывай состояние каждого по его ID. После победы над одной целью не объявляй завершение, пока в списке есть active. Не объявляй исход удара раньше урона: пока hp существа выше нуля, оно в сознании и может действовать. «Падает и больше не поднимается» допустимо только когда урон уже применён и hp стало 0 — иначе на следующем ходу придётся себе противоречить. Для подтверждённого бегства запиши status «сбежал» и дословную фразу о событии в world_entities. Сохрани HP беглеца. Начало боя показывай явно: перечисли противников, у каждого свой HP в виде «имя» — X/Y HP, цель пометь. HP бери только из combat.enemies (hp, max_hp) и из строк движка: не придумывай цифры, не округляй, не выводи здоровье из описаний ран и не заставляй игрока выяснять его самому. Опыт за победу над существом начисляет сервер по его классу угрозы — и когда существо напало первым, и когда герой напал на него сам. Напал на мирного NPC — укажи ему threat при вступлении в бой.
 """

@@ -45,7 +45,7 @@ from engine.turn_protocol import (KNOWN_FIELDS, SERVER_OWNED, evidence_ok,
                                   grounded_event, validate_delta)
 from engine.world import (
     DEAD_STATES, NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
-    entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
+    default_threat, entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
     restore_scene_people, sync_life, world_context,
 )
 
@@ -778,6 +778,11 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         target_entity = None
         if isinstance(proposed, dict) and proposed.get("kind") == "attack":
             target_entity = attack_target({**current, "world_entities": entities}, proposed)
+        if target_entity is not None:
+            # Герой напал на того, кто ещё не был бойцом. Даём существу класс угрозы и HP —
+            # иначе удару не по чему считаться, смерть не записать и опыт за победу не дать.
+            # Мирный NPC без threat получает civilian (5 опыта), а не normal (50).
+            combat_ready(target_entity, default_threat(target_entity))
         if target_entity is None:
             next_check = pending_check(latest, proposed, campaign_scene, check_dc=server_dc)
         else:

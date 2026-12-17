@@ -9,7 +9,9 @@ from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE, enti
 
 KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
 # Relative power within the world's fiction, not scaled to the player's level.
-THREAT_HP = {'minor': (4,12), 'normal': (13,30), 'dangerous': (31,65), 'elite': (66,130), 'legendary': (131,300)}
+# civilian — мирный житель, не боец: тот, кому мастер не назначил класс угрозы (торговец, кузнец, крестьянин).
+# За победу над ним платится 5 опыта, а не 50, как за бойца класса normal.
+THREAT_HP = {'civilian': (6,10), 'minor': (4,12), 'normal': (13,30), 'dangerous': (31,65), 'elite': (66,130), 'legendary': (131,300)}
 TEXT_FIELDS = {'description': 600, 'location': 180, 'status': 120, 'traits': 400}
 ACCESS_CLOSED = re.compile(r'(?:проход|въезд|вход)\s+закрыт|перекрыт\w*\s+цепью|(?:мост|лавка)\s+закрыт\w*', re.I)
 INTRODUCTION = re.compile(r'(?:—\s*Я\s+|представля(?:ется|ясь)\s*[,:—«„" ]*)([А-ЯЁ][а-яё-]{2,30})(?=[\s.,!?»:—"`]|$)')
@@ -81,13 +83,40 @@ def sync_life(entity):
     return entity
 
 def combat_ready(entity, threat):
-    if (entity.get('kind') not in ('npc', 'creature') or 'hp' in entity or 'max_hp' in entity
+    if (entity.get('kind') not in ('npc', 'creature')
             or not isinstance(threat, str) or threat not in THREAT_HP
             or life_state(entity) != 'alive'):
+        return
+    if 'hp' in entity or 'max_hp' in entity:
+        # Боец уже есть (HP назначен), а класса нет — записываем класс, не трогая HP.
+        # Иначе мирный NPC с готовым HP убивался бы по цене normal (50 опыта).
+        if not isinstance(entity.get('threat'), str) or entity['threat'] not in THREAT_HP:
+            entity['threat'] = threat
         return
     low, high = THREAT_HP[threat]
     hp = (low + high) // 2
     entity.update(threat=threat, hp=hp, max_hp=hp)
+
+
+def hostile(entity):
+    return bool(entity.get("encounter_position") or re.match(
+        r"^(?:hostile|враждеб|напада|атакует)", key(entity.get("status"))
+    ))
+
+
+def default_threat(entity):
+    """Класс угрозы тому, кому мастер его не назначил.
+
+    Мирный NPC (торговец, кузнец, крестьянин) — гражданский: 8 HP, Защита 10, 5 опыта за победу.
+    Существо или тот, кто уже враждебен либо в бою, — normal, как раньше: засада и звери
+    платят по боевой таблице, даже если threat не проставлен.
+    """
+    threat = entity.get("threat")
+    if isinstance(threat, str) and threat in THREAT_HP:
+        return threat
+    if entity.get("kind") == "npc" and not hostile(entity):
+        return "civilian"
+    return "normal"
 
 
 def add_known_name(entity, name, entities):
@@ -1004,5 +1033,5 @@ NPC_CONTINUITY_PROMPT = (
 
 
 WORLD_PROMPT = '''
-ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя, поэтому для тёзки всегда указывай role — без неё записи не различить. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
+ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). Мирный NPC без threat (торговец, кузнец, крестьянин) считается civilian — не боец: 8 HP, Защита 10, 5 опыта за победу; враждебный NPC или существо без threat считаются normal. HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя, поэтому для тёзки всегда указывай role — без неё записи не различить. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
 '''

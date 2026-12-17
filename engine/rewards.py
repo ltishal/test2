@@ -3,7 +3,7 @@ import re
 from hashlib import sha256
 from uuid import uuid4
 
-from engine.combat import award_victory, hostile
+from engine.combat import award_victory
 from engine.economy import COINS, coin_mentions, wallet
 from engine.quests import quest_name, quest_steps_open
 from engine.turn_protocol import grounded_event
@@ -135,12 +135,14 @@ def settle_rewards(merged, current, old_quests, *, outcomes, latest, achievement
         if isinstance(quest_id, str):
             paid_ids.add(quest_id)
     merged["xp"] += quest_awards.get("xp", 0)
-    # Combat XP uses the same table for an engine attack or confirmed narrative damage against a hostile.
+    # Combat XP: any creature killed by the hero's own blow pays by its threat class — whether
+    # it attacked first or the hero started the fight. Before, narrative damage paid only for a
+    # prior hostile, so a hero who attacked first could never grow from his own kills.
     if npc_outcome and npc_outcome["hp_before"] > 0 and npc_outcome["hp_after"] == 0:
         prior_target = next((entry for entry in current.get("world_entities") or []
                              if isinstance(entry, dict) and entry.get("id") == npc_outcome["id"]), None)
         target = next((entry for entry in merged["world_entities"] if entry["id"] == npc_outcome["id"]), None)
-        if prior_target and target and hostile(prior_target):
+        if prior_target and target:
             award_victory(merged, target)
     achievements_allowed = not (new_character or letter_rejected or newly_completed or quest_awards)
     apply_achievement(merged, achievements if achievements_allowed else None, current.get("facts") or [], latest, result)
