@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
 # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
 # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
 # меняется вместе с кодом, дата - нет, поэтому дата убрана.
-APP_REVISION = "world-alpha6.3.1"
+APP_REVISION = "world-alpha6.3.2"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
