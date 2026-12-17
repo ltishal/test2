@@ -39,6 +39,21 @@ def parse_json_payload(text):
     return payload_json(text)[0]
 
 
+def retry_request(state_messages, problem):
+    """The second extraction attempt, shaped like production's.
+
+    app._fetch_state_delta keeps two messages and appends the brief to the same user turn:
+    [system, user(state + "\\n" + parse_brief)]. The harness asked [system, user, user(brief)]
+    instead - a different request than the one being measured. Scripted archetypes only look
+    for the header inside the last message, so the gap cost nothing offline and would have
+    skewed a live run, where the request shape is the thing the model answers.
+    """
+    return [state_messages[0], {
+        "role": "user",
+        "content": state_messages[-1]["content"] + "\n" + repair.parse_brief(problem),
+    }]
+
+
 def _standalone_fetch(provider, rec):
     """A corrective call the harness makes itself, for the path that has no fetch of its own.
 
@@ -164,7 +179,7 @@ def measure_extract(scenario, provider, label):
             if attempt > 1:
                 # Production names the failure instead of repeating the request verbatim; the
                 # harness has to do the same or it measures a retry production no longer makes.
-                request = [*state_messages, {"role": "user", "content": repair.parse_brief(problem)}]
+                request = retry_request(state_messages, problem)
             reply = provider.complete(request, limit, "extract")
             calls.append(reply)
             rec["finish_reasons"].append(reply.finish_reason)
@@ -289,8 +304,7 @@ def _fallback_state(scenario, provider, rec, reply_text):
         problem = ""
         for limit in EXTRACT_LIMITS:
             attempts.append(limit)
-            request = state_messages if not problem else [
-                *state_messages, {"role": "user", "content": repair.parse_brief(problem)}]
+            request = state_messages if not problem else retry_request(state_messages, problem)
             reply = provider.complete(request, limit, "extract")
             rec["finish_reasons"].append(reply.finish_reason)
             try:

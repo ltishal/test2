@@ -92,6 +92,12 @@ def _stringify_numbers(value):
     return value
 
 
+# The second extraction budget production retries with (app._fetch_state_delta: 3200 -> 6400).
+# `truncated` cuts at any budget on purpose; a real model usually finishes the object once the
+# retry doubles the limit. This is the limit at which the `truncated-budget` archetype does.
+TRUNCATION_FITS_AT = 6400
+
+
 class ScriptedProvider:
     """Replays a labelled archetype so the harness can be validated without a key."""
     measured = False
@@ -102,8 +108,8 @@ class ScriptedProvider:
 
     def complete(self, messages, limit, mode):
         if mode == "extract":
-            return ModelReply(*self._extract(messages), measured=False)
-        return ModelReply(*self._narrate(), measured=False)
+            return ModelReply(*self._extract(messages, limit), measured=False)
+        return ModelReply(*self._narrate(limit), measured=False)
 
     def _payload(self):
         delta = self.scenario.delta
@@ -131,7 +137,7 @@ class ScriptedProvider:
             return "Вот изменения листа:\n" + _dump(delta)
         return _dump(delta)
 
-    def _extract(self, messages=()):
+    def _extract(self, messages=(), limit=None):
         last = messages[-1].get("content", "") if messages else ""
         corrected = PARSE_HEADER in last
         if self.archetype == "format-fixable":
@@ -151,9 +157,17 @@ class ScriptedProvider:
         if self.archetype == "truncated":
             # A verbose model that ran into max_tokens mid-object.
             return '{"scene": {"location": "Мост через Бр', "length"
+        if self.archetype == "truncated-budget":
+            # The same cut, but only while the budget is too small: once the retry doubles it
+            # (3200 -> 6400), the model finishes the object. `truncated` is the hopeless case
+            # and stays at 0/8; this one answers the question that fixture could not - does
+            # the second attempt's larger limit actually save the turn.
+            if limit is not None and limit >= TRUNCATION_FITS_AT:
+                return self._payload(), "stop"
+            return '{"scene": {"location": "Мост через Бр', "length"
         return self._payload(), "stop"
 
-    def _narrate(self):
+    def _narrate(self, limit=None):
         reply = self.scenario.reply
         if self.archetype == "no-inline":
             return reply, "stop"
@@ -162,7 +176,7 @@ class ScriptedProvider:
         if self.archetype == "numbers-fixable":
             return (reply + "\n[[STATE_DELTA]]\n" + _dump(_stringify_numbers(self.scenario.delta))
                     + "\n[[/STATE_DELTA]]", "stop")
-        if self.archetype == "truncated":
+        if self.archetype in ("truncated", "truncated-budget"):
             # Ran out of max_tokens after opening the block: the marker is never closed.
             return reply + "\n[[STATE_DELTA]]\n{\"scene\": {\"location\": \"Мост че", "length"
         if self.archetype == "trailing-comma":
@@ -180,6 +194,7 @@ SCRIPTED_ARCHETYPES = {
     "irrelevant": "ключи вне движка: парсится, типы верные, не меняет ничего",
     "trailing-comma": "висячая запятая: JSON не парсится ни там, ни там",
     "truncated": "обрыв по max_tokens: ретрай и StateUnavailable",
+    "truncated-budget": "обрыв на 3200, на 6400 модель дописывает объект: вторая попытка с удвоенным лимитом",
     "no-inline": "нет блока [[STATE_DELTA]] в нарративе",
     "bad-nested": "внутри facts один годный элемент и три негодных: применяется годный, отказы записываются",
     "format-fixable": "обрыв по max_tokens, но на названную причину модель отвечает короче и целиком",
