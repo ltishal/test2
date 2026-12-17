@@ -1,0 +1,372 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.3.0"
++APP_REVISION = "world-alpha6.3.1"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/campaign.py b/campaign.py
+--- a/campaign.py
++++ b/campaign.py
+@@ -109,7 +109,9 @@ CHECK_DC_LIMIT = (5, 30)
+ # Ступень угрозы (relative power в мире) и есть уровень существа; по ней класс
+ # считается один раз и запоминается в combat_profile, чтобы один и тот же враг
+ # не менял DC от хода к ходу и одинаковые враги получали одинаковое число.
+-CREATURE_DC = {"minor": 8, "normal": 10, "dangerous": 13, "elite": 16, "legendary": 18}
++# civilian — мирный житель: сложность проверок против него как у обычного человека (10),
++# как и было, пока у мирного NPC не было класса угрозы.
++CREATURE_DC = {"civilian": 10, "minor": 8, "normal": 10, "dangerous": 13, "elite": 16, "legendary": 18}
+ CREATURE_DC_DEFAULT = 10
+ 
+ 
+diff --git a/engine/combat.py b/engine/combat.py
+--- a/engine/combat.py
++++ b/engine/combat.py
+@@ -7,11 +7,12 @@ from campaign import ROLL_COMMAND, ability_key, apply_ability_event, creature_di
+ from engine.effects import change_pool, effect_context, check_bonus, hero_incapacitated
+ from engine.clock import advance_action
+ from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, WEAPONS, ARMOR
+-from engine.world import combat_ready, encounter_position, entity_names, key, records, text, is_present, life_state
++from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, records, text, is_present, life_state
+ 
+ ELEMENTS = {"physical", "fire", "cold", "lightning", "thunder", "poison", "arcane", "radiant", "shadow"}
+ STYLE = {"balanced", "aggressive", "defensive", "caster"}
+ PROFILES = {
++    "civilian": (10, 1, "1d4", 0),
+     "minor": (10, 2, "1d4", 4),
+     "normal": (12, 3, "1d6+1", 8),
+     "dangerous": (14, 5, "1d8+2", 12),
+@@ -28,7 +29,7 @@ BUILTIN_ABILITIES = {
+     "волшебная стрела": {"dice": "1d4+1", "element": "arcane", "cost": 2,
+                          "cooldown": 0, "hits": 3, "automatic": True},
+ }
+-VICTORY_XP = {"minor": 25, "normal": 50, "dangerous": 100, "elite": 200, "legendary": 400}
++VICTORY_XP = {"civilian": 5, "minor": 25, "normal": 50, "dangerous": 100, "elite": 200, "legendary": 400}
+ 
+ 
+ def bounded_int(value, low, high, default):
+@@ -505,12 +506,6 @@ def start_encounter(state, enemies, roller, log):
+             "initiative": [actor[0] for actor in initiative], "enemy_cooldowns": {}}
+ 
+ 
+-def hostile(entity):
+-    return bool(entity.get("encounter_position") or re.match(
+-        r"^(?:hostile|враждеб|напада|атакует)", key(entity.get("status"))
+-    ))
+-
+-
+ def npc_turn(state, actor, enemy, guarding, enemy_guard, round_number, npc_cooldowns, roller):
+     control = active_control(state, actor["id"])
+     if control & {"sleep", "paralysis", "stun"}:
+@@ -711,12 +706,13 @@ def narrated_ranged_check(state, weapon, action, reply, proposal):
+             return bind_ranged_weapon(state, check, weapon)
+         return None
+     target, = targets
+-    spec = profile(target)
++    threat = default_threat(target)
++    spec = profile({**target, "threat": threat})
+     check = pending_check(reply, {'kind': 'attack', 'title': 'Выстрел', 'target': target['name']},
+                           scene, defense_dc=spec['defense'] + shot_cover(reply, target['name']))
+     if not check or formula_key(check["expr"])[1] != 20:
+         return None
+-    combat_ready(target, 'normal')
++    combat_ready(target, threat)
+     if type(target.get('hp')) is not int:
+         return None
+     bind_ranged_weapon(state, check, weapon)
+@@ -766,7 +762,7 @@ def combat_turn(original, command, argument, roller=None):
+     if not target_arg:
+         raise ValueError("Укажите цель, например /attack имя.")
+     target = find_combatant(state, target_arg)
+-    combat_ready(target, "normal")
++    combat_ready(target, default_threat(target))
+     location = state["scene"]["location"]
+     if not combatant_available(target, location):
+         raise ValueError("Этот противник недоступен для боя.")
+@@ -788,7 +784,7 @@ def combat_turn(original, command, argument, roller=None):
+                         and key(entity.get("location")) == key(location) and is_present(entity)][:MAX_ENEMIES - 1]
+         enemies = list({entity["id"]: entity for entity in [target, *selected]}.values())
+         for entity in enemies:
+-            combat_ready(entity, "normal")
++            combat_ready(entity, default_threat(entity))
+             if extra_targets and not combatant_available(entity, location):
+                 raise ValueError(f"«{entity['name']}» недоступен для боя.")
+         enemies = [entity for entity in enemies if combatant_available(entity, location)]
+diff --git a/engine/state.py b/engine/state.py
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -45,7 +45,7 @@ from engine.turn_protocol import (KNOWN_FIELDS, SERVER_OWNED, evidence_ok,
+                                   grounded_event, validate_delta)
+ from engine.world import (
+     DEAD_STATES, NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
+-    entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
++    default_threat, entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
+     restore_scene_people, sync_life, world_context,
+ )
+ 
+@@ -778,11 +778,11 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+         target_entity = None
+         if isinstance(proposed, dict) and proposed.get("kind") == "attack":
+             target_entity = attack_target({**current, "world_entities": entities}, proposed)
+-        if target_entity is not None and type(target_entity.get("hp")) is not int:
++        if target_entity is not None:
+             # Герой напал на того, кто ещё не был бойцом. Даём существу класс угрозы и HP —
+             # иначе удару не по чему считаться, смерть не записать и опыт за победу не дать.
+-            threat = target_entity.get("threat")
+-            combat_ready(target_entity, threat if isinstance(threat, str) else "normal")
++            # Мирный NPC без threat получает civilian (5 опыта), а не normal (50).
++            combat_ready(target_entity, default_threat(target_entity))
+         if target_entity is None:
+             next_check = pending_check(latest, proposed, campaign_scene, check_dc=server_dc)
+         else:
+diff --git a/engine/world.py b/engine/world.py
+--- a/engine/world.py
++++ b/engine/world.py
+@@ -9,7 +9,9 @@ from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE, enti
+ 
+ KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
+ # Relative power within the world's fiction, not scaled to the player's level.
+-THREAT_HP = {'minor': (4,12), 'normal': (13,30), 'dangerous': (31,65), 'elite': (66,130), 'legendary': (131,300)}
++# civilian — мирный житель, не боец: тот, кому мастер не назначил класс угрозы (торговец, кузнец, крестьянин).
++# За победу над ним платится 5 опыта, а не 50, как за бойца класса normal.
++THREAT_HP = {'civilian': (6,10), 'minor': (4,12), 'normal': (13,30), 'dangerous': (31,65), 'elite': (66,130), 'legendary': (131,300)}
+ TEXT_FIELDS = {'description': 600, 'location': 180, 'status': 120, 'traits': 400}
+ ACCESS_CLOSED = re.compile(r'(?:проход|въезд|вход)\s+закрыт|перекрыт\w*\s+цепью|(?:мост|лавка)\s+закрыт\w*', re.I)
+ INTRODUCTION = re.compile(r'(?:—\s*Я\s+|представля(?:ется|ясь)\s*[,:—«„" ]*)([А-ЯЁ][а-яё-]{2,30})(?=[\s.,!?»:—"`]|$)')
+@@ -81,15 +83,42 @@ def sync_life(entity):
+     return entity
+ 
+ def combat_ready(entity, threat):
+-    if (entity.get('kind') not in ('npc', 'creature') or 'hp' in entity or 'max_hp' in entity
++    if (entity.get('kind') not in ('npc', 'creature')
+             or not isinstance(threat, str) or threat not in THREAT_HP
+             or life_state(entity) != 'alive'):
+         return
++    if 'hp' in entity or 'max_hp' in entity:
++        # Боец уже есть (HP назначен), а класса нет — записываем класс, не трогая HP.
++        # Иначе мирный NPC с готовым HP убивался бы по цене normal (50 опыта).
++        if not isinstance(entity.get('threat'), str) or entity['threat'] not in THREAT_HP:
++            entity['threat'] = threat
++        return
+     low, high = THREAT_HP[threat]
+     hp = (low + high) // 2
+     entity.update(threat=threat, hp=hp, max_hp=hp)
+ 
+ 
++def hostile(entity):
++    return bool(entity.get("encounter_position") or re.match(
++        r"^(?:hostile|враждеб|напада|атакует)", key(entity.get("status"))
++    ))
++
++
++def default_threat(entity):
++    """Класс угрозы тому, кому мастер его не назначил.
++
++    Мирный NPC (торговец, кузнец, крестьянин) — гражданский: 8 HP, Защита 10, 5 опыта за победу.
++    Существо или тот, кто уже враждебен либо в бою, — normal, как раньше: засада и звери
++    платят по боевой таблице, даже если threat не проставлен.
++    """
++    threat = entity.get("threat")
++    if isinstance(threat, str) and threat in THREAT_HP:
++        return threat
++    if entity.get("kind") == "npc" and not hostile(entity):
++        return "civilian"
++    return "normal"
++
++
+ def add_known_name(entity, name, entities):
+     if not name or any(key(name) == key(alias) for alias in entity_names(entity)):
+         return
+@@ -1004,5 +1033,5 @@ NPC_CONTINUITY_PROMPT = (
+ 
+ 
+ WORLD_PROMPT = '''
+-ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя, поэтому для тёзки всегда указывай role — без неё записи не различить. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
++ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). Мирный NPC без threat (торговец, кузнец, крестьянин) считается civilian — не боец: 8 HP, Защита 10, 5 опыта за победу; враждебный NPC или существо без threat считаются normal. HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя, поэтому для тёзки всегда указывай role — без неё записи не различить. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
+ '''
+diff --git a/tests/test_alpha630_kill_xp.py b/tests/test_alpha630_kill_xp.py
+--- a/tests/test_alpha630_kill_xp.py
++++ b/tests/test_alpha630_kill_xp.py
+@@ -100,13 +100,14 @@ class HplessNpcBecomesACombatantTest(unittest.TestCase):
+                            state([entity]), pending_check=proposed)
+ 
+     def test_attack_gives_the_npc_hp_of_its_class(self):
++        # Мирный NPC без threat — гражданский (alpha 6.3.1): 8 HP, Защита 10, 5 опыта.
+         entity = npc()
+         entity.pop("threat"), entity.pop("hp"), entity.pop("max_hp")
+         out = self.attack(entity)
+         struck = out["world_entities"][0]
+-        self.assertEqual(struck["threat"], "normal")
+-        self.assertEqual((struck["hp"], struck["max_hp"]), (sum(THREAT_HP["normal"]) // 2,) * 2)
+-        self.assertEqual(out["pending_check"]["dc"], 12, "сложность удара — Защита класса normal")
++        self.assertEqual(struck["threat"], "civilian")
++        self.assertEqual((struck["hp"], struck["max_hp"]), (sum(THREAT_HP["civilian"]) // 2,) * 2)
++        self.assertEqual(out["pending_check"]["dc"], 10, "сложность удара — Защита класса civilian")
+ 
+     def test_attack_keeps_the_class_the_npc_already_has(self):
+         entity = npc(threat="elite")
+diff --git a/tests/test_alpha631_civilian_xp.py b/tests/test_alpha631_civilian_xp.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha631_civilian_xp.py
+@@ -0,0 +1,155 @@
++"""Alpha 6.3.1: гражданский тариф за мирного NPC без класса угрозы.
++
++Раньше «мастер не назначил threat» означало normal: торговец получал 21 HP, Защиту 12
++и 50 опыта за победу — столько же, сколько наёмник или волк. Теперь мирный NPC без
++threat (торговец, кузнец, крестьянин) — civilian: 8 HP, Защита 10, 5 опыта за победу.
++
++Кто получил threat от мастера — платит по своей таблице. Враждебный NPC и существа
++без threat остаются normal: засада и звери платят как прежде, 50 опыта.
++"""
++import unittest
++from copy import deepcopy
++
++from campaign import roll_result
++from engine.combat import VICTORY_XP, combat_turn
++from engine.state import DEFAULT_STATE, apply_state
++from engine.world import THREAT_HP, default_threat
++
++LOCATION = "Двор"
++NAME = "Торговец Тарек"
++
++
++def npc(**over):
++    entity = {"id": "t1", "name": NAME, "kind": "npc", "role": "торговец", "location": LOCATION,
++              "status": "стоит", "life_state": "alive"}
++    entity.update(over)
++    return entity
++
++
++def creature(**over):
++    entity = {"id": "w1", "name": "Волк", "kind": "creature", "location": LOCATION,
++              "status": "рычит", "life_state": "alive"}
++    entity.update(over)
++    return entity
++
++
++def state(entities):
++    base = deepcopy(DEFAULT_STATE)
++    base.update({"name": "Пук", "race": "человек", "class": "воин", "character_setup_pending": False,
++                 "scene": {"location": LOCATION, "time": "День 1, 10:00", "participants": [], "situation": ""},
++                 "world_entities": entities})
++    return base
++
++
++def delta_apply(messages, st, result=None, **delta):
++    return apply_state(deepcopy(messages), st, None, result, inline_delta=delta,
++                       fetch_delta=lambda *a: (_ for _ in ()).throw(AssertionError("сеть")))
++
++
++def hero(entities):
++    return {"name": "Лея", "hp": 20, "max_hp": 20, "xp": 0, "gold": 10, "silver": 0, "copper": 0,
++            "scene": {"location": LOCATION}, "stats": {"dex": 14, "int": 16},
++            "world_entities": entities}
++
++
++class DefaultThreatTest(unittest.TestCase):
++    """Кому threat не назначен: мирный NPC — civilian, всё остальное — normal."""
++
++    def test_peaceful_npc_without_threat_is_civilian(self):
++        self.assertEqual(default_threat(npc()), "civilian")
++
++    def test_hostile_npc_without_threat_is_normal(self):
++        self.assertEqual(default_threat(npc(status="враждебен")), "normal")
++
++    def test_npc_in_encounter_is_normal(self):
++        self.assertEqual(default_threat(npc(encounter_position="front")), "normal")
++
++    def test_creature_without_threat_is_normal(self):
++        self.assertEqual(default_threat(creature()), "normal")
++
++    def test_explicit_threat_is_kept(self):
++        self.assertEqual(default_threat(npc(threat="elite")), "elite")
++        self.assertEqual(default_threat(creature(threat="minor")), "minor")
++
++    def test_civilian_tariff_numbers(self):
++        self.assertEqual(VICTORY_XP["civilian"], 5)
++        self.assertEqual(sum(THREAT_HP["civilian"]) // 2, 8)
++        self.assertEqual(VICTORY_XP["normal"], 50, "боевая таблица не тронута")
++
++
++class CivilianCombatTurnTest(unittest.TestCase):
++    """Приказ /attack: мирный NPC без threat становится гражданским и платит 5 опыта."""
++
++    def test_attack_on_peaceful_npc_gives_civilian_hp(self):
++        entity = npc()
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        struck = out["world_entities"][0]
++        self.assertEqual(struck["threat"], "civilian")
++        self.assertEqual(struck["max_hp"], 8)
++
++    def test_kill_of_peaceful_npc_pays_five_xp(self):
++        entity = npc(hp=1, max_hp=1)
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        self.assertEqual(out["world_entities"][0]["hp"], 0)
++        self.assertEqual(out["xp"], VICTORY_XP["civilian"])
++
++    def test_ambusher_without_threat_still_pays_normal(self):
++        entity = npc(status="враждебен", hp=1, max_hp=1)
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        self.assertEqual(out["xp"], VICTORY_XP["normal"])
++
++    def test_creature_without_threat_still_pays_normal(self):
++        entity = creature(hp=1, max_hp=1)
++        out, _ = combat_turn(hero([entity]), "/attack", "Волк", roller=lambda low, high: high)
++        self.assertEqual(out["xp"], VICTORY_XP["normal"])
++
++    def test_explicit_threat_keeps_its_price(self):
++        entity = npc(threat="elite", hp=1, max_hp=1)
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        self.assertEqual(out["xp"], VICTORY_XP["elite"])
++
++
++class CivilianNarrativeTest(unittest.TestCase):
++    """Рассказ: подтверждённый удар по мирному NPC без threat платит 5 опыта."""
++
++    REPLY = ("Пук рубит торговца. Атака мечом по торговцу Тареку, Защита 12. Модификатор +5.\n"
++             "Команда: `/roll 1d20+5`")
++
++    def attack(self, entity):
++        proposed = {"kind": "attack", "title": "Атака мечом", "target": NAME,
++                    "world_target_id": entity["id"], "ability": "str"}
++        return delta_apply([{"role": "user", "content": "нападаю на торговца"},
++                            {"role": "assistant", "content": self.REPLY}],
++                           state([entity]), pending_check=proposed)
++
++    def strike(self, entity, rolls=(8,)):
++        check = {"id": "c1", "kind": "damage", "title": "Удар", "target": entity["name"], "dc": None,
++                 "expr": "1d8+3", "effect": "", "ability": "str", "world_target_id": entity["id"]}
++        st = state([entity])
++        st["pending_check"] = check
++        result = roll_result(check, {"expr": "1d8+3", "rolls": list(rolls), "check_id": "c1"})
++        return delta_apply([{"role": "user", "content": "[[БРОСОК]] 1d8+3 = 11."},
++                            {"role": "assistant", "content": "Ты сбиваешь торговца с ног."}], st, result)
++
++    def test_narrative_attack_marks_hpless_merchant_civilian(self):
++        out = self.attack(npc())
++        struck = out["world_entities"][0]
++        self.assertEqual(struck["threat"], "civilian")
++        self.assertEqual((struck["hp"], struck["max_hp"]), (8, 8))
++        self.assertEqual(out["pending_check"]["dc"], 10, "сложность удара — Защита 10")
++
++    def test_narrative_kill_of_peaceful_npc_pays_five_xp(self):
++        # Сначала объявлена атака — торговец стал гражданским (8 HP), потом удар его добивает.
++        struck = self.attack(npc())["world_entities"][0]
++        struck["hp"] = 1
++        out = self.strike(struck)
++        self.assertEqual(out["world_entities"][0]["hp"], 0)
++        self.assertEqual(out["xp"], VICTORY_XP["civilian"])
++
++    def test_narrative_kill_of_ambusher_without_threat_pays_normal(self):
++        out = self.strike(npc(status="враждебен", hp=1, max_hp=1))
++        self.assertEqual(out["xp"], VICTORY_XP["normal"])
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -109,7 +109,9 @@ CHECK_DC_LIMIT = (5, 30)
 # Ступень угрозы (relative power в мире) и есть уровень существа; по ней класс
 # считается один раз и запоминается в combat_profile, чтобы один и тот же враг
 # не менял DC от хода к ходу и одинаковые враги получали одинаковое число.
-CREATURE_DC = {"minor": 8, "normal": 10, "dangerous": 13, "elite": 16, "legendary": 18}
+# civilian — мирный житель: сложность проверок против него как у обычного человека (10),
+# как и было, пока у мирного NPC не было класса угрозы.
+CREATURE_DC = {"civilian": 10, "minor": 8, "normal": 10, "dangerous": 13, "elite": 16, "legendary": 18}
 CREATURE_DC_DEFAULT = 10
 
 

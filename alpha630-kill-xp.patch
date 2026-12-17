@@ -1,0 +1,230 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.2.1"
++APP_REVISION = "world-alpha6.3.0"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/engine/combat.py b/engine/combat.py
+--- a/engine/combat.py
++++ b/engine/combat.py
+@@ -888,5 +888,5 @@
+ 
+ 
+ COMBAT_PROMPT = """
+-У существ и NPC при вступлении в бой указывай threat и combat_profile:{style,resistances,abilities}. style: balanced/aggressive/defensive/caster. resistances: ключи physical/fire/cold/lightning/poison/arcane/radiant/shadow со значением resistant/immune/vulnerable. abilities: [{name,dice,element,cost,cooldown,hits,automatic}]. cost в мане, cooldown в раундах. Эти параметры проверяет сервер: сильный суммарный урон требует затрат маны и перезарядки, учитывается уровень героя или угроза существа. ability_cooldowns — оставшиеся боевые раунды, 0 означает готовность. Не объявляй применение недоступной способности. Для уже изученной способности героя можно передать такой же объект в abilities[].mechanics. При обычной атаке NPC объявляй имя атакующего и одну формулу, DC атаки по герою определит сервер. При атаке героя по существу называй только формулу броска и не пиши свой DC: сложность — Защита цели, её подставит сервер и покажет в карточке проверки. Укрытие и положение цели описывай словами, поправку к Защите сервер применит сам. Результаты combat и rule_effect считай готовыми фактами. В combat.enemies перечислены участники текущего боя. Учитывай состояние каждого по его ID. После победы над одной целью не объявляй завершение, пока в списке есть active. Не объявляй исход удара раньше урона: пока hp существа выше нуля, оно в сознании и может действовать. «Падает и больше не поднимается» допустимо только когда урон уже применён и hp стало 0 — иначе на следующем ходу придётся себе противоречить. Для подтверждённого бегства запиши status «сбежал» и дословную фразу о событии в world_entities. Сохрани HP беглеца. Начало боя показывай явно: перечисли противников, у каждого свой HP в виде «имя» — X/Y HP, цель пометь. HP бери только из combat.enemies (hp, max_hp) и из строк движка: не придумывай цифры, не округляй, не выводи здоровье из описаний ран и не заставляй игрока выяснять его самому.
++У существ и NPC при вступлении в бой указывай threat и combat_profile:{style,resistances,abilities}. style: balanced/aggressive/defensive/caster. resistances: ключи physical/fire/cold/lightning/poison/arcane/radiant/shadow со значением resistant/immune/vulnerable. abilities: [{name,dice,element,cost,cooldown,hits,automatic}]. cost в мане, cooldown в раундах. Эти параметры проверяет сервер: сильный суммарный урон требует затрат маны и перезарядки, учитывается уровень героя или угроза существа. ability_cooldowns — оставшиеся боевые раунды, 0 означает готовность. Не объявляй применение недоступной способности. Для уже изученной способности героя можно передать такой же объект в abilities[].mechanics. При обычной атаке NPC объявляй имя атакующего и одну формулу, DC атаки по герою определит сервер. При атаке героя по существу называй только формулу броска и не пиши свой DC: сложность — Защита цели, её подставит сервер и покажет в карточке проверки. Укрытие и положение цели описывай словами, поправку к Защите сервер применит сам. Результаты combat и rule_effect считай готовыми фактами. В combat.enemies перечислены участники текущего боя. Учитывай состояние каждого по его ID. После победы над одной целью не объявляй завершение, пока в списке есть active. Не объявляй исход удара раньше урона: пока hp существа выше нуля, оно в сознании и может действовать. «Падает и больше не поднимается» допустимо только когда урон уже применён и hp стало 0 — иначе на следующем ходу придётся себе противоречить. Для подтверждённого бегства запиши status «сбежал» и дословную фразу о событии в world_entities. Сохрани HP беглеца. Начало боя показывай явно: перечисли противников, у каждого свой HP в виде «имя» — X/Y HP, цель пометь. HP бери только из combat.enemies (hp, max_hp) и из строк движка: не придумывай цифры, не округляй, не выводи здоровье из описаний ран и не заставляй игрока выяснять его самому. Опыт за победу над существом начисляет сервер по его классу угрозы — и когда существо напало первым, и когда герой напал на него сам. Напал на мирного NPC — укажи ему threat при вступлении в бой.
+ """
+diff --git a/engine/rewards.py b/engine/rewards.py
+--- a/engine/rewards.py
++++ b/engine/rewards.py
+@@ -3,7 +3,7 @@
+ from hashlib import sha256
+ from uuid import uuid4
+ 
+-from engine.combat import award_victory, hostile
++from engine.combat import award_victory
+ from engine.economy import COINS, coin_mentions, wallet
+ from engine.quests import quest_name, quest_steps_open
+ from engine.turn_protocol import grounded_event
+@@ -135,12 +135,14 @@
+         if isinstance(quest_id, str):
+             paid_ids.add(quest_id)
+     merged["xp"] += quest_awards.get("xp", 0)
+-    # Combat XP uses the same table for an engine attack or confirmed narrative damage against a hostile.
++    # Combat XP: any creature killed by the hero's own blow pays by its threat class — whether
++    # it attacked first or the hero started the fight. Before, narrative damage paid only for a
++    # prior hostile, so a hero who attacked first could never grow from his own kills.
+     if npc_outcome and npc_outcome["hp_before"] > 0 and npc_outcome["hp_after"] == 0:
+         prior_target = next((entry for entry in current.get("world_entities") or []
+                              if isinstance(entry, dict) and entry.get("id") == npc_outcome["id"]), None)
+         target = next((entry for entry in merged["world_entities"] if entry["id"] == npc_outcome["id"]), None)
+-        if prior_target and target and hostile(prior_target):
++        if prior_target and target:
+             award_victory(merged, target)
+     achievements_allowed = not (new_character or letter_rejected or newly_completed or quest_awards)
+     apply_achievement(merged, achievements if achievements_allowed else None, current.get("facts") or [], latest, result)
+diff --git a/engine/state.py b/engine/state.py
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -778,6 +778,11 @@
+         target_entity = None
+         if isinstance(proposed, dict) and proposed.get("kind") == "attack":
+             target_entity = attack_target({**current, "world_entities": entities}, proposed)
++        if target_entity is not None and type(target_entity.get("hp")) is not int:
++            # Герой напал на того, кто ещё не был бойцом. Даём существу класс угрозы и HP —
++            # иначе удару не по чему считаться, смерть не записать и опыт за победу не дать.
++            threat = target_entity.get("threat")
++            combat_ready(target_entity, threat if isinstance(threat, str) else "normal")
+         if target_entity is None:
+             next_check = pending_check(latest, proposed, campaign_scene, check_dc=server_dc)
+         else:
+diff --git a/engine/turns.py b/engine/turns.py
+--- a/engine/turns.py
++++ b/engine/turns.py
+@@ -60,7 +60,7 @@
+ Спасбросок делает каждая цель. DC = 8 + мод Телосложения героя + мастерство. Огонь, кислота и молния — Ловкость, холод и яд — Телосложение. Уточни неизвестную стихию. Игрок бросает за цели по очереди. Назови цель и команду отдельно, например /roll 1d20+2. При неизвестном модификаторе используй +0. Затем запроси один /roll 2d6 на урон: весь при провале, половину с округлением вниз при успехе. Сначала дождись бросков, затем опиши результат и потрать одно применение. Если заряд потрачен, сообщи до бросков. Если целей нет, спасбросок не нужен. Атака героя не бросается.
+ 
+ XP И ЛИСТ
+-Опыт, уровень и фактическую выплату считает сервер. Обычные действия, отдельные удары, проверки и промежуточные этапы сами по себе не дают XP. Опиши совершённое достижение и исход квеста. Суммы оговорённой награды называй когда стороны договариваются об условиях. Фактические начисления покажет сервер в итогах хода. Если в листе есть next_upgrade_level, предложи улучшения для этого уровня: одну характеристику на +1 и новое или улучшенное умение. Дождись явного выбора игрока. После выбора начни отдельную строку с «Повышение до уровня N:» (N — номер уровня), назови характеристику, умение и, если герой получил или улучшил навык, его название и новый бонус. За ход разрешай одно повышение. Пока игрок выбирает, не применяй бонусы.
++Опыт, уровень и фактическую выплату считает сервер. Обычные действия, отдельные удары, проверки и промежуточные этапы сами по себе не дают XP. Опыт за победу над существом начисляет сервер по его классу угрозы (minor, normal, dangerous, elite, legendary) — и за того, кто напал сам, и за того, на кого герой напал первым. Опиши совершённое достижение и исход квеста. Суммы оговорённой награды называй когда стороны договариваются об условиях. Фактические начисления покажет сервер в итогах хода. Если в листе есть next_upgrade_level, предложи улучшения для этого уровня: одну характеристику на +1 и новое или улучшенное умение. Дождись явного выбора игрока. После выбора начни отдельную строку с «Повышение до уровня N:» (N — номер уровня), назови характеристику, умение и, если герой получил или улучшил навык, его название и новый бонус. За ход разрешай одно повышение. Пока игрок выбирает, не применяй бонусы.
+ Письма, записи, карты и слухи — в заметки. Физический экземпляр письма, расписки или накладной, который можно вручить, учитывай также в инвентаре. Золотые, серебряные и медные монеты — разные суммы, сохраняй названную валюту. В рассказе дай суть документа. У квеста есть цель, этапы и награда: main 200–500 XP, side 50–150, personal 80–200, faction 100–250. Завершённый квест закрой; если это цепочка, открой следующий. После описания нового героя создай лист с расой, классом, предысторией, характеристиками и навыками, затем начни сцену.
+ """
+ 
+diff --git a/tests/test_alpha630_kill_xp.py b/tests/test_alpha630_kill_xp.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha630_kill_xp.py
+@@ -0,0 +1,147 @@
++"""Alpha 6.3.0: опыт за победу над существом, на которое герой напал первым.
++
++Раньше рассказ платил опыт за победу только за того, кто сам напал (hostile до удара:
++засада, враги в сцене). Герой, который шёл войной на всех подряд, не получал ничего
++и так и оставался на первом уровне. Теперь платит класс угрозы, а кто начал бой — не важно.
++
++Заодно: мирный NPC, у которого ещё не было HP, при нападении героя становится бойцом
++своего класса — иначе удару не по чему считаться, смерть не записать и опыт не за что дать.
++"""
++import unittest
++from copy import deepcopy
++
++from campaign import roll_result
++from engine.combat import VICTORY_XP, combat_turn, hostile
++from engine.state import DEFAULT_STATE, apply_state
++from engine.world import THREAT_HP
++
++LOCATION = "Двор"
++NAME = "Торговец Тарен"
++
++
++def npc(**over):
++    entity = {"id": "t1", "name": NAME, "kind": "npc", "role": "торговец", "location": LOCATION,
++              "status": "стоит", "threat": "normal", "hp": 6, "max_hp": 6, "life_state": "alive"}
++    entity.update(over)
++    return entity
++
++
++def state(entities):
++    base = deepcopy(DEFAULT_STATE)
++    base.update({"name": "Пук", "race": "человек", "class": "воин", "character_setup_pending": False,
++                 "scene": {"location": LOCATION, "time": "День 1, 10:00", "participants": [], "situation": ""},
++                 "world_entities": entities})
++    return base
++
++
++def delta_apply(messages, st, result=None, **delta):
++    return apply_state(deepcopy(messages), st, None, result, inline_delta=delta,
++                       fetch_delta=lambda *a: (_ for _ in ()).throw(AssertionError("сеть")))
++
++
++def hero(entities):
++    return {"name": "Лея", "hp": 20, "max_hp": 20, "xp": 0, "gold": 10, "silver": 0, "copper": 0,
++            "scene": {"location": LOCATION}, "stats": {"dex": 14, "int": 16},
++            "world_entities": entities}
++
++
++class NarrativeKillXpTest(unittest.TestCase):
++    """Подтверждённый удар героя по рассказу: убил — получил опыт по классу угрозы."""
++
++    def strike(self, entity, rolls=(8,)):
++        check = {"id": "c1", "kind": "damage", "title": "Удар", "target": entity["name"], "dc": None,
++                 "expr": "1d8+3", "effect": "", "ability": "str", "world_target_id": entity["id"]}
++        st = state([entity])
++        st["pending_check"] = check
++        result = roll_result(check, {"expr": "1d8+3", "rolls": list(rolls), "check_id": "c1"})
++        return delta_apply([{"role": "user", "content": "[[БРОСОК]] 1d8+3 = 11."},
++                            {"role": "assistant", "content": "Ты сбиваешь торговца с ног."}], st, result)
++
++    def test_peaceful_npc_killed_by_hero_pays_by_its_threat_class(self):
++        for threat, expected in (("minor", VICTORY_XP["minor"]), ("normal", VICTORY_XP["normal"]),
++                                 ("dangerous", VICTORY_XP["dangerous"])):
++            with self.subTest(threat=threat):
++                entity = npc(threat=threat, hp=4, max_hp=4)
++                self.assertFalse(hostile(entity), "NPC не враждебен — герой напал первым")
++                out = self.strike(entity)
++                self.assertEqual(out["world_entities"][0]["hp"], 0)
++                self.assertEqual(out["xp"], expected)
++
++    def test_ambusher_who_attacked_first_pays_the_same_table(self):
++        entity = npc(status="враждебен", hp=4, max_hp=4)
++        self.assertTrue(hostile(entity))
++        self.assertEqual(self.strike(entity)["xp"], VICTORY_XP["normal"])
++
++    def test_surviving_throw_pays_nothing(self):
++        entity = npc(hp=30, max_hp=30)
++        out = self.strike(entity)
++        self.assertEqual(out["world_entities"][0]["hp"], 19)
++        self.assertEqual(out["xp"], 0)
++
++    def test_missing_hp_on_the_entity_blocks_xp(self):
++        # Без HP движок не считает урон: герою не за что давать опыт, пока существо не стало бойцом.
++        entity = npc(hp=None, max_hp=None)
++        entity.pop("hp"), entity.pop("max_hp")
++        out = self.strike(entity)
++        self.assertEqual(out["xp"], 0)
++
++
++class HplessNpcBecomesACombatantTest(unittest.TestCase):
++    """Герой напал в рассказе — NPC получает класс угрозы и HP, удар становится возможен."""
++
++    REPLY = ("Пук рубит торговца. Атака мечом по торговцу Тарену, Защита 12. Модификатор +5.\n"
++             "Команда: `/roll 1d20+5`")
++
++    def attack(self, entity):
++        proposed = {"kind": "attack", "title": "Атака мечом", "target": NAME,
++                    "world_target_id": entity["id"], "ability": "str"}
++        return delta_apply([{"role": "user", "content": "нападаю на торговца"},
++                            {"role": "assistant", "content": self.REPLY}],
++                           state([entity]), pending_check=proposed)
++
++    def test_attack_gives_the_npc_hp_of_its_class(self):
++        entity = npc()
++        entity.pop("threat"), entity.pop("hp"), entity.pop("max_hp")
++        out = self.attack(entity)
++        struck = out["world_entities"][0]
++        self.assertEqual(struck["threat"], "normal")
++        self.assertEqual((struck["hp"], struck["max_hp"]), (sum(THREAT_HP["normal"]) // 2,) * 2)
++        self.assertEqual(out["pending_check"]["dc"], 12, "сложность удара — Защита класса normal")
++
++    def test_attack_keeps_the_class_the_npc_already_has(self):
++        entity = npc(threat="elite")
++        entity.pop("hp"), entity.pop("max_hp")
++        out = self.attack(entity)
++        struck = out["world_entities"][0]
++        self.assertEqual(struck["threat"], "elite")
++        self.assertEqual(struck["hp"], sum(THREAT_HP["elite"]) // 2)
++
++
++class TurnKillXpTest(unittest.TestCase):
++    """Тот же опыт и через приказ /attack: мирный NPC, убитый по инициативе героя."""
++
++    def test_engine_kill_of_peaceful_npc_pays_by_threat(self):
++        for threat, expected in (("minor", VICTORY_XP["minor"]), ("elite", VICTORY_XP["elite"])):
++            with self.subTest(threat=threat):
++                entity = npc(threat=threat, status="стоит", hp=1, max_hp=6)
++                self.assertFalse(hostile(entity))
++                out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++                self.assertEqual(out["world_entities"][0]["hp"], 0)
++                self.assertEqual(out["xp"], expected)
++
++    def test_ambusher_kill_pays_the_same(self):
++        entity = npc(status="враждебен", hp=1, max_hp=6)
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        self.assertEqual(out["xp"], VICTORY_XP["normal"])
++
++    def test_dead_npc_is_not_paid_twice(self):
++        entity = npc(hp=1, max_hp=6)
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        paid = out["xp"]
++        with self.assertRaises(ValueError):
++            combat_turn(out, "/attack", NAME, roller=lambda low, high: high)
++        self.assertEqual(paid, VICTORY_XP["normal"])
++
++
++if __name__ == "__main__":
++    unittest.main()
