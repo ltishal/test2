@@ -53,7 +53,7 @@ SYSTEM_PROMPT = """
 ПРОВЕРКИ И СЛОЖНОСТЬ (DC)
 Если исход неясен, а провал что-то меняет, запроси проверку до описания результата. Примеры: прокрасться мимо дозора, обезвредить ловушку, убедить сопротивляющегося NPC. Открыть незапертую дверь или взять видимый предмет можно сразу. Владение навыком и подготовка дают преимущество по ситуации, но не отменяют риск.
 Атака по сопротивляющейся цели — против её защиты. Для эффектов со спасброском бросает цель. Правило способности имеет приоритет. Укажи, кто бросает, проверку, DC, общий модификатор и команду, например «Скрытность, DC 13. Команда: /roll 1d20+4». Бонус навыка из листа уже суммарный. Без него используй мод характеристики и мастерство при владении (+2 на ур. 1–4, +3 на 5–8, +4 на 9–12, +5 на 13–16, +6 на 17–20).
-DC 5/8/10/12 — низкая сложность, 15 — средняя, 18/20/25/30 — высокая. Навык и характеристика 16+ могут снизить DC на 2–3. Учитывай положение, ранения, темноту, спешку, помощь и укрытие цели (половинное +2, три четверти +5, полное закрывает цель). Если лежит и хочет атаковать, сначала подъём DC 10. Схвачен или связан — освобождение DC 15, если возможно.
+DC 5/8/10/12 — низкая сложность, 15 — средняя, 18/20/25/30 — высокая. Против существа сложность равна его классу (minor — 8, normal — 10, dangerous — 13, elite — 16, legendary — 18) и берётся из цели, а не из прозы: назови цель в target у pending_check. Без цели (ловушка, дверь, местность) DC 12. Навык и характеристика 16+ могут снизить DC на 2–3. Учитывай положение, ранения, темноту, спешку, помощь и укрытие цели (половинное +2, три четверти +5, полное закрывает цель). Если лежит и хочет атаковать, сначала подъём DC 10. Схвачен или связан — освобождение DC 15, если возможно.
 Запрашивай один бросок за раз. Пока игрок не прислал [[БРОСОК]], закончи на запросе и не объявляй итог, урон или XP за ожидающее действие. Итог ≥ DC — успех, ниже — провал. Бросок урона или лечения применяй напрямую, без сравнения с DC. Преимущество: /roll 2d20kh1+N, помеха: /roll 2d20kl1+N (подставь суммарный модификатор). Бросок относится к последней проверке: возьми её цель, сложность и тип из непосредственно предыдущего ответа мастера вместе с действием перед ним. Не переноси бросок на другую сцену. Если итог снова приведён в тексте, используй итог калькулятора.
 
 ДЫХАНИЕ ДРАКОНА В БОЮ:
@@ -767,6 +767,8 @@ def stage_narration(chunks, *, party, parties, owner, request_id, action, inline
                     staged_reply["_state_delta"] = inline_data["delta"]
                 if inline_data.get("rejected"):
                     staged_reply["_state_delta_rejected"] = inline_data["rejected"]
+                if inline_data.get("reason"):
+                    staged_reply["_state_delta_reason"] = inline_data["reason"]
                 parties.stage(owner, party["id"], party["revision"], request_id, action, staged_reply)
             except PartyConflict:
                 yield "\n[Ошибка API: партия изменилась. Откройте её снова.]"
@@ -867,6 +869,9 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     # Fields the engine refused while reading the inline block. Only used for the journal:
     # the player must not see why a field was dropped, but the eval must.
     rejected = draft["reply"].get("_state_delta_rejected") if inline_state_enabled else None
+    # Why the inline block was refused, staged beside the rejected fields. Kept apart from
+    # the message the player sees; only the journal of a fallback turn needs it.
+    rejection_reason = draft["reply"].get("_state_delta_reason") if inline_state_enabled else None
     roll = draft["action"].get("roll")
     engine_state = draft["reply"].get("_engine_state")
     if isinstance(engine_state, dict):
@@ -874,14 +879,25 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     elif delta is not None:
         try:
             updated = extract_state(history, state, request_id, roll, inline_delta=delta,
-                                    rejected=rejected)
+                                    rejected=rejected, party_id=party_id)
             print(f"[state] mode=inline turn={request_id}", flush=True)
         except (StateUnavailable, ValueError, TypeError, KeyError, AttributeError):
             logger.warning("state_mode=fallback turn=%s", request_id)
-            updated = extract_state(history, state, request_id, roll)
+            # The fallback is its own mode in the journal: the inline block was refused and
+            # its refusals must not disappear with it. The extract call below is a second
+            # paid request, so the turn has to stay distinguishable from a plain extract.
+            updated = extract_state(history, state, request_id, roll, rejected=rejected,
+                                    reject_reason=rejection_reason, mode="fallback",
+                                    party_id=party_id)
     else:
-        print(f"[state] mode=extract turn={request_id}", flush=True)
-        updated = extract_state(history, state, request_id, roll)
+        # Inline was enabled but produced no applicable delta at all (no block, a broken one,
+        # or a model that answered nothing): extraction is the safety net, not the normal path.
+        fallback = bool(inline_state_enabled)
+        print(f"[state] mode={'fallback' if fallback else 'extract'} turn={request_id}", flush=True)
+        updated = extract_state(history, state, request_id, roll,
+                                rejected=rejected if fallback else None,
+                                reject_reason=rejection_reason if fallback else None,
+                                mode="fallback" if fallback else None, party_id=party_id)
     # Смерть приходит и мимо apply_state: бой по серверной команде и эффекты
     # правят hp напрямую. Без этой строки герой оставался на нуле без статуса,
     # и режим смерти не срабатывал.
@@ -897,6 +913,7 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
     reply = dict(draft["reply"])
     reply.pop("_state_delta", None)
     reply.pop("_state_delta_rejected", None)
+    reply.pop("_state_delta_reason", None)
     reply.pop("_engine_state", None)
     details = []
     for key, label, unit in (("xp", "Опыт", " XP"), ("gold", "Золото", " зм"),

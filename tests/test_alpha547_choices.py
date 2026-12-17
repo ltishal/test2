@@ -306,7 +306,7 @@ class StoreIntegrationTest(unittest.TestCase):
         reply = {"role": "assistant", "content": f"ответ {turn_id}"}
         self.store.stage(self.owner, "p1", revision, turn_id, action, reply)
 
-        def extract(history, state, turn_id_, roll, inline_delta=None):
+        def extract(history, state, turn_id_, roll, inline_delta=None, **kwargs):
             fresh = copy.deepcopy(state)
             fresh["hp"] = hp_after
             if dead:

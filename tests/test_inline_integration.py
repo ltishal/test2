@@ -1127,7 +1127,8 @@ class InlineIntegrationTest(unittest.TestCase):
         event = {'kind': 'obstacle', 'source_id': check['id'], 'evidence': evidence}
         history = [{'role': 'user', 'content': '[[БРОСОК]] 1d20+3 = 21.'},
                    {'role': 'assistant', 'content': evidence}]
-        for success, expected in ((True, 200), (False, 0)):
+        # Серверный DC препятствия (12) — «серьёзное препятствие», 75 XP.
+        for success, expected in ((True, 75), (False, 0)):
             updated = self.m.extract_state(history, state, result={
                 'check': check, 'success': success, 'total': 21 if success else 8,
             }, inline_delta={'achievement_events': [event]})
@@ -1730,7 +1731,7 @@ class InlineIntegrationTest(unittest.TestCase):
                    {'role': 'assistant', 'content': reply}]
         updated = self.m.extract_state(history, state, inline_delta={})
         check = updated['pending_check']
-        self.assertEqual((check['kind'], check['dc'], check['expr']), ('check', 13, '1d20+3'))
+        self.assertEqual((check['kind'], check['dc'], check['expr']), ('check', 12, '1d20+3'))
         history[-1]['content'] = 'Если решишь осмотреться, проверь Внимательность, DC 13, модификатор +3.'
         self.assertIsNone(self.m.extract_state(history, state, inline_delta={})['pending_check'])
 
@@ -1773,7 +1774,7 @@ class InlineIntegrationTest(unittest.TestCase):
         history = [{'role': 'user', 'content': action}, {'role': 'assistant', 'content': announce}]
         prepared = self.m.extract_state(history, state, inline_delta={})
         check = prepared['pending_check']
-        roll = roll_result(check, {'expr': check['expr'], 'check_id': check['id'], 'rolls': [10]})
+        roll = roll_result(check, {'expr': check['expr'], 'check_id': check['id'], 'rolls': [15]})
         reply = 'Гнездо выровнено. Стопорный **штифт вставляется в гнездо**. Колокол готов к проверке.'
         history.extend([{'role': 'user', 'content': '/roll 1d20+2'}, {'role': 'assistant', 'content': reply}])
         updated = self.m.extract_state(history, prepared, result=roll, inline_delta={
@@ -2030,3 +2031,59 @@ class InlineIntegrationTest(unittest.TestCase):
             {'role': 'assistant', 'content': 'Сцена продолжается.', 'resolution': 'Отклонено: покупка не состоялась.'},
         ])
         self.assertIn('[Итог движка] Отклонено', dialogue[1]['content'])
+
+    # --- Alpha 6.1.1: журнал, откат и серверный DC -----------------------
+    def _journal_entries(self, turn_id):
+        path = self.m.JOURNAL.path
+        entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [entry for entry in entries if entry.get("turn_id") == turn_id]
+
+    def test_journal_entry_carries_the_party_id(self):
+        story = "Ты осматриваешь лес."
+        wire = story + START + json.dumps({"scene": {"location": "Поляна"}}, ensure_ascii=False) + END
+        self.stream(wire)
+        self.commit()
+        entries = self._journal_entries(self.turn)
+        self.assertTrue(entries, "ход не попал в журнал")
+        self.assertEqual(entries[-1]["party_id"], self.party)
+        self.assertEqual(entries[-1]["mode"], "inline")
+
+    def test_fallback_turn_is_marked_and_keeps_inline_refusals(self):
+        action = {"role": "user", "content": "Иду дальше."}
+        reply = {"role": "assistant", "content": "Ты идёшь дальше.",
+                 "_state_delta": {"world_minute": 5},
+                 "_state_delta_rejected": ["hp_delta: ожидался целое, получено str"],
+                 "_state_delta_reason": "отклонён: hp_delta"}
+        self.m.PARTIES.stage(self.owner, self.party, 0, self.turn, action, reply)
+        real = self.m.extract_state
+        calls = []
+
+        def fake(messages, state, turn_id=None, result=None, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("inline_delta") is not None:
+                raise self.m.StateUnavailable("inline не применился")
+            return real(messages, state, turn_id, result, **kwargs)
+
+        with patch.object(self.m, "extract_state", side_effect=fake), \
+                patch.object(self.m, "_fetch_state_delta", return_value={}):
+            self.commit()
+        self.assertNotIn("inline_delta", calls[-1])
+        self.assertEqual(calls[-1].get("mode"), "fallback")
+        self.assertEqual(calls[-1].get("party_id"), self.party)
+        entries = self._journal_entries(self.turn)
+        self.assertEqual(entries[-1]["mode"], "fallback")
+        self.assertEqual(entries[-1]["party_id"], self.party)
+        self.assertIn("hp_delta: ожидался целое, получено str", entries[-1]["rejected"])
+        self.assertEqual(entries[-1]["reject_reason"], "отклонён: hp_delta")
+
+    def test_missing_inline_block_is_a_fallback_turn_with_its_reason(self):
+        action = {"role": "user", "content": "Осматриваюсь."}
+        reply = {"role": "assistant", "content": "Ты осматриваешься.",
+                 "_state_delta_reason": "блока нет"}
+        self.m.PARTIES.stage(self.owner, self.party, 0, self.turn, action, reply)
+        with patch.object(self.m, "_fetch_state_delta", return_value={}):
+            self.commit()
+        entries = self._journal_entries(self.turn)
+        self.assertEqual(entries[-1]["mode"], "fallback")
+        self.assertEqual(entries[-1]["party_id"], self.party)
+        self.assertEqual(entries[-1]["reject_reason"], "блока нет")

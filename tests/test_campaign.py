@@ -4,7 +4,8 @@ import unittest
 from campaign import (
     active_check, apply_ability_event, initial_identity, merge_facts, merge_scene, normalize_ability,
     advance_clock, check_instructions_in_card, close_overdue_events, facts_context, pending_check,
-    record_npc_actions, roll_result, rules_result, synchronize_clock, update_agenda, wait_plan,
+    record_npc_actions, roll_result, rules_result, server_check_dc, synchronize_clock,
+    update_agenda, wait_plan,
 )
 
 
@@ -181,3 +182,36 @@ class CampaignTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerDcTest(unittest.TestCase):
+    """Для check/save сложность задаёт движок, а не число из прозы мастера."""
+
+    def test_server_dc_ignores_prose_number_and_rewrites_the_card(self):
+        reply = ("Ловкость рук, DC 9. Команда: /roll 1d20+5.")
+        check = pending_check(reply, {"title": "Ловкость рук"}, {"location": "Двор"}, check_dc=15)
+        self.assertEqual(check["dc"], 15)
+        visible = check_instructions_in_card(reply, check)
+        self.assertIn("DC 15", visible)
+        self.assertNotIn("DC 9", visible)
+
+    def test_server_dc_needs_no_prose_number(self):
+        reply = "Ловкость рук. Команда: /roll 1d20+5."
+        check = pending_check(reply, {"kind": "check", "title": "Ловкость рук"},
+                              {"location": "Двор"}, check_dc=15)
+        self.assertEqual((check["kind"], check["dc"]), ("check", 15))
+
+    def test_save_also_takes_server_dc(self):
+        reply = "Спасбросок Ловкости, DC 13. /roll 1d20+2"
+        check = pending_check(reply, {"kind": "save", "title": "Спасбросок"},
+                              {"location": "Двор"}, check_dc=18,
+                              defense_dc=13)
+        self.assertEqual(check["dc"], 18)
+
+    def test_scene_modifier_shifts_dc_inside_bounds(self):
+        self.assertEqual(server_check_dc({"dc_modifier": 0}), 12)
+        self.assertEqual(server_check_dc({"dc_modifier": 3}), 15)
+        self.assertEqual(server_check_dc({"dc_modifier": 100}), 22)
+        self.assertEqual(server_check_dc({"dc_modifier": -100}), 5)
+        self.assertEqual(server_check_dc({"dc_modifier": "мусор"}), 12)
+        self.assertEqual(server_check_dc(None), 12)

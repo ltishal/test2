@@ -7,7 +7,7 @@ from campaign import (
     CANCEL_CHECK_COMMAND, CANCEL_CHECK_REPLY, ROLL_COMMAND, active_check, advance_clock,
     apply_ability_event, campaign_minute, clock_label, close_overdue_events, facts_context,
     initial_identity, merge_facts, merge_scene, normalize_abilities, normalize_ability, pending_check,
-    record_npc_actions, rules_result, update_agenda, wait_plan,
+    record_npc_actions, rules_result, server_check_dc, update_agenda, wait_plan,
 )
 from copy import deepcopy
 from engine.clock import advance_action
@@ -56,7 +56,7 @@ STATE_EXTRACT_PROMPT = """
 Достижения вне боя. Предлагай achievement_events: [{kind,source_id,evidence}] без суммы. kind obstacle — окончательное преодоление серьёзной опасности после успешной серверной проверки. source_id — ID текущей проверки. kind decisive_clue — новая решающая улика, подтверждённая новым facts; source_id — ID факта, evidence — дословный факт из повествования. Не предлагай обычное взаимодействие, повтор, промежуточный этап или достижение, уже оплаченное квестом.
 Награда квеста. Согласованные XP и монеты записывай в rewards при предложении или принятии квеста. Условия сохранённого активного квеста фиксированы. Сервер начисляет их при завершении обычного квеста, поэтому не включай эти суммы в изменения кошелька. stages — условия завершения; reward_condition — отдельное условие выплаты из исходного предложения, если оно есть. Сохраняй его и суммы rewards при принятии и позже. При завершении условного задания или новой подтверждённой информации о награде верни reward_outcomes: [{id,outcome,evidence}], outcome — met, unmet или pending. evidence — дословная фраза о том, что условие выполнено или не выполнено. Не меняй золото, серебро, медь и XP при расчёте условной награды: сервер начисляет согласованные суммы. Если точного подтверждения нет, используй pending. Условие выплаты не входит в stages и не определяет status. Если цель выполнена, отметь этапы и завершение даже при outcome: unmet или pending. Оставляй pending при неопределённости, unmet только при установленном несоблюдении условия.
 
-Сохраняй канон кампании. Для новой сцены или изменений верни scene: {location,time,participants,goal,situation}. Указывай устойчивое название локации. participants — только те, кто сейчас рядом. При смене локации обнови участников, цель и обстановку сцены. Возвращай только изменения. Для подтверждённых событий, показаний, версий и владения уликами верни обновления facts: [{id,subject,detail,source,holder,status}]. Устойчивый id привязан к одному факту или предмету, сохрани его при уточнении и передаче. status: confirmed, reported, suspected или resolved. Для значимого действия NPC, которое действительно произошло в новой сцене, верни npc_actions: [{id,actor,location,evidence}]. Дай одному действию устойчивый ID. evidence — дословная фраза, где рассказчик описал действие, а не слова о том, что кто-то якобы сделал. Записывай уходы, прибытия, принятые поручения и важные передачи. Показания и догадки пиши отдельно в facts. Не повторяй прежнее действие при пересказе. Для передачи физической улики обнови holder и inventory_remove в том же ходе. Для новой объявленной команды /roll верни pending_check: {kind,title,target,effect,ability}; kind — check, attack, save, damage, heal или initiative. effect только hero_damage для урона персонажу игрока или hero_heal для его лечения. Для урона NPC effect опусти. Формулу и DC сервер получает из реплики. Для ожидающей проверки верни cancel_check: {evidence}, если проверка явно отменена или прежнее действие заменено и новая реплика подтверждает, что проверка больше не нужна. Если объявлена новая проверка, верни её отдельно в pending_check.
+Сохраняй канон кампании. Для новой сцены или изменений верни scene: {location,time,participants,goal,situation}. Указывай устойчивое название локации. participants — только те, кто сейчас рядом. При смене локации обнови участников, цель и обстановку сцены. Возвращай только изменения. Для подтверждённых событий, показаний, версий и владения уликами верни обновления facts: [{id,subject,detail,source,holder,status}]. Устойчивый id привязан к одному факту или предмету, сохрани его при уточнении и передаче. status: confirmed, reported, suspected или resolved. Для значимого действия NPC, которое действительно произошло в новой сцене, верни npc_actions: [{id,actor,location,evidence}]. Дай одному действию устойчивый ID. evidence — дословная фраза, где рассказчик описал действие, а не слова о том, что кто-то якобы сделал. Записывай уходы, прибытия, принятые поручения и важные передачи. Показания и догадки пиши отдельно в facts. Не повторяй прежнее действие при пересказе. Для передачи физической улики обнови holder и inventory_remove в том же ходе. Для новой объявленной команды /roll верни pending_check: {kind,title,target,effect,ability}; kind — check, attack, save, damage, heal или initiative. effect только hero_damage для урона персонажу игрока или hero_heal для его лечения. Для урона NPC effect опусти. Формулу сервер получает из реплики, а DC проверки против существа берёт из его класса сложности (minor — 8, normal — 10, dangerous — 13, elite — 16, legendary — 18); для этого укажи name или id цели в target; без цели (ловушка, дверь, местность) — 12. Для ожидающей проверки верни cancel_check: {evidence}, если проверка явно отменена или прежнее действие заменено и новая реплика подтверждает, что проверка больше не нужна. Если объявлена новая проверка, верни её отдельно в pending_check.
 Для завершённого отдыха верни rest_event: {kind,evidence}, где kind — short_rest или long_rest, evidence — фраза из новой реплики о завершении отдыха. Для состоявшегося использования умения без отдельного броска верни ability_event: {name,evidence}, где name совпадает с карточкой и evidence описывает применение в этом ходе. Дыхание дракона и Второе дыхание с проверкой расходует сервер. При изменении описания существующего умения сохраняй текущие заряды.
 При покупке верни purchase: {item,quantity,currency,price,evidence}, где item — точное название, quantity — число полученных предметов, currency — gold, silver или copper, price — общая цена, evidence — цитата новой подтверждённой покупки. Для покупки используй только purchase, не возвращай отдельные изменения кошелька или инвентаря.
 
@@ -740,6 +740,20 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         shot_weapon, action, latest, proposed)
     attacker = narrated_attacker(entities, proposed, latest, hero_name=current.get("name"),
                                  location=campaign_scene.get("location"))
+    # Сложность check/save назначает движок, а не проза; сцена передаёт поправку
+    # структурным полем dc_modifier в этой же дельте. Если проверка идёт против
+    # существа, база — его класс сложности (гоблин 8, человек 10, тролль 16–18);
+    # без цели (ловушка, дверь, местность) — общая средняя 12.
+    lookup_state = {**current, "world_entities": entities, "scene": campaign_scene}
+    subject = None
+    if isinstance(proposed, dict) and proposed.get("kind") in {"check", "save"}:
+        subject = attack_target(lookup_state, proposed)
+        if subject is None and isinstance(proposed.get("actor_id"), str):
+            subject = next((entity for entity in entities
+                            if entity.get("id") == proposed["actor_id"]
+                            and entity.get("kind") in {"npc", "creature"}), None)
+    server_dc = server_check_dc({**current, "dc_modifier": new_state.get("dc_modifier", current.get("dc_modifier", 0))},
+                                target=subject)
     if ranged_check:
         next_check = ranged_check
     elif attacker and (not proposed or isinstance(proposed, dict) and proposed.get("kind") in (None, "attack")):
@@ -765,10 +779,10 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         if isinstance(proposed, dict) and proposed.get("kind") == "attack":
             target_entity = attack_target({**current, "world_entities": entities}, proposed)
         if target_entity is None:
-            next_check = pending_check(latest, proposed, campaign_scene)
+            next_check = pending_check(latest, proposed, campaign_scene, check_dc=server_dc)
         else:
             next_check = pending_check(
-                latest, proposed, campaign_scene,
+                latest, proposed, campaign_scene, check_dc=server_dc,
                 defense_dc=attack_defense({**current, "world_entities": entities}, target_entity,
                                           latest, action, ranged=bool(shot_weapon),
                                           advantage=announced_advantage(latest)))

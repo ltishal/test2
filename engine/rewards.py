@@ -61,7 +61,7 @@ def apply_achievement(state, proposals, previous_facts, reply, result):
         elif kind == "obstacle":
             dc = check.get("dc")
             if (source != check.get("id") or check.get("kind") != "check" or (result or {}).get("success") is not True
-                    or type(dc) is not int or dc < 13 or not RESOLVED.search(evidence)
+                    or type(dc) is not int or dc < 12 or not RESOLVED.search(evidence)
                     or not OBSTACLE.search(evidence + " " + str(check.get("description", "")))):
                 continue
             kind = "epic_obstacle" if dc >= 25 else "hard_obstacle" if dc >= 18 else "serious_obstacle"

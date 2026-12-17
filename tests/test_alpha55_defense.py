@@ -192,7 +192,8 @@ class ProseIsIgnoredTest(unittest.TestCase):
         self.assertEqual(self._attack("Защита 15, цель укрыта на три четверти"), 15)
         self.assertEqual(self._attack("Защита 13, цель частично укрыта"), 12)
 
-    def test_non_attack_check_still_reads_prose(self):
+    def test_non_attack_check_takes_server_dc_not_prose(self):
+        """Для check/save сложность назначает движок; число из прозы мастера не механика."""
         state = combat_state()
         state["pending_check"] = None
         reply = "Пук пук всматривается в заросли.\n\nПроверка Внимательности, DC 13. " \
@@ -203,8 +204,77 @@ class ProseIsIgnoredTest(unittest.TestCase):
         out = apply_state(deepcopy(messages), state, None, None,
                           inline_delta={"pending_check": proposed},
                           fetch_delta=lambda *a: (_ for _ in ()).throw(AssertionError("сеть")))
-        self.assertEqual((out.get("pending_check") or {}).get("dc"), 13)
+        self.assertEqual((out.get("pending_check") or {}).get("dc"), 12)
+
+    def test_scene_dc_modifier_moves_the_server_dc(self):
+        state = combat_state()
+        state["pending_check"] = None
+        reply = "Пук пук всматривается в заросли.\n\nПроверка Внимательности, DC 13. " \
+                "Модификатор +0. Команда: `/roll 1d20+0`"
+        messages = [{"role": "user", "content": "ищу стрелка"},
+                    {"role": "assistant", "content": reply}]
+        proposed = {"kind": "check", "title": "Внимательность", "ability": "wis"}
+        out = apply_state(deepcopy(messages), state, None, None,
+                          inline_delta={"pending_check": proposed, "dc_modifier": 3},
+                          fetch_delta=lambda *a: (_ for _ in ()).throw(AssertionError("сеть")))
+        self.assertEqual((out.get("pending_check") or {}).get("dc"), 15)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+class CreatureDifficultyTest(unittest.TestCase):
+    """Класс сложности у каждого существа свой и не прыгает между ходами."""
+
+    def _check(self, state, proposed, title="Проверка", formula="1d20+2", **delta):
+        reply = f"{title}, DC 13. Модификатор +2. Команда: `/roll {formula}`"
+        messages = [{"role": "user", "content": "действую"}, {"role": "assistant", "content": reply}]
+        return apply_state(deepcopy(messages), state, None, None,
+                           inline_delta={"pending_check": proposed, **delta},
+                           fetch_delta=lambda *a: (_ for _ in ()).throw(AssertionError("сеть")))
+
+    def test_threat_sets_the_class(self):
+        from campaign import creature_difficulty
+        self.assertEqual(creature_difficulty(goblin()), 8)  # гоблин
+        self.assertEqual(creature_difficulty({"kind": "npc", "name": "Страж"}), 10)  # человек
+        self.assertEqual(creature_difficulty(goblin(threat="elite")), 16)  # тролль
+        self.assertEqual(creature_difficulty(goblin(threat="legendary")), 18)
+
+    def test_same_enemies_share_the_class(self):
+        from campaign import creature_difficulty
+        self.assertEqual(creature_difficulty(goblin(id="a")), creature_difficulty(goblin(id="b")))
+
+    def test_class_is_fixed_and_survives_threat_upgrade(self):
+        from campaign import creature_difficulty
+        entity = goblin(combat_profile=profile(goblin()))
+        self.assertEqual(entity["combat_profile"]["dc"], 8)
+        entity["threat"] = "elite"
+        self.assertEqual(creature_difficulty(entity), 8)
+
+    def test_check_against_goblin_uses_its_class(self):
+        state = combat_state()
+        state["pending_check"] = None
+        out = self._check(state, {"kind": "check", "title": "Убеждение", "target": "Гоблин засады"},
+                          title="Проверка Убеждения")
+        self.assertEqual((out.get("pending_check") or {}).get("dc"), 8)
+
+    def test_check_against_human_uses_ten(self):
+        human = {"id": "h1", "name": "Страж ворот", "kind": "npc", "location": LOCATION, "status": "active"}
+        state = combat_state(entities=[human])
+        state["pending_check"] = None
+        out = self._check(state, {"kind": "check", "title": "Убеждение", "target": "Страж ворот"},
+                          title="Проверка Убеждения")
+        self.assertEqual((out.get("pending_check") or {}).get("dc"), 10)
+
+    def test_check_without_creature_target_stays_twelve(self):
+        state = combat_state()
+        state["pending_check"] = None
+        out = self._check(state, {"kind": "check", "title": "Атлетика"}, title="Проверка Атлетики")
+        self.assertEqual((out.get("pending_check") or {}).get("dc"), 12)
+
+    def test_scene_modifier_moves_the_creature_class(self):
+        state = combat_state()
+        state["pending_check"] = None
+        out = self._check(state, {"kind": "check", "title": "Убеждение", "target": "Гоблин засады"},
+                          title="Проверка Убеждения", dc_modifier=2)
+        self.assertEqual((out.get("pending_check") or {}).get("dc"), 10)

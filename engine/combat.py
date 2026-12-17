@@ -3,7 +3,7 @@ from copy import deepcopy
 from random import randint
 import re
 
-from campaign import ROLL_COMMAND, ability_key, apply_ability_event, formula_key, pending_check
+from campaign import ROLL_COMMAND, ability_key, apply_ability_event, creature_difficulty, formula_key, pending_check
 from engine.effects import change_pool, effect_context, check_bonus, hero_incapacitated
 from engine.clock import advance_action
 from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, WEAPONS, ARMOR
@@ -70,6 +70,8 @@ def profile(entity, proposed=None):
     raw = raw if isinstance(raw, dict) else {}
     threat = entity.get("threat")
     defense, attack, dice, mana = PROFILES.get(threat if isinstance(threat, str) else "", PROFILES["normal"])
+    # Класс сложности особи фиксируется вместе с Защитой: тот же гоблин всегда один и тот же.
+    dc = creature_difficulty(entity)
     if isinstance(existing, dict) and type(existing.get("defense")) is int:
         # Защита фиксируется при первом появлении. Повышение threat в бою делает
         # существо опаснее, но не меняет сложность попадания у того же класса.
@@ -86,7 +88,7 @@ def profile(entity, proposed=None):
             if not any(key(entry["name"]) == key(ability["name"]) for entry in abilities):
                 abilities.append(ability)
     style = raw.get("style")
-    return {"defense": defense, "attack": attack, "dice": dice, "mana_pool": mana,
+    return {"defense": defense, "dc": dc, "attack": attack, "dice": dice, "mana_pool": mana,
             "style": style if isinstance(style, str) and style in STYLE else "balanced",
             "resistances": resistances, "abilities": abilities}
 
