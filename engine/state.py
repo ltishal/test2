@@ -563,6 +563,87 @@ class StateUnavailable(Exception):
 
 STATE_HISTORY_CHARS = 1800
 
+def _starting_sheet(reply):
+    """Read the GM's nine-line creation card after initial_identity has validated it."""
+    block = reply.partition("[[ЛИСТ]]")[2].partition("[[/ЛИСТ]]")[0]
+    result, rows = {}, {}
+    stats = {}
+    for raw in block.splitlines():
+        line = raw.replace("**", "").replace("️", "").replace("−", "-").strip()
+        if line.startswith("📊") or re.match(r"^(?:Характеристики|СИЛ)\b", line, re.I):
+            for label, key in zip(("СИЛ","ЛОВ","ТЕЛ","ИНТ","МДР","ХАР"), ("str","dex","con","int","wis","cha")):
+                m = re.search(rf"\b{label}\s*:?\s*(\d{{1,2}})\b", line, re.I)
+                if m and 1 <= int(m[1]) <= 30:
+                    stats[key] = int(m[1])
+        if re.match(r"^(?:❤|💰|HP\b|ОЗ\b|Монеты|Золото|Кошел[её]к)", line, re.I):
+            hp = re.search(r"(?:HP|ОЗ|Здоровье)\s*:?\s*(\d{1,3})\s*/\s*(\d{1,3})\b", line, re.I)
+            if hp and 0 < int(hp[1]) <= int(hp[2]):
+                result.update(hp=int(hp[1]), max_hp=int(hp[2]))
+            for key, unit in (("gold","зм|золотых|золотые"), ("silver","см|серебряных"), ("copper","мм|медных")):
+                m = re.search(rf"(?<![\d/+-])(\d{{1,6}})\s*(?:{unit})\b", line, re.I)
+                if m:
+                    result[key] = int(m[1])
+        label, sep, value = line.lstrip("🛡🗣🎯⚡🌀🎒 ").partition(":")
+        if sep:
+            rows[label.casefold().strip().removesuffix(" умения")] = value.strip()
+    if stats:
+        result["stats"] = stats
+
+    def parts(label, pattern=r"[,;·]"):
+        return [v.strip() for v in re.split(pattern, rows.get(label, "")) if
+                v.strip().casefold() not in ("", "-", "—", "нет", "пусто", "отсутствуют")][:64]
+
+    for label, key in (("владения","proficiencies"), ("языки","languages")):
+        if values := parts(label):
+            result[key] = values
+    for value in parts("навыки"):
+        match = re.fullmatch(r"(.+?)\s*\(?([+-]\d{1,2})\)?", value)
+        if match:
+            result.setdefault("skills", []).append(dict(name=match[1].strip(), bonus=int(match[2]), source="Стартовый лист"))
+    for label in ("активные", "пассивные"):
+        for value in parts(label, r"[,;·]" if label == "пассивные" else r"[;·]|,\s*(?=[А-ЯЁA-Z])"):
+            pair = re.split(r"\s+[-—–]\s+", value, maxsplit=1)
+            ability = dict(name=pair[0], description=pair[1] if len(pair)>1 else "",
+                           recharge="passive" if label=="пассивные" else "unlimited")
+            if label == "активные":
+                charge = re.search(r"\b(\d{1,2})(?:\s+ячей\w*(?:\s+\d+\s+круга)?)?\s*/\s*(коротк|долг|день|сутки)", value, re.I)
+                if charge and int(charge[1]):
+                    recharge = {"коротк":"short_rest", "долг":"long_rest"}.get(charge[2].lower(), "day")
+                    ability.update(uses_max=int(charge[1]), uses_left=int(charge[1]), recharge=recharge)
+            result.setdefault("abilities", []).append(ability)
+    for value in parts("инвентарь"):
+        count = re.fullmatch(r"(.+?)\s*(?:[xх×]\s*|\(\s*|\s+—\s*)(\d{1,4})\s*(?:шт\.?)?\)?", value, re.I)
+        name, quantity = (count[1].strip(), int(count[2])) if count else (value, 1)
+        if name and quantity:
+            result.setdefault("inventory", []).append(dict(name=name, quantity=quantity))
+    return result
+
+
+def _fill_starting_fields(delta, card):
+    # Preserve item mechanics, descriptions and identifiers supplied by the extractor.
+    for key, value in card.items():
+        existing = delta.get(key)
+        if key == "stats":
+            delta[key] = {**value, **(existing if isinstance(existing, dict) else {})}
+        elif key in ("skills", "abilities", "inventory"):
+            entries = [x for x in existing if isinstance(x, dict) and _item_name(x)] if isinstance(existing, list) else []
+            # A differently inflected name or a quantity suffix can make a single
+            # item look like two. Avoid appending unmatched names to complete lists.
+            partial = len(entries) < len(value)
+            for item in value:
+                found = next((x for x in entries if _item_name(x) == _item_name(item)), None)
+                if found is None:
+                    if partial:
+                        entries.append(item)
+                else:
+                    for field, default in item.items():
+                        if found.get(field) is None and not (field.startswith("uses_") and found.get("recharge") in ("unlimited", "passive")):
+                            found[field] = default
+            delta[key] = entries
+        elif not existing or (type(value) is int and type(existing) is not int):
+            delta[key] = value
+
+
 def apply_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None, fetch_delta,
                 rejected=None):
     current = dict(DEFAULT_STATE)
@@ -577,6 +658,17 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         if not check or check.get("kind") != "check":
             raise ValueError("Нет необязательной проверки для отмены.")
         return {**current, "pending_check": None, "effect_log": []}
+    # Recover only a still-untouched creation turn, never replay starting loot mid-game.
+    if (len(messages) == 4 and messages[1].get("role") == "assistant"
+            and current.get("last_state_event_id") == message_event_id(messages[1], 1)
+            and current.get("race") and current.get("class")
+            and not any(current.get(k) for k in ("inventory", "skills", "abilities", *COINS))):
+        original = messages[1].get("content", "")
+        if initial_identity(original, {}).get("name") == current.get("name"):
+            card = _starting_sheet(original)
+            for key in ("inventory", "skills", "abilities", "proficiencies", "languages", *COINS):
+                if key in card and not current.get(key):
+                    current[key] = card[key]
     current["abilities"] = normalize_abilities(current.get("abilities"))
     next_upgrade_level = _next_upgrade_level(current)
     last_index = len(messages) - 1
@@ -654,6 +746,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
         if not identity:
             raise StateUnavailable("В ответе мастера не удалось прочитать имя, расу, класс и предысторию.")
         new_state.update(identity)
+        _fill_starting_fields(new_state, _starting_sheet(latest))
     previous_minute = campaign_minute(current)
     proposed_minute = new_state.pop("world_minute", None)
     elapsed = new_state.pop("elapsed", None)
