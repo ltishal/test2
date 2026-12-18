@@ -49,7 +49,7 @@ from engine.state import (
 from engine.turns import (
     TURN_COMPLETE, NarrationOptions, UnsignedRoll, _engine_command, commit_party_turn,
     refuse_if_closed,
-    narration_budget, prepare_narration, stage_narration, stream_narration, with_combat_header,
+    narration_budget, prepare_narration, preview_frames, stage_narration, stream_narration, with_combat_header,
 )
 
 from party_store import PartyConflict, PartyMissing, PartyStore
@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
 # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
 # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
 # меняется вместе с кодом, дата - нет, поэтому дата убрана.
-APP_REVISION = "world-alpha6.3.8"
+APP_REVISION = "world-alpha6.3.9-local"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -125,6 +125,10 @@ ROLL_SIGNER = URLSafeSerializer(os.getenv("ROLL_SIGNING_KEY") or API_KEY, salt="
 # Без отдельных настроек служебные запросы используют основную модель.
 EXTRACT_MODEL = _model_id((os.getenv("EXTRACT_MODEL") or "").strip() or MODEL)
 SUMMARY_MODEL = _model_id((os.getenv("SUMMARY_MODEL") or "").strip() or MODEL)
+LOCAL_RPG = not USE_YANDEX and MODEL in ("rpg-9b", "rpg-9b:latest")
+LOCAL_FAST = os.getenv("LOCAL_FAST", "1" if LOCAL_RPG else "0") == "1"
+STATE_JSON_MODE = os.getenv("STATE_JSON_MODE", "1" if LOCAL_FAST and EXTRACT_MODEL in
+                            ("rpg-9b", "rpg-9b:latest") else "0") == "1"
 
 # ─── Длина ответа мастера и бюджет хода ───────────────────────────────────
 # Эти константы объявлены до первого print(): модуль выполняется сверху вниз,
@@ -760,6 +764,8 @@ def _fetch_state_delta(turn_id, state_messages, is_setup):
     problem = ""                      # what the first attempt got wrong, quoted in the second
     for attempt, limit in enumerate(state_limits, start=1):
         state_options = _qwen_service_options(EXTRACT_MODEL, limit) or {"max_tokens": limit}
+        if STATE_JSON_MODE and not USE_YANDEX:
+            state_options["response_format"] = {"type": "json_object"}
         request_messages = state_messages
         if attempt == 2:
             # The reason, not just "try again": a model that was cut off by max_tokens or wrote
@@ -817,7 +823,11 @@ def extract_state(messages, current_state, turn_id=None, result=None, *, inline_
     refusals.extend(rejected)
 
     def _capturing_fetch(state_turn_id, state_messages, is_setup):
-        delta = _fetch_state_delta(state_turn_id, state_messages, is_setup)
+        started = perf_counter()
+        try:
+            delta = _fetch_state_delta(state_turn_id, state_messages, is_setup)
+        finally:
+            print(f"[extract] ms={round((perf_counter()-started)*1000)} turn={state_turn_id}", flush=True)
         # A copy, not the object: apply_state fills the delta in place as it merges, so holding
         # a reference meant the journal recorded a delta the model never sent - complete with
         # default scene and world_minute. Anything measuring what arrived has to snapshot here.
@@ -981,6 +991,8 @@ def api_health():
         "narration_retry_tokens": NARRATION_RETRY_TOKENS,
         "recent_history_chars": RECENT_HISTORY_CHARS,
         "summary_mode": SUMMARY_MODE,
+        "local_fast": LOCAL_FAST,
+        "state_json_mode": STATE_JSON_MODE,
         "summary_max_chars": SUMMARY_MAX_CHARS,
         "summary_input_chars": SUMMARY_INPUT_CHARS,
         "summary_max_tokens": SUMMARY_MAX_TOKENS,
@@ -1341,7 +1353,7 @@ def api_chat():
     try:
         messages, inline_enabled = prepare_narration(
             messages, game_state, action, check, result, setup_turn=setup_turn,
-            party=party, inline_state_enabled=INLINE_STATE_ENABLED,
+            party=party, inline_state_enabled=INLINE_STATE_ENABLED, local_fast=LOCAL_FAST,
         )
     except UnsignedRoll as exc:
         return jsonify({"error": str(exc)}), 409
@@ -1359,6 +1371,20 @@ def api_chat():
     narration_limit = NARRATION_SETUP_TOKENS if setup_turn else narration_budget(str(action.get("content", "")), NARRATION_MAX_TOKENS)
     if inline_enabled:
         narration_limit += INLINE_STATE_EXTRA_TOKENS
+    if LOCAL_FAST and not setup_turn:
+        messages[0]["content"] += (
+            "\nОбычный ход: одна сцена, 1–3 коротких абзаца. Сразу покажи последствие действия, "
+            "оставь выбор игроку. Не пиши советы ведущему и пояснения к сценарию. "
+            "Сохрани необходимые карточки, реплики NPC, условия заданий и результаты механики."
+        )
+        if inline_enabled:
+            messages[0]["content"] += (
+                "\nИнструкции о возврате JSON относятся ТОЛЬКО к скрытому блоку. "
+                "Сначала рассказ. Последними строками всегда выведи [[STATE_DELTA]], "
+                "компактный JSON изменений и [[/STATE_DELTA]]. Не копируй весь лист. "
+                "Указывай все подтверждённые изменения. Без изменений — {}. Без Markdown внутри блока."
+            )
+    preview = bool(LOCAL_FAST and party and not setup_turn and data.get("preview_v1") is True)
     inline_data = {"delta": None}
 
     options = NarrationOptions(
@@ -1368,7 +1394,7 @@ def api_chat():
     )
     chunks = stream_narration(
         messages, started_at=started_at, turn_id=turn_id, visitor_id=visitor_id, setup_turn=setup_turn,
-        server_party=bool(party), inline_enabled=inline_enabled, narration_limit=narration_limit,
+        server_party=bool(party), inline_enabled=inline_enabled, narration_limit=narration_limit, preview=preview,
         inline_data=inline_data, options=options, semaphore=LLM_SEM, check_presence=_check_presence,
         finish_presence=_finish_chat_presence, start_completion=_start_completion, start_stream=_start_stream,
         record_usage=TOKEN_USAGE.record, reasoning_state=_REASONING_STATE, logger=app.logger,
@@ -1380,8 +1406,8 @@ def api_chat():
         inline_data=inline_data, logger=app.logger,
     )
     return Response(
-        stream_with_context(staged),
-        mimetype="text/plain; charset=utf-8",
+        stream_with_context(preview_frames(staged) if preview else staged),
+        mimetype="application/x-ndjson" if preview else "text/plain; charset=utf-8",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Turn-Id": turn_id},
     )
 
@@ -1391,11 +1417,13 @@ def _commit_party_turn(data):
     party_id = _request_id(data["party_id"])
     request_id = _request_id(data.get("request_id"))
     revision = _revision(data)
+    commit_started = perf_counter()
     saved = commit_party_turn(
         PARTIES, owner, party_id, revision, request_id,
         inline_state_enabled=INLINE_STATE_ENABLED, extract_state=extract_state,
         schedule_summary=_schedule_summary, logger=app.logger,
     )
+    print(f"[commit] ms={round((perf_counter()-commit_started)*1000)} turn={request_id}", flush=True)
     return _snapshot_response(saved)
 
 

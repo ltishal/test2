@@ -377,7 +377,7 @@ class UnsignedRoll(ValueError):
 
 
 def prepare_narration(messages, game_state, action, check, result, *,
-                      setup_turn, party, inline_state_enabled):
+                      setup_turn, party, inline_state_enabled, local_fast=False):
     """Build the narrator context and verify the action can proceed."""
     history = messages[:-1]
     if party or messages[0].get("role") != "system":
@@ -535,12 +535,16 @@ def prepare_narration(messages, game_state, action, check, result, *,
     state_note = STATE_NOTE_SETUP if setup_turn else STATE_NOTE
     messages = messages[:1] + [{
         "role": "system",
-        "content": (state_note + json.dumps(state_context, ensure_ascii=False) + length_note),
+        "content": (state_note + json.dumps(state_context, ensure_ascii=False, separators=(",", ":") if local_fast else None) + length_note),
     }] + messages[1:]
     inline_enabled = bool(party and not setup_turn and next_upgrade_level is None and inline_state_enabled)
     messages[0]["content"] += NPC_CONTINUITY_PROMPT
     if inline_enabled:
-        messages[0]["content"] += ("\n\n" + PROTOCOL_PROMPT + STATE_EXTRACT_PROMPT + WORLD_PROMPT
+        rules = STATE_EXTRACT_PROMPT
+        if local_fast:
+            rules = rules.replace("Обнови лист RPG по последнему ходу. Верни строго JSON только изменённых полей, {} при отсутствии изменений.",
+                                  "В скрытом блоке укажи изменения листа за последний ход, {} при отсутствии изменений.")
+        messages[0]["content"] += ("\n\n" + PROTOCOL_PROMPT + rules + WORLD_PROMPT
                                      + EFFECT_PROMPT + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT
                                      + TRADE_PROMPT + CONSTRUCTOR_PROMPT)
     else:
@@ -559,10 +563,20 @@ class NarrationOptions:
     queue_timeout: float
 
 
+class StoryPreview(str):
+    """Disposable display data, never added to a party draft."""
+
+
+def preview_frames(chunks):
+    for chunk in chunks:
+        kind = "preview" if isinstance(chunk, StoryPreview) else "reply"
+        yield json.dumps([kind, chunk], ensure_ascii=False) + "\n"
+
+
 def stream_narration(messages, *, started_at, turn_id, visitor_id, setup_turn, server_party,
                      inline_enabled, narration_limit, inline_data, options, semaphore,
                      check_presence, finish_presence, start_completion, start_stream,
-                     record_usage, reasoning_state, logger, error_hint, short_error):
+                     record_usage, reasoning_state, logger, error_hint, short_error, preview=False):
     """Yield the narrator reply and retain its hidden state delta for staging."""
     if not check_presence(visitor_id, start_chat=True)["admitted"]:
         yield "\n[Ошибка API: место в игре пока недоступно.]"
@@ -674,6 +688,8 @@ def stream_narration(messages, *, started_at, turn_id, visitor_id, setup_turn, s
                             first_text_at = perf_counter()
                         if server_party:
                             buffered.append(text)
+                            if preview:
+                                yield StoryPreview(text)
                         else:
                             emitted = True
                             yield text
@@ -698,6 +714,8 @@ def stream_narration(messages, *, started_at, turn_id, visitor_id, setup_turn, s
                         last_usage = usage
                     record_usage(turn_id, "chat", model, usage)
             complete = not interrupted and (finish == "stop" or (finish == "length" and parser.in_delta))
+            if preview and buffered and not complete:
+                yield StoryPreview("")  # discard a failed attempt before retrying
             had_interrupted_reply |= bool(buffered and not complete) or interrupted
             if buffered and complete:
                 emitted = True
@@ -740,6 +758,7 @@ def stream_narration(messages, *, started_at, turn_id, visitor_id, setup_turn, s
             f"[chat] queue_ms={round((slot_at - queued_at) * 1000)} "
             f"first_text_ms={round((first_text_at - started_at) * 1000) if first_text_at is not None else '-'} "
             f"response_ms={round((perf_counter() - started_at) * 1000)} "
+            f"setup={int(setup_turn)} input_tokens={getattr(last_usage, 'prompt_tokens', '-')} "
             f"attempts={attempts} output_tokens={getattr(last_usage, 'completion_tokens', '-')}",
             flush=True,
         )
@@ -760,6 +779,9 @@ def with_combat_header(chunks, game_state):
 def stage_narration(chunks, *, party, parties, owner, request_id, action, inline_data, logger):
     parts = []
     for chunk in chunks:
+        if isinstance(chunk, StoryPreview):
+            yield chunk
+            continue
         if chunk == TURN_COMPLETE and party:
             try:
                 staged_reply = {"role": "assistant", "content": "".join(parts)}
@@ -893,7 +915,11 @@ def commit_party_turn(parties, owner, party_id, revision, request_id, *,
         # Inline was enabled but produced no applicable delta at all (no block, a broken one,
         # or a model that answered nothing): extraction is the safety net, not the normal path.
         fallback = bool(inline_state_enabled)
-        print(f"[state] mode={'fallback' if fallback else 'extract'} turn={request_id}", flush=True)
+        reason = ("missing" if rejection_reason == "блока нет" else
+                  "invalid_json" if rejection_reason == "JSON не разбирается" else
+                  "bad_boundary" if rejection_reason and "границы" in rejection_reason else
+                  "invalid_delta" if rejection_reason else "separate")
+        print(f"[state] mode={'fallback' if fallback else 'extract'} turn={request_id} reason={reason}", flush=True)
         updated = extract_state(history, state, request_id, roll,
                                 rejected=rejected if fallback else None,
                                 reject_reason=rejection_reason if fallback else None,

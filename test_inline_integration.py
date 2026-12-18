@@ -91,6 +91,27 @@ class InlineIntegrationTest(unittest.TestCase):
         with patch.multiple(self.m,_owner=lambda:self.owner,_snapshot_response=lambda x:x,_schedule_summary=lambda *a,**kw:None):
             return self.m._commit_party_turn(self.data)
 
+    def test_local_preview_retry_separate_from_final(self):
+        self.data['preview_v1'] = True
+        story = 'Дождь стихает.'
+        wire = story + START + '{"scene":{"location":"Лес"}}' + END
+        with patch.object(self.m, 'LOCAL_FAST', True):
+            text = self.stream('', attempts=[('Обрыв', 'length'), (wire, 'stop')])
+        frames = [json.loads(line) for line in text.splitlines()]
+        self.assertIn(['preview', ''], frames)
+        self.assertNotIn('STATE_DELTA', text)
+        self.assertNotIn('location', text)
+        self.assertEqual(''.join(v for k,v in frames if k=='reply'), story+self.m.TURN_COMPLETE)
+        self.assertEqual(self.commit()['messages'][-1]['content'],story)
+
+    def test_local_json_extraction(self):
+        answer = types.SimpleNamespace(choices=[types.SimpleNamespace(
+            finish_reason='stop', message=types.SimpleNamespace(content='{}'))])
+        with patch.object(self.m, 'STATE_JSON_MODE', True), patch.object(
+                self.m, '_measured_completion', return_value=answer) as send:
+            self.assertEqual(self.m._fetch_state_delta(self.turn, [], False), {})
+            self.assertEqual(send.call_args.kwargs['response_format'], {'type':'json_object'})
+
     def test_one_call_persists_world_and_retries_do_not_repeat(self):
         story='Перед тобой возникает Зеркальный волк.'
         wire=story+START+'{"world_entities":[{"kind":"creature","name":"Зеркальный волк","threat":"normal","evidence":"'+story+'"}],"scene":{"location":"Лес"}}'+END
