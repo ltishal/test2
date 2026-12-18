@@ -1,0 +1,430 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.3.4"
++APP_REVISION = "world-alpha6.3.5"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/engine/combat.py b/engine/combat.py
+--- a/engine/combat.py
++++ b/engine/combat.py
+@@ -7,7 +7,7 @@ from campaign import ROLL_COMMAND, ability_key, apply_ability_event, creature_di
+ from engine.effects import change_pool, effect_context, check_bonus, hero_incapacitated
+ from engine.clock import advance_action
+ from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, WEAPONS, ARMOR
+-from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, records, text, is_present, life_state
++from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, migrate_legacy_peaceful, records, text, is_present, life_state
+ from engine.crime import record_civilian_kill
+ 
+ ELEMENTS = {"physical", "fire", "cold", "lightning", "thunder", "poison", "arcane", "radiant", "shadow"}
+@@ -727,6 +727,9 @@ def narrated_ranged_check(state, weapon, action, reply, proposal):
+ def combat_turn(original, command, argument, roller=None):
+     roller = roller or randint
+     state = deepcopy(original)
++    # Старые сохранения: мирный NPC с классом normal из alpha ≤ 6.3.0 становится civilian
++    # до того, как считается бой, — иначе он и дальше умирает по 50 опыта за 21 HP.
++    migrate_legacy_peaceful(state.get("world_entities"))
+     if hero_incapacitated(state): raise ValueError("Герой не может действовать из-за активного эффекта.")
+     combat = combat_context(state)
+     target_arg = argument
+diff --git a/engine/state.py b/engine/state.py
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -45,7 +45,8 @@ from engine.turn_protocol import (KNOWN_FIELDS, SERVER_OWNED, evidence_ok,
+                                   grounded_event, validate_delta)
+ from engine.world import (
+     DEAD_STATES, NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
+-    default_threat, entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
++    default_threat, entity_names, entry_roles, is_present, key as world_key, life_state,
++    merge_entities, migrate_legacy_peaceful, npc_damage,
+     restore_scene_people, sync_life, world_context,
+ )
+ 
+@@ -567,6 +568,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+     current = dict(DEFAULT_STATE)
+     if isinstance(current_state, dict):
+         current.update(deepcopy(current_state))
++    # Старые сохранения: мирный NPC с классом normal из alpha ≤ 6.3.0 — в civilian.
++    migrate_legacy_peaceful(current.get("world_entities"))
+     if (len(messages) >= 2 and messages[-2].get("role") == "user"
+             and messages[-2].get("content") == CANCEL_CHECK_COMMAND
+             and messages[-1].get("content") == CANCEL_CHECK_REPLY):
+diff --git a/engine/world.py b/engine/world.py
+--- a/engine/world.py
++++ b/engine/world.py
+@@ -110,6 +110,73 @@ def hostile(entity):
+     ))
+ 
+ 
++# Старые сохранения (alpha ≤ 6.3.0): мирному NPC движок сам ставил threat normal и
++# числа из строки normal. Записей в сейве две: без профиля и с нетронутым профилем normal.
++LEGACY_NORMAL_HP = sum(THREAT_HP['normal']) // 2        # 21
++CIVILIAN_HP = sum(THREAT_HP['civilian']) // 2           # 8
++
++
++def legacy_peaceful_normal(entity):
++    """Мирный NPC из старого сохранения, которому движок проставил normal (до 6.3.1).
++
++    Признаки: npc, живой и на сцене, threat normal, не враждебен (тот же порог, что у
++    default_threat), есть HP (без HP движок ещё не считал его бойцом), оно не выше HP
++    строки normal по умолчанию (21), и либо профиля нет, либо он — нетронутая строка
++    normal: Защита 12, атака 3, 1d6+1, мана 8, стиль balanced, без сопротивлений и
++    умений. Класс, названный мастером (threat_source: master), и профиль со своим
++    содержимым — решение, а не наследие: не трогаем. Сбежавший — не мирный.
++    """
++    if not isinstance(entity, dict) or entity.get('kind') != 'npc':
++        return False
++    if entity.get('threat') != 'normal' or entity.get('threat_source') == 'master':
++        return False
++    if life_state(entity) != 'alive' or hostile(entity) or not is_present(entity):
++        return False
++    # Без HP движок существо ещё не считал бойцом (alpha 6.3.0): это не наследие.
++    hp, max_hp = entity.get('hp'), entity.get('max_hp')
++    if type(hp) is not int or hp < 0:
++        return False
++    if max_hp is not None and (type(max_hp) is not int or max_hp != LEGACY_NORMAL_HP):
++        return False
++    if hp > LEGACY_NORMAL_HP:
++        return False
++    stored = entity.get('combat_profile')
++    if isinstance(stored, dict):
++        from engine.combat import PROFILES
++        defense, attack, dice, mana = PROFILES['normal']
++        if (stored.get('defense') != defense or stored.get('attack') != attack
++                or stored.get('dice') != dice or stored.get('mana_pool') != mana
++                or stored.get('style', 'balanced') != 'balanced'
++                or stored.get('resistances') or stored.get('abilities')):
++            return False
++    return True
++
++
++def migrate_legacy_peaceful(entities):
++    """Старые сохранения: мирного NPC из класса normal переводит в civilian.
++
++    Меняет запись на месте, возвращает id переведённых. Идемпотентно: threat
++    становится civilian, и повторный вызов уже не находит записи. HP — из строки
++    civilian (8), но не больше, чем было: раненый остаётся раненым. Профиль —
++    строка civilian (Защита 10, атака 1, 1d4, мана 0).
++    """
++    if not isinstance(entities, list):
++        return []
++    from engine.combat import profile
++    changed = []
++    for entity in entities:
++        if not legacy_peaceful_normal(entity):
++            continue
++        hp = entity.get('hp') if type(entity.get('hp')) is int else LEGACY_NORMAL_HP
++        entity['threat'] = 'civilian'
++        entity['max_hp'] = CIVILIAN_HP
++        entity['hp'] = max(0, min(hp, CIVILIAN_HP))
++        if isinstance(entity.get('combat_profile'), dict):
++            entity['combat_profile'] = profile({'threat': 'civilian'})
++        changed.append(entity.get('id'))
++    return changed
++
++
+ def default_threat(entity):
+     """Класс угрозы тому, кому мастер его не назначил.
+ 
+@@ -312,6 +379,9 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
+                                      status=declared)
+             elif prior != 'alive': entity['life_state']=prior
+         combat_ready(entity, patch.get('threat'))
++        if isinstance(patch.get('threat'), str) and patch['threat'] in THREAT_HP:
++            # Класс назвал мастер — migrate_legacy_peaceful такую запись не трогает.
++            entity['threat_source'] = 'master'
+         if (isinstance(patch.get('combat_profile'), dict) and type(entity.get('hp')) is int
+                 and not isinstance(entity.get('combat_profile'), dict)):
+             from engine.combat import profile
+diff --git a/tests/test_alpha635_legacy_civilians.py b/tests/test_alpha635_legacy_civilians.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha635_legacy_civilians.py
+@@ -0,0 +1,282 @@
++"""Alpha 6.3.5: старые сохранения — мирный NPC, которому движок до 6.3.1 поставил normal.
++
++До alpha 6.3.1 «мастер не назвал threat» значило normal: торговец, получивший удар,
++записывался в сейв как threat normal с 21 HP, Защитой 12 и ценой победы 50 опыта.
++6.3.1 научил выбирать civilian, но уже записанные в сохранение сущности не трогал —
++такой торговец оставался «normal» навсегда.
++
++Теперь migrate_legacy_peaceful() (engine/world.py) переводит такую запись в civilian:
++8 HP, Защита 10, атака 1, 1d4, мана 0, цена победы 5 опыта. Зовётся на входе в бой
++(engine/combat.py, combat_turn) и на входе в ход (engine/state.py, apply_state).
++
++Чего миграция НЕ трогает (чтобы не переписать чужие решения):
++  * класс, названный мастером — threat_source: master (его теперь ставит merge_entities,
++    когда threat пришёл в патче мира);
++  * профиль со своим содержимым — стиль, сопротивления, умения, своя Защита;
++  * враждебных (status «враждебен» / encounter_position), существ, сбежавших,
++    мёртвых и побеждённых;
++  * сущность без HP — движок её бойцом ещё не считал;
++  * HP не по умолчанию из строки normal (не 21) — число назвал кто-то другой.
++"""
++import json
++import unittest
++from copy import deepcopy
++
++from campaign import roll_result
++from engine.combat import VICTORY_XP, combat_turn, profile
++from engine.state import DEFAULT_STATE, apply_state
++from engine.world import (CIVILIAN_HP, LEGACY_NORMAL_HP, legacy_peaceful_normal,
++                          migrate_legacy_peaceful, THREAT_HP)
++
++LOCATION = "Двор"
++NAME = "Торговец Тарек"
++NORMAL_PROFILE = {"defense": 12, "dc": 10, "attack": 3, "dice": "1d6+1", "mana_pool": 8,
++                  "style": "balanced", "resistances": {}, "abilities": []}
++CIVILIAN_PROFILE = profile({"threat": "civilian"})
++
++
++def old_merchant(**over):
++    """Как записал движок alpha 6.3.0 в сейв: normal, 21 HP, нетронутый профиль normal."""
++    entity = {"id": "t1", "name": NAME, "kind": "npc", "role": "торговец", "location": LOCATION,
++              "status": "стоит", "life_state": "alive", "threat": "normal",
++              "hp": LEGACY_NORMAL_HP, "max_hp": LEGACY_NORMAL_HP,
++              "combat_profile": deepcopy(NORMAL_PROFILE)}
++    entity.update(over)
++    return entity
++
++
++def state(entities, **over):
++    base = deepcopy(DEFAULT_STATE)
++    base.update({"name": "Пук", "race": "человек", "class": "воин", "character_setup_pending": False,
++                 "scene": {"location": LOCATION, "time": "День 1, 10:00", "participants": [], "situation": ""},
++                 "world_entities": entities})
++    base.update(over)
++    return base
++
++
++def delta_apply(messages, st, result=None, **delta):
++    return apply_state(deepcopy(messages), st, None, result, inline_delta=delta,
++                       fetch_delta=lambda *a: (_ for _ in ()).throw(AssertionError("сеть")))
++
++
++def hero(entities):
++    return {"name": "Лея", "hp": 20, "max_hp": 20, "xp": 0, "gold": 10, "silver": 0, "copper": 0,
++            "scene": {"location": LOCATION}, "stats": {"dex": 14, "int": 16},
++            "reputation": 0, "relationships": [], "world_entities": entities}
++
++
++class LegacySignatureTest(unittest.TestCase):
++    """Кого именно миграция считает наследием alpha ≤ 6.3.0."""
++
++    def test_civilian_tariff_numbers_are_what_the_migration_writes(self):
++        self.assertEqual(LEGACY_NORMAL_HP, 21)
++        self.assertEqual(CIVILIAN_HP, 8)
++        self.assertEqual(CIVILIAN_PROFILE, {"defense": 10, "dc": 10, "attack": 1, "dice": "1d4",
++                                            "mana_pool": 0, "style": "balanced",
++                                            "resistances": {}, "abilities": []})
++
++    def test_old_merchant_with_normal_profile_is_legacy(self):
++        self.assertTrue(legacy_peaceful_normal(old_merchant()))
++
++    def test_old_merchant_without_profile_is_legacy(self):
++        entity = old_merchant()
++        entity.pop("combat_profile")
++        self.assertTrue(legacy_peaceful_normal(entity))
++
++    def test_partly_wounded_old_merchant_is_legacy(self):
++        self.assertTrue(legacy_peaceful_normal(old_merchant(hp=5, max_hp=21)))
++
++    def test_master_named_threat_is_not_legacy(self):
++        self.assertFalse(legacy_peaceful_normal(old_merchant(threat_source="master")))
++
++    def test_custom_profile_is_not_legacy(self):
++        for change in ({"style": "caster"}, {"defense": 14}, {"attack": 5}, {"dice": "2d6"},
++                       {"mana_pool": 12}, {"resistances": {"fire": "resistant"}},
++                       {"abilities": [{"name": "Огненный шар"}]}):
++            with self.subTest(change=change):
++                entity = old_merchant()
++                entity["combat_profile"] = {**NORMAL_PROFILE, **change}
++                self.assertFalse(legacy_peaceful_normal(entity))
++
++    def test_hostile_npc_is_not_legacy(self):
++        self.assertFalse(legacy_peaceful_normal(old_merchant(status="враждебен")))
++        self.assertFalse(legacy_peaceful_normal(old_merchant(encounter_position="front")))
++
++    def test_creature_is_not_legacy(self):
++        self.assertFalse(legacy_peaceful_normal(old_merchant(kind="creature")))
++
++    def test_escaped_and_dead_are_not_legacy(self):
++        self.assertFalse(legacy_peaceful_normal(old_merchant(status="убежал")))
++        self.assertFalse(legacy_peaceful_normal(old_merchant(life_state="dead", hp=0, status="погиб")))
++        self.assertFalse(legacy_peaceful_normal(old_merchant(life_state="defeated", hp=0)))
++
++    def test_hpless_npc_is_not_legacy(self):
++        entity = old_merchant()
++        entity.pop("hp"), entity.pop("max_hp")
++        self.assertFalse(legacy_peaceful_normal(entity))
++
++    def test_unusual_max_hp_is_not_legacy(self):
++        self.assertFalse(legacy_peaceful_normal(old_merchant(hp=30, max_hp=30)))
++        self.assertFalse(legacy_peaceful_normal(old_merchant(hp=21, max_hp=30)))
++
++
++class MigrationTest(unittest.TestCase):
++    """migrate_legacy_peaceful: запись меняется на месте, идемпотентно."""
++
++    def test_old_merchant_becomes_civilian(self):
++        entities = [old_merchant()]
++        changed = migrate_legacy_peaceful(entities)
++        self.assertEqual(changed, ["t1"])
++        entity = entities[0]
++        self.assertEqual(entity["threat"], "civilian")
++        self.assertEqual((entity["hp"], entity["max_hp"]), (8, 8))
++        self.assertEqual(entity["combat_profile"], CIVILIAN_PROFILE)
++
++    def test_wounded_merchant_stays_wounded(self):
++        entities = [old_merchant(hp=5, max_hp=21)]
++        migrate_legacy_peaceful(entities)
++        self.assertEqual((entities[0]["hp"], entities[0]["max_hp"]), (5, 8))
++
++    def test_hpless_profile_is_not_invented(self):
++        entity = old_merchant()
++        entity.pop("combat_profile")
++        migrate_legacy_peaceful([entity])
++        self.assertNotIn("combat_profile", entity)
++        self.assertEqual((entity["threat"], entity["hp"], entity["max_hp"]), ("civilian", 8, 8))
++
++    def test_second_run_changes_nothing(self):
++        entities = [old_merchant()]
++        migrate_legacy_peaceful(entities)
++        snapshot = deepcopy(entities)
++        self.assertEqual(migrate_legacy_peaceful(entities), [])
++        self.assertEqual(entities, snapshot)
++
++    def test_master_named_and_hostile_are_left_alone(self):
++        master = old_merchant(id="m1", threat_source="master")
++        hostile = old_merchant(id="h1", status="враждебен")
++        entities = [master, hostile]
++        snapshot = deepcopy(entities)
++        self.assertEqual(migrate_legacy_peaceful(entities), [])
++        self.assertEqual(entities, snapshot)
++
++    def test_none_and_garbage_do_not_crash(self):
++        self.assertEqual(migrate_legacy_peaceful(None), [])
++        self.assertEqual(migrate_legacy_peaceful([None, "npc", 42]), [])
++
++
++class AttackCommandMigrationTest(unittest.TestCase):
++    """/attack на старом сохранении: бой считается уже по гражданской строке."""
++
++    def test_old_merchant_is_a_civilian_by_the_time_the_blow_lands(self):
++        entity = old_merchant(hp=1, max_hp=21)
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        after = out["world_entities"][0]
++        self.assertEqual(after["threat"], "civilian")
++        self.assertEqual(after["max_hp"], 8)
++        self.assertEqual(after["hp"], 0)
++        self.assertEqual(out["xp"], VICTORY_XP["civilian"], "цена победы — гражданская, 5, а не 50")
++
++    def test_full_hp_merchant_loses_civilian_amount_not_normal(self):
++        entity = old_merchant()
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        after = out["world_entities"][0]
++        self.assertEqual((after["hp"], after["max_hp"]), (4, 8), "8 HP минус 4 урона, а не 21 минус 4")
++
++    def test_hit_difficulty_uses_civilian_defense(self):
++        entity = old_merchant()
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        self.assertEqual(out["world_entities"][0]["combat_profile"]["defense"], 10)
++
++    def test_master_named_normal_keeps_normal_price(self):
++        entity = old_merchant(hp=1, max_hp=21, threat_source="master")
++        out, _ = combat_turn(hero([entity]), "/attack", NAME, roller=lambda low, high: high)
++        after = out["world_entities"][0]
++        self.assertEqual((after["threat"], after["max_hp"]), ("normal", 21))
++        self.assertEqual(out["xp"], VICTORY_XP["normal"])
++
++
++class NarrativeTurnMigrationTest(unittest.TestCase):
++    """Ход рассказом: миграция идёт на входе в apply_state."""
++
++    REPLY = "Пук рубит торговца. Торговец Тарек падает навзничь и затихает."
++
++    def test_quiet_turn_fixes_the_stale_record(self):
++        out = delta_apply([{"role": "user", "content": "осматриваюсь"},
++                           {"role": "assistant", "content": "Во дворе тихо."}],
++                          state([old_merchant()]))
++        entity = out["world_entities"][0]
++        self.assertEqual((entity["threat"], entity["hp"], entity["max_hp"]), ("civilian", 8, 8))
++        self.assertEqual(entity["combat_profile"], CIVILIAN_PROFILE)
++
++    def test_confirmed_kill_pays_civilian_xp_and_names_witness(self):
++        witness = {"id": "w1", "name": "Кузнец Бран", "kind": "npc", "role": "кузнец",
++                   "location": LOCATION, "status": "стоит", "life_state": "alive"}
++        check = {"id": "c1", "kind": "damage", "title": "Удар", "target": NAME, "dc": None,
++                 "expr": "1d8+3", "effect": "", "ability": "str", "world_target_id": "t1"}
++        st = state([old_merchant(hp=1, max_hp=21), witness])
++        st["pending_check"] = check
++        result = roll_result(check, {"expr": "1d8+3", "rolls": [8], "check_id": "c1"})
++        out = delta_apply([{"role": "user", "content": "[[БРОСОК]] 1d8+3 = 11."},
++                           {"role": "assistant", "content": self.REPLY}], st, result)
++        after = {entity["id"]: entity for entity in out["world_entities"]}
++        self.assertEqual(after["t1"]["threat"], "civilian")
++        self.assertEqual(after["t1"]["hp"], 0)
++        self.assertEqual(out["xp"], VICTORY_XP["civilian"])
++        self.assertEqual(after["w1"]["attitude"], -40)
++        self.assertEqual(out["reputation"], -15)
++
++    def test_master_named_normal_survives_a_quiet_turn(self):
++        entity = old_merchant(threat_source="master")
++        out = delta_apply([{"role": "user", "content": "осматриваюсь"},
++                           {"role": "assistant", "content": "Во дворе тихо."}],
++                          state([entity]))
++        self.assertEqual((out["world_entities"][0]["threat"], out["world_entities"][0]["max_hp"]),
++                         ("normal", 21))
++
++
++class NewMasterThreatIsMarkedTest(unittest.TestCase):
++    """Класс, названный мастером сейчас, помечается и миграцией больше не трогается."""
++
++    STORY = "Во дворе стоит торговец Грейс и раскладывает товар."
++
++    def create(self, threat):
++        patch = {"kind": "npc", "name": "Торговец Грейс", "role": "торговец", "location": LOCATION,
++                 "threat": threat, "evidence": "стоит торговец Грейс"}
++        return delta_apply([{"role": "user", "content": "осматриваюсь"},
++                            {"role": "assistant", "content": self.STORY}],
++                           state([]), world_entities=[patch])
++
++    def test_threat_from_a_world_patch_is_marked_master(self):
++        out = self.create("normal")
++        grace, = [entity for entity in out["world_entities"] if entity.get("name") == "Торговец Грейс"]
++        self.assertEqual(grace["threat"], "normal")
++        self.assertEqual(grace["threat_source"], "master")
++
++    def test_next_turn_leaves_the_master_named_class_alone(self):
++        out = self.create("normal")
++        again = delta_apply([{"role": "user", "content": "осматриваюсь"},
++                             {"role": "assistant", "content": "Во дворе тихо."}],
++                            out)
++        grace, = [entity for entity in again["world_entities"] if entity.get("name") == "Торговец Грейс"]
++        self.assertEqual((grace["threat"], grace["max_hp"]), ("normal", 21))
++
++    def test_peaceful_npc_without_a_named_threat_gets_civilian_on_first_blow(self):
++        out = self.create(None)
++        again = delta_apply([{"role": "user", "content": "осматриваюсь"},
++                             {"role": "assistant", "content": "Во дворе тихо."}],
++                            out)
++        grace, = [entity for entity in again["world_entities"] if entity.get("name") == "Торговец Грейс"]
++        self.assertIsNone(grace.get("threat"), "тихий ход класс не выдумывает")
++        self.assertIsNone(grace.get("threat_source"))
++        grace.update(hp=1, max_hp=1, life_state="alive", status="стоит")
++        killed, _ = combat_turn(hero(again["world_entities"]), "/attack", grace["name"],
++                                roller=lambda low, high: high)
++        after, = [entity for entity in killed["world_entities"] if entity["id"] == grace["id"]]
++        self.assertEqual((after["threat"], after["max_hp"]), ("civilian", 1),
++                         "класс — гражданский, а выданные HP движок не переписывает")
++        self.assertEqual(after["combat_profile"]["defense"], 10)
++        self.assertEqual(killed["xp"], VICTORY_XP["civilian"])
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -1,0 +1,812 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.3.6"
++APP_REVISION = "world-alpha6.3.7"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/engine/economy.py b/engine/economy.py
+--- a/engine/economy.py
++++ b/engine/economy.py
+@@ -3,24 +3,50 @@ import re
+ from copy import deepcopy
+ from uuid import uuid4
+ 
++from engine.morph import stems, verb, word_stem
++
+ COINS = {"gold": ("зм", 100), "silver": ("см", 10), "copper": ("мм", 1)}
+ LIMIT = 1_000_000
+-WORDS = {"одну": 1, "одна": 1, "одной": 1, "один": 1,
+-         "две": 2, "два": 2, "три": 3, "четыре": 4, "пять": 5,
+-         "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10,
+-         "одиннадцать": 11, "двенадцать": 12, "тринадцать": 13, "четырнадцать": 14,
+-         "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17, "восемнадцать": 18,
+-         "девятнадцать": 19, "двадцать": 20, "сто": 100}
+-COUNT = r"(?:[1-9][0-9]{0,5}|" + "|".join(WORDS) + ")"
++# Числительные во всех формах, что встречаются в прозе: «до пяти пайков»,
++# «не больше трёх», «ста серебряных». Таблица одна на весь модуль.
++_NUMERALS = {
++    1: ("один", "одна", "одно", "одну", "одного", "одной", "одному", "одним", "одном",
++        "одни", "одних", "одними"),
++    2: ("два", "две", "двух", "двум", "двумя"),
++    3: ("три", "трёх", "трех", "трём", "трем", "тремя"),
++    4: ("четыре", "четырёх", "четырех", "четырём", "четырем", "четырьмя"),
++}
++for _value, _base in ((5, "пять"), (6, "шесть"), (7, "семь"), (9, "девять"), (10, "десять")):
++    _NUMERALS[_value] = (_base, _base[:-1] + "и", _base[:-1] + "ью")
++_NUMERALS[8] = ("восемь", "восьми", "восемью", "восьмью")
++for _value, _word in enumerate(("одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
++                                "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать",
++                                "девятнадцать"), start=11):
++    _NUMERALS[_value] = (_word, _word[:-1] + "и")
++_NUMERALS[20] = ("двадцать", "двадцати", "двадцатью")
++_NUMERALS[100] = ("сто", "ста", "стам", "стами", "стах")
++WORDS = {form: value for value, forms in _NUMERALS.items() for form in forms}
++COUNT = r"(?:[1-9][0-9]{0,5}|" + "|".join(sorted(WORDS, key=len, reverse=True)) + ")"
+ COIN_PHRASE = re.compile(
+     rf"\b({COUNT})\s+(золот\w*|серебрян\w*|медн\w*|зм|см|мм)\b", re.I
+ )
+-EXCHANGE_INTENT = re.compile(r"размен|обмен|меняю|соглашаюсь", re.I)
++EXCHANGE_INTENT = re.compile(
++    r"\b(?:размен|обмен)\w*|\b(?:" + "|".join((
++        verb("меня", "поменя"), verb("соглаша", "соглаш", "соглас"), r"соглас(?:ен|на|ны)",
++    )) + r")\b", re.I
++)
+ PAID_COIN = re.compile(
+-    r"\b(?:отдаю|передаю|плачу|меняю|размениваю|обмениваю|разменяй(?:те)?)\b[^.;!?]{0,90}", re.I
++    r"\b(?:" + "|".join((
++        verb("отда", "отдава"), verb("переда", "передава"),
++        verb("плат", "плач", "заплат", "заплач"), verb("уплат", "уплач"),
++        verb("меня", "поменя", "разменива", "разменя", "обменива", "обменя"),
++    )) + r")\b[^.;!?]{0,90}", re.I
++)
++EXCHANGE_DONE = re.compile(
++    r"(?:обмен|размен)\s+(?:состоялся|заверш[её]н|выполнен)|\b" + verb("разменя") + r"\b|"
++    r"\b" + verb("принима", "прин") + r"\b.{1,100}\b(?:" + verb("отсчитыва", "выда", "да") + r")\b",
++    re.I | re.S,
+ )
+-EXCHANGE_DONE = re.compile(r"(?:обмен|размен) (?:состоялся|заверш[её]н|выполнен)|разменял[аи]?|"
+-                           r"\bпринима\w+\b.{1,100}\b(?:отсчитыва\w+|выда[её]т|да[её]т)\b", re.I | re.S)
+ 
+ 
+ def wallet(state):
+@@ -63,12 +89,9 @@ def item_words(value):
+ 
+ 
+ def same_item(left, right):
+-    def forms(value):
+-        words = item_key(value).split()
+-        return [re.sub(r'(?<=\w{4})(?:ого|ому|ыми|ими|ых|их|ый|ий|ая|ое)$', '', word)
+-                for word in words[:-1]] + words[-1:]
+-
+-    left_words, right_words = forms(left), forms(right)
++    """Один и тот же предмет в разных формах: «чёрной рукоятью» и «чёрная рукоять»."""
++    left_words = [word_stem(word) for word in item_key(left).split()]
++    right_words = [word_stem(word) for word in item_key(right).split()]
+     return bool(left_words) and left_words == right_words
+ 
+ 
+@@ -82,26 +105,37 @@ def trade_matches(entries, name, *, label, identifier):
+         if matches:
+             return matches
+ 
+-    def stem(value):
+-        return [re.sub(r'(?<=[а-я]{3})(?:ыми|ими|ого|его|ому|ему|ами|ями|ей|ов|ый|ий|ая|яя|ое|ее|ые|ие|ую|юю|ом|ем|ой|ых|их|ам|ям|ах|ях|[аеиоуыюяь])$', '', word)
+-                for word in item_key(value).split()]
+-
+-    words = stem(name)
+-    return [entry for entry in entries if words and words == stem(label(entry))]
++    words = [word_stem(word) for word in item_key(name).split()]
++    return [entry for entry in entries
++            if words and words == [word_stem(word) for word in item_key(label(entry)).split()]]
+ 
+ 
+ def mentions_item(name, evidence):
+-    words = re.findall(r'\w{3,}', item_key(name))
+-    return bool(words) and all(re.search(r'\b' + re.escape(word[:max(3, len(word)-2)]) + r'\w*\b',
+-                                         item_words(evidence)) for word in words)
++    """Назван ли предмет — в любой форме: «два пайка», «пяти пайков», «овечек»."""
++    words = re.findall(r"\w{3,}", item_key(name))
++    if not words:
++        return False
++    text = item_words(evidence)
++    if all(re.search(r"\b" + re.escape(word[:max(3, len(word) - 2)]) + r"\w*\b", text)
++           for word in words):
++        return True
++    text_stems = stems(text)
++    return all(word_stem(word) in text_stems for word in words)
+ 
+ 
+ RECEIVE = re.compile(
+-    r"\b(?:\u043f\u043e\u043b\u0443\u0447\u0430\w+|\u0431\u0435\u0440[\u0435\u0451]\u0448\u044c|\u0431\u0435\u0440\u0443\b|\u0437\u0430\u0431\u0438\u0440\u0430\w+|\u043d\u0430\u0445\u043e\u0434\u0438\u0448\u044c|\u043d\u0430\u0445\u043e\u0434\u0438\u0442|"
+-    r"\u043d\u0430\u0433\u0440\u0430\u0436\u0434\u0430\w+|\u043d\u0430\u0433\u0440\u0430\u0434\u0430|\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u044e|\u043b[\u0430\u0438]?)|\u0432\u0440\u0443\u0447\u0430\w+|"
+-    r"\u043f\u0440\u043e\u0442\u044f\u0433\u0438\u0432\u0430\w+|\u043f\u043e\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u043b|\u0440\u0438\u043b\w*)|\u043f\u0435\u0440\u0435\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u043b[\u0430\u0438]?)|"
+-    r"\u043e\u0442\u0441\u0447\u0438\u0442\u044b\u0432\u0430\w+|\u0432\u044b\u0441\u044b\u043f\u0430\w+|\u043f\u043b\u0430\u0442\u0438\u0442|\u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\w+|"
+-    r"\u043f\u0440\u0435\u043f\u043e\u0434\u043d\u043e\u0441\w+|\u0432\u0440\u0443\u0447\u0438\u043b\w+)\b", re.I)
++    r"\b(?:" + "|".join((
++        verb("получа", "получ"),
++        # «Берёт» — это уже не тебе: 3-е лицо в экономике не передача.
++        r"беру|бер[её]шь|бер[её]м|бер[её]те|бери|берите",
++        verb("забира", "забер", "забра"),
++        verb("наход", "найд"), verb("награжда", "наград"), r"награда",
++        verb("да", "дава"), verb("вруч", "вруча"), verb("протягива", "протян"),
++        verb("пода", "подар"), verb("переда", "передава"), verb("отда", "отдава"), verb("отсчитыва"),
++        verb("высыпа", "высып"), verb("плат", "плач"), verb("возвраща", "возврат", "верн"),
++        verb("преподнос"),
++    )) + r")\b", re.I
++)
+ POSSESSION = re.compile(
+     r"\b(?:\u0443 \u0442\u0435\u0431\u044f|\u0443 \u0432\u0430\u0441|\u0432 \u0442\u0432\u043e\u0438\u0445 \u0440\u0443\u043a\u0430\u0445|\u0432 \u0442\u0432\u043e\u0435\u0439 \u0440\u0443\u043a\u0435|"
+     r"\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0439|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u044f|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0451|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0438)\b", re.I)
+@@ -151,7 +185,18 @@ def coin_change_grounded(coin, before, after, reply, evidence=None):
+             return True
+     return False
+ 
+-
++TRADE_WORDS = re.compile(
++    r"сто[ия]|цен|прода|куп|отда|покупа|предлага|(?:за|по)\s|[—–:]|\b(?:" + "|".join((
++        verb("вруч", "вруча"), verb("протягива", "протян"), verb("принима", "прин"),
++        verb("получа", "получ"), verb("да", "дава"), verb("переда", "передава"),
++    )) + r")\b", re.I
++)
++TRADE_NEGATION = re.compile(
++    r"\bотказ\w*|\bесли\b|\bможе[тш]\w*|\bне\s+(?:" + "|".join((
++        verb("прода", "продава"), verb("куп", "купл", "покупа"), verb("отда", "отдава"),
++        verb("переда", "передава"), verb("вруч", "вруча"), verb("да", "дава"),
++    )) + r")\b", re.I
++)
+ def trade_evidence(proposal, reply, *, quantity=1):
+     if not grounded(proposal, reply): return False
+     evidence=proposal['evidence'].casefold().replace('ё','е')
+@@ -161,8 +206,8 @@ def trade_evidence(proposal, reply, *, quantity=1):
+     # Цена может быть названа за штуку, а в прозе стоять общие деньги:
+     # «берёт десять серебряных» при цене 5 за два кинжала.
+     if price not in stated and not (quantity > 1 and price * quantity in stated): return False
+-    if not re.search(r'сто[ия]|цен|прода|куп|отда|покуп|предлага|вручает|протягивает|принимает|получаешь|(?:за|по)\s|[—–:]', evidence): return False
+-    if re.search(r'\b(?:не прода|не куп|не отда|отказ|если|може[тш])\w*',evidence): return False
++    if not TRADE_WORDS.search(evidence): return False
++    if TRADE_NEGATION.search(evidence): return False
+     if quantity > 1 and quantity not in {stated_stock(evidence),
+                                          stated_item_count(evidence, proposal.get('item'))}: return False
+     return True
+@@ -255,10 +300,14 @@ def stated_item_count(value, item):
+     words = [word for word in item_key(item).split() if len(word) >= 3]
+     if not words or not isinstance(value, str):
+         return None
+-    stem = re.escape(words[-1][:max(3, len(words[-1]) - 2)])
+-    # Беглое е/ё/й в корне гуляет: «паёк» в прозе становится «пайком».
+-    stem = stem.replace('е', '[еёй]')
+-    match = re.search(rf'(?:^|[^\w])({COUNT})\s+(?:[\u0430-\u044f\u0451-]+\s+){{0,2}}?' + stem,
++    stem = word_stem(words[-1])
++    # Беглый гласный и мягкий знак гуляют по корню: «паёк» -> «пак», а в прозе
++    # «пайком»; «медальон» -> «медалон», а в прозе «медальонов». Поэтому перед
++    # последней согласной — [еёйо]?, а между любыми буквами основы — необязательный «ь».
++    letters = [re.escape(ch) for ch in stem]
++    letters[-1] = r"[еёйо]?" + letters[-1]
++    stem = "ь?".join(letters)
++    match = re.search(rf'(?:^|[^\w])({COUNT})\s+(?:[а-яё-]+\s+){{0,2}}?' + stem,
+                       item_words(value), re.I)
+     if not match:
+         return None
+@@ -558,8 +607,12 @@ def current_offers(state, *, include_sold_out=False, direction="buy"):
+             and (not offer.get('seller_id') or (isinstance(offer.get('seller_id'),str) and offer['seller_id'] in local_sellers))][:20]
+ 
+ 
+-BUYBACK = re.compile(r'\b(?:скупа\w*|выкупа\w*|выкуплю|выкупит|куплю у тебя|купит у тебя|'
+-                     r'покупаю у тебя|покупает у тебя)\b', re.I)
++BUYBACK = re.compile(
++    r"\b(?:" + "|".join((
++        verb("скупа", "выкупа", "выкуп", "выкупл"),
++        "(?:" + verb("куп", "купл", "покупа") + r")\s+у\s+тебя",
++    )) + r")\b", re.I
++)
+ BUYBACK_LIMIT = re.compile(rf'\bдо\s+({COUNT})\s*(?:шт\b|штук\w*|единиц\w*)', re.I)
+ BUYBACK_QUOTE = re.compile(
+     rf'(?:^|[«"„“]|[.:!?—–]\s+)(?P<quote>{BUYBACK.pattern}\s+'
+diff --git a/engine/morph.py b/engine/morph.py
+new file mode 100644
+--- /dev/null
++++ b/engine/morph.py
+@@ -0,0 +1,138 @@
++"""Русские словоформы для парсеров: основы и окончания — в одном месте.
++
++Парсеры читают прозу, а не команды: «Староста отдаёт медальон», «Ты получил
++два пайка», «Не более пяти пайков». Раньше каждая форма перечислялась в
++регулярном выражении руками («переда[её]т|передал[аи]?»), и форма, которую
++автор не вспомнил, — «передала», «отдают», «пяти» — тихо не находилась.
++
++Здесь два инструмента:
++
++  verb(*stems)      — глагол по основам: общие личные, родовые, повелительные
++                      и причастные окончания дописываются сами.
++                      verb("переда") -> передаёт, передал, передала, передали,
++                      передаю, передашь, передаст, передадут, передайте...
++  word_stem(word)   — основа существительного или прилагательного:
++                      «овца», «овцы», «овцу», «овец» -> «овц»;
++                      «чёрная», «чёрной», «чёрными» -> «черн».
++
++Окончания — не грамматика, а список того, что реально встречается в русской
++прозе игры. Он один на проект: если форма не находится — дописывать сюда, а не
++в каждую регулярку по отдельности.
++"""
++import re
++
++# Причастия: «передавший», «передающая», «полученный», «принятый». Окончание
++# обязательно — иначе «ш\w*» поймало бы «передашь» из 2-го лица.
++PARTICIPLE_TAILS = (
++    r"(?:вш|ш)(?:ий|ая|ее|ие|его|ему|им|ую|ей|их|ими|ем)?",
++    r"(?:ющ|ущ|ащ|ящ)(?:ий|ая|ее|ие|его|ему|им|ую|ей|их|ими|ем)?",
++    r"(?:ем|им)(?:ый|ая|ое|ые|ого|ому|ым|ую|ой|ых|ыми)",
++    r"(?:енн|нн|т)(?:ый|ая|ое|ые|ого|ому|ым|ую|ой|ых|ыми)",
++)
++
++# Личные и будущие формы, прошедшее время, повелительное наклонение, причастия
++# и деепричастия. Без голого «т»: «бра» + «т» дало бы «брат», а «да» + «т» — «дат».
++VERB_TAILS = (
++    r"ть", r"ться", r"тся", r"сть",
++    r"л(?:а|о|и|ась|ось|ись|ся)?", r"лся", r"лась", r"лось", r"лись",
++    r"(?:и|е|у|а|о)л(?:а|о|и|ась|ось|ись|ся)?",
++    r"ет|ёт|ют|ут|ит|ат|ят",
++    r"ешь|ёшь|ишь|шь",
++    r"ем|ём|им|м",
++    r"ете|ёте|ите",
++    r"ю|у|и|й|йте",
++    r"юсь|усь|ешься|ёшься|ишься|ется|ётся|ится|ются|утся|атся|ятся|емся|ёмся|имся|етесь|ётесь|итесь",
++    r"ст|дут|дим|дите|дят",
++    r"в|вши|вшись",
++) + PARTICIPLE_TAILS
++
++# Падежные окончания существительных и прилагательных: от длинных к коротким.
++CASE_TAILS = (
++    "ыми", "ими", "ого", "его", "ому", "ему", "ая", "яя", "ое", "ее", "ые", "ие",
++    "ую", "юю", "ою", "ею", "ам", "ям", "ами", "ями", "ах", "ях", "ом", "ем",
++    "ой", "ей", "ый", "ий", "ых", "их", "ым", "им", "ов", "ев",
++    "а", "я", "у", "ю", "е", "и", "ы", "о",
++)
++
++# Беглый гласный перед конечными «к» и «ц»: «овец» -> «овц», «замок» -> «замк»,
++# «паёк»/«пайка» -> «пак» (ё выпадает, а «й» встаёт на его место).
++# Только эти два согласных: иначе «двор» и «дверь» сошлись бы в одной основе.
++FLEETING = re.compile(r"[еоёй](?=[кц]$)")
++
++
++def verb(*stems):
++    """Регулярка глагола по его основам. Без границ слова — их ставит вызывающий.
++
++    Основы — те, что реально различаются в формах: для «передать» это «переда»
++    (передаёт, передал, передадут), для «получить» — «получ» (получил, получит).
++    """
++    if not stems:
++        raise ValueError("verb() без основ")
++    return "(?:" + "|".join(map(re.escape, stems)) + r")(?:" + "|".join(VERB_TAILS) + ")"
++
++
++# 1-е лицо («я передаю», «передам»), 2-е лицо («передаёшь», «передай»),
++# 3-е лицо и прошедшее («передаёт», «передала»). Прошедшее время — общее для
++# всех лиц, поэтому попадает в каждую из трёх.
++VERB1_TAILS = (
++    r"ю|юсь|у|усь|м|емся|ёмся|имся",
++    r"ем|ём|им",
++    r"л(?:а|и)?|ла|ли", r"(?:и|е|у|а|о)л(?:а|и)?",
++)
++VERB2_TAILS = (
++    r"ешь|ёшь|ишь|шь|ешься|ёшься|ишься",
++    r"ете|ёте|ите|етесь|ётесь|итесь",
++    r"и|й|йся|йте|йтесь",
++    r"л(?:а|и)?|ла|ли", r"(?:и|е|у|а|о)л(?:а|и)?",
++)
++VERB3_TAILS = (
++    r"ет|ёт|ют|ут|ит|ат|ят|ется|ётся|ются|утся|ится|атся|ятся",
++    r"л(?:а|о|и|ась|ось|ись|ся)?", r"лся|лась|лось|лись",
++    r"(?:и|е|у|а|о)л(?:а|о|и|ась|ось|ись|ся)?",
++) + PARTICIPLE_TAILS
++
++
++def _verb_face(tails, stems):
++    if not stems:
++        raise ValueError("verb без основ")
++    return "(?:" + "|".join(map(re.escape, stems)) + ")(?:" + "|".join(tails) + ")"
++
++
++def verb1(*stems):
++    """Глагол в 1-м лице и прошедшем времени: «передаю», «передам», «передал»."""
++    return _verb_face(VERB1_TAILS, stems)
++
++
++def verb2(*stems):
++    """Глагол во 2-м лице и повелительном: «передаёшь», «передай», «передали»."""
++    return _verb_face(VERB2_TAILS, stems)
++
++
++def verb3(*stems):
++    """Глагол в 3-м лице и прошедшем: «передаёт», «передают», «передала»."""
++    return _verb_face(VERB3_TAILS, stems)
++
++
++def word_stem(word):
++    """Основа слова без падежного окончания: «овца», «овец», «овцу» -> «овц»."""
++    # Мягкий знак не различает основы: «рукоять»/«рукоятью» -> «рукоят».
++    word = word.casefold().replace("ё", "е").replace("ь", "")
++    if word.endswith("й"):                      # «музей»/«музея» -> «муз»
++        word = word[:-1]
++    # Окончания снимаем, пока снимается: «музея» -> «музе» -> «муз».
++    while True:
++        for tail in CASE_TAILS:
++            if word.endswith(tail) and len(word) - len(tail) >= 3:
++                word = word[:-len(tail)]
++                break
++        else:
++            break
++    if len(word) > 3:
++        word = FLEETING.sub("", word)
++    return word
++
++
++def stems(text):
++    """Множество основ всех слов текста длиной от трёх букв."""
++    return {word_stem(word) for word in re.findall(r"[а-яёa-z]{3,}", text.casefold().replace("ё", "е"))}
++
+diff --git a/engine/quests.py b/engine/quests.py
+--- a/engine/quests.py
++++ b/engine/quests.py
+@@ -8,46 +8,92 @@ from copy import deepcopy
+ from itertools import chain
+ from uuid import uuid4
+ 
++from engine.morph import stems, verb, verb1, verb2, verb3, word_stem
+ from engine.turn_protocol import grounded_event
+ from engine.world import entry_roles, key, npc_title_and_name, records
+ 
+ 
+ NPC_EVENTS = {
+-    "receive_item": r"вруча\w*|вручил[аи]?|переда[её]т|передал[аи]?|отда[её]т|отдал[аи]?|протягива\w*|протянул[аи]?|получа\w*|получил[аи]?|вкладыва\w*|вложил[аи]?|клад[её]т|положил[аи]?|опускает|помещает",
+-    "deliver_item": r"принима\w*|приня\w*|забира\w*|получи\w*|переда\w*|вруча\w*",
+-    "present_item": r"сверя\w*|проверя\w*|осматрива\w*|подтвержда\w*|предъявля\w*",
+-    "report": r"принима\w*|подтвержда\w*|выслушива\w*|докладыва\w*",
++    "receive_item": "|".join((
++        verb("вруч", "вруча"), verb("переда", "передава"), verb("отда", "отдава"),
++        verb("протягива", "протян"), verb("получа", "получ"), verb("да", "дава"),
++        verb("вкладыва", "влож"), verb("клад", "кла", "полож", "лож"),
++        verb("опуска"), verb("помеща"),
++    )),
++    "deliver_item": "|".join((
++        verb("принима", "приня", "прим"), verb("забира", "забер", "забра", "забир"),
++        verb("получа", "получ"), verb("переда", "передава"), verb("вруч", "вруча"),
++    )),
++    "present_item": "|".join((
++        verb("сверя", "свер"), verb("проверя", "провер"), verb("осматрива", "осмотр"),
++        verb("подтвержда", "подтверд"), verb("предъявля", "предъяв", "предъявл"),
++    )),
++    "report": "|".join((
++        verb("принима", "приня", "прим"), verb("подтвержда", "подтверд"),
++        verb("выслушива", "выслуша"), verb("докладыва", "долож"),
++    )),
+ }
+ EVENT_TYPES = {*NPC_EVENTS, "visit", "check_passed", "defeat"}
+-UNCONFIRMED = re.compile(r"\b(?:если|возможно|якобы|мог\w*|уже)\b|\bне\s+(?:прин\w*|вруч\w*|перед\w*|провер\w*|подтверд\w*)", re.I)
+-ACCEPT_INTENT = re.compile(r"\b(?:принимаю|соглашаюсь|берусь)\b", re.I)
++
++# Формы согласия — одни и на «принимаю», и на «не принимаю».
++# «Беру» — про меч, «берусь» — про поручение: возвратные формы отдельно.
++ACCEPT_FORMS = "|".join((
++    verb1("принима"), r"прим(?:у|ем)", r"принял(?:а|и)?",
++    verb1("соглаша"), r"соглашусь", r"согласимся", r"согласил(?:ся|ась|ись)",
++    r"соглас(?:ен|на|но|ны)", r"бер(?:усь|ёмся|емся|ёшься|ешься|ётся|ется|утся|ись|итесь)",
++    r"брал(?:ся|ась|ись)", r"взял(?:ся|ась|ись)",
++))
++UNCONFIRMED = re.compile(
++    r"\b(?:если|возможно|якобы|мог\w*|уже)\b|\bне\s+(?:" + ACCEPT_FORMS + "|" + "|".join((
++        verb("принима", "приня", "прим"), verb("вруч", "вруча"), verb("переда", "передава"),
++        verb("проверя", "провер"), verb("подтвержда", "подтвер"), verb("отда", "отдава"),
++        verb("получа", "получ"), verb("да", "дава"),
++    )) + r")\b",
++    re.I,
++)
++ACCEPT_INTENT = re.compile(r"\b(?:" + ACCEPT_FORMS + r")\b", re.I)
+ IN_HAND = r"(?:в|на) (?:(?:твою|вашу|раскрытую|протянутую|открытую) ){0,2}(?:руку|ладонь|руки)"
+ HAND_DESTINATION = r"(?:тебе|вам|" + IN_HAND + r")"
+-PUT_ITEM = r"(?:клад[её]т|положил[аи]?|опускает|помещает)"
++PUT_ITEM = "|".join((
++    verb("кла", "клад"), verb("полож"), verb("опуска"), verb("помеща"),
++))
+ RECEIPT_ACTION = re.compile(r"\b(?:" + NPC_EVENTS["receive_item"] + r")\b(.*)", re.I)
+ TRANSFER_SUBJECT = re.compile(
+     r"^[\s*—–-]*(?P<actor>[^:«»,]{1,65}?)\s+"
+-    r"(?:кивает|отвечает|подтверждает|говорит|наклоняется|бер[её]т|снимает|"
++    r"(?:" + "|".join((
++        verb3("кива"), verb3("отвеча"), verb3("подтвержда", "подтвер"), verb3("говор"),
++        verb3("наклоня"), verb3("бер", "бра"), verb3("снима", "сня"),
++    )) + "|"
+     + NPC_EVENTS["receive_item"] + "|" + NPC_EVENTS["deliver_item"] + "|"
+     + NPC_EVENTS["present_item"] + r")\b", re.I,
+ )
+ TRANSFER_SPEAKER = re.compile(
+-    r"[—–]\s*(?:отвечает|подтверждает|говорит)\s+(?P<actor>[^,:«»]{1,65}?)(?=\s+и\b|$)", re.I,
++    r"[—–]\s*(?:" + "|".join((
++        verb3("отвеча"), verb3("подтвержда", "подтвер"), verb3("говор"),
++    )) + r")\s+(?P<actor>[^,:«»]{1,65}?)(?=\s+и\b|$)", re.I,
+ )
+ TRANSFER_INTRODUCTION = re.compile(
+-    r"\b(?:тебя|вас)\s+встреча(?:ет|ют)\s+(?P<actor>[^,:«»]{1,65})$", re.I,
++    r"\b(?:тебя|вас)\s+" + verb3("встреча") + r"\s+(?P<actor>[^,:«»]{1,65})$", re.I,
+ )
+ TRANSFER_PRONOUN = re.compile(r"^[\s*—–-]*(?:он|она)\b", re.I)
+-TAKES_ITEM = re.compile(r"\b(?:принимает|принял[аи]?|забирает|получает)\b", re.I)
++TAKES_ITEM = re.compile(
++    r"\b(?:" + "|".join((
++        verb3("принима", "приня", "прим"), verb3("забира", "забер", "забра", "забир"),
++        verb3("получа", "получ"),
++    )) + r")\b", re.I,
++)
+ TRANSFER_EVENTS = {"receive_item", "deliver_item", "present_item"}
+ ACCEPT_CONFIRMATION = re.compile(
+-    r"\b(?:поручение|задание|квест)\b[^.!?;\n]{0,130}\bпринят(?:о)?\b|"
++    r"\b(?:поручение|задание|квест)\b[^.!?;\n]{0,130}\bпринят(?:о|ы)?\b|"
+     r"\b(?:подтвержда\w*|принима\w*)\s+(?:тво[её]\s+)?согласие\b|\bдоговорились\b|"
+     r"\b(?:поручение|задание|квест)\s+за\s+(?:вами|тобой)\b", re.I,
+ )
+ QUEST_COMPLETION = re.compile(
+-    r"\b(?:(?:квест|поручение|задание)\b(?:\s+[«\"][^»\"\n]{1,80}[»\"])?\s+"
+-    r"(?:(?:уже|ещ[её]|пока|полностью|успешно|не)\s+)*(?:закрыт[оа]?|заверш[её]н[оа]?|выполнен[оа]?|сдан[оа]?)"
++    r"\b(?:(?:квест\w*|поручени\w*|задани\w*)\b(?:\s+[«\"][^»\"\n]{1,80}[»\"])?\s+"
++    r"(?:(?:уже|ещ[её]|пока|полностью|успешно|не)\s+)*"
++    r"(?:закрыт(?:о|а|ы)?|заверш[её]н(?:о|а|ы)?|выполнен(?:о|а|ы)?|сдан(?:о|а|ы)?)"
++    r"|(?:выполнил|выполнила|закрыл|закрыла|сдал|сдала|завершил|завершила)\s+"
++    r"(?:этот\s+|сво[её]\s+)?(?:квест\w*|поручени\w*|задани\w*)\b"
+     r"|(?:все\s+)?(?:\d+|два|три|четыре)\s+этапа\s+выполнены)\b", re.I,
+ )
+ 
+@@ -89,14 +135,9 @@ def active_quest_items(quests):
+ 
+ 
+ def _mentioned(label, evidence):
+-    words = re.findall(r"[а-яa-z]{3,}", key(label))
+-    content = evidence.casefold().replace("ё", "е")
+-    stems = [re.sub(r"(?<=\w{4})(?:ая|яя|ую|юю|ой|ей|ого|его|ому|ему|ый|ий|ое|ее)$", "", word)
+-             for word in words]
+-    return bool(words) and all(re.search(
+-        r"\b" + re.escape(stem[:-1] if stem == word and len(word) > 3 else stem) + r"[а-яa-z]{0,4}\b",
+-        content,
+-    ) for word, stem in zip(words, stems))
++    """Названо ли слово из названия — в любой форме: «овца», «овцу», «овец» — одна основа."""
++    words = [word_stem(word) for word in re.findall(r"[а-яёa-z]{3,}", key(label))]
++    return bool(words) and all(word in stems(evidence) for word in words)
+ 
+ 
+ def _item_mentioned(name, evidence, managed):
+@@ -110,11 +151,16 @@ def _item_mentioned(name, evidence, managed):
+ 
+ 
+ STORY_INTENT = {
+-    "receive_item": r"принимаю|беру|забираю|получаю|протягиваю|прошу",
+-    "deliver_item": r"передаю|вручаю|отдаю|доставляю",
+-    "present_item": r"показываю|предъявляю|сдаю",
+-    "report": r"докладываю|рассказываю|сообщаю|отчитываюсь",
++    "receive_item": "|".join((verb1("принима", "бер", "бра", "забира", "получа", "протягива"),
++                              r"прошу", r"возьм(?:у|ём|ем)")),
++    "deliver_item": "|".join((verb1("переда", "вруч", "вруча", "отда", "отдава"), verb1("доставля"))),
++    "present_item": "|".join((verb1("показыва", "покаж"), verb1("предъявля", "предъяв", "предъявл"),
++                              r"сдаю|сдам|сдаём")),
++    "report": "|".join((verb1("докладыва", "долож"), verb1("рассказыва", "расскаж"),
++                        verb1("сообща", "сообщ"), verb1("отчитыва", "отчита"))),
+ }
++# «Передаёшь/вручаешь/отдаёшь» — герой отдаёт сам; третье лицо здесь не годится.
++HERO_GIVES = "|".join((verb2("переда"), verb2("вруч", "вруча"), verb2("отда", "отдава")))
+ 
+ 
+ def _received_in_story(clause, hero_name):
+@@ -149,7 +195,8 @@ def _story_matches(condition, stage_text, action, clause, hero_name, managed):
+     if kind == "receive_item" and not _received_in_story(clause, hero_name):
+         return False
+     if kind == "deliver_item" and not re.search(
+-            r"\b(?:принима\w*|приня\w*|забира\w*|получи\w*|переда[её]шь|вручаешь)\b", clause, re.I):
++            r"\b(?:" + verb("принима", "приня", "прим", "забира", "забер", "забра", "забир",
++                             "получа", "получ") + "|" + HERO_GIVES + r")\b", clause, re.I):
+         return False
+     return _item_mentioned(condition["item"], action, managed)
+ 
+@@ -309,7 +356,7 @@ def reconcile_quest_transfers(reply, state, action):
+                 possession = re.search(r"\bу\s+(?:тебя|вас)\b", clause, re.I)
+                 label = "Получение"
+             else:
+-                handoff = TAKES_ITEM.search(clause) or re.search(r"\b(?:переда[её]шь|вручаешь)\b", clause, re.I)
++                handoff = TAKES_ITEM.search(clause) or re.search(r"\b(?:" + HERO_GIVES + r")\b", clause, re.I)
+                 possession = re.search(r"\b(?:уже|теперь)\s+у\s+(?:не[её]|него|них)\b", clause, re.I)
+                 label = "Передача"
+             if (handoff or possession) and _item_mentioned(name, clause, managed) and not re.search(
+@@ -401,7 +448,7 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
+     offered = [quest for quest in quests.values() if quest["status"] == "offered"
+                and quest["id"] in previous_ids and _mentioned(quest["name"], action)]
+     explicit_accept = ACCEPT_INTENT.search(action) and not re.search(
+-        r"\b(?:если|возможно|не\s+(?:принимаю|соглашаюсь|берусь))\b", action, re.I)
++        r"\b(?:если|возможно)\b|\bне\s+(?:" + ACCEPT_FORMS + r")\b", action, re.I)
+     if explicit_accept and len(offered) == 1:
+         quest = offered[0]
+         condition = quest["stages"][0]["condition"]
+@@ -449,7 +496,7 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
+                 if (index and event_type == "deliver_item"
+                         and not _item_mentioned(condition["item"], clause, managed)
+                         and _item_mentioned(condition["item"], previous_clause, managed)
+-                        and re.match(r"^[«*]*\s*(?:ты\s+)?(?:переда[её]шь|вручаешь)\s+(?:е[её]|его)\b", clause, re.I)):
++                        and re.match(r"^[«*]*\s*(?:ты\s+)?(?:" + HERO_GIVES + r")\s+(?:е[её]|его)\b", clause, re.I)):
+                     evidence = reply[spans[index - 1].start():spans[index].end()].strip()
+                 participant = _participant(state, condition, story_proposal, actor, locations, stage["text"])
+                 if (index and event_type == "receive_item" and participant
+diff --git a/tests/test_alpha637_word_forms.py b/tests/test_alpha637_word_forms.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha637_word_forms.py
+@@ -0,0 +1,268 @@
++r"""Alpha 6.3.7: русские словоформы в парсерах engine/quests.py и engine/economy.py.
++
++Парсеры читали прозу по спискам форм, написанным руками:
++«переда[её]т|передал[аи]?», «проверя\w*|осматрива\w*». Форма, которую список не
++знал, — «передала», «забрала», «проверил», «пяти», «согласна» — молча терялась:
++стадия поручения не засчитывалась, цена не находилась, склад не сходился.
++
++Теперь основы и окончания живут в engine/morph.py, а здесь — проверки на формах,
++которые раньше терялись, и на то, что лишнего не ловится: «брат» — не «брать»,
++«Я беру меч» — не согласие принять поручение.
++"""
++import re
++import unittest
++from copy import deepcopy
++
++from engine import economy, quests
++from engine.morph import verb, verb1, verb2, verb3, word_stem
++
++
++class MorphTest(unittest.TestCase):
++    """engine/morph.py: одна основа на падеж, число и род."""
++
++    def test_case_and_number_share_a_stem(self):
++        for words in (
++            ("овца", "овцы", "овцу", "овцой", "овец", "овцам", "овцами"),
++            ("чёрная", "чёрной", "чёрную", "чёрными", "чёрных"),
++            ("рукоять", "рукоятью", "рукояти"),
++            ("медальон", "медальона", "медальонов", "медальоном"),
++            ("ключ", "ключа", "ключом", "ключей"),
++            ("паёк", "пайка", "пайков", "пайками"),
++            ("дверь", "двери", "дверью"),
++        ):
++            with self.subTest(words=words):
++                self.assertEqual(len({word_stem(word) for word in words}), 1)
++
++    def test_different_words_do_not_collapse(self):
++        self.assertNotEqual(word_stem("дверь"), word_stem("двор"))
++        self.assertNotEqual(word_stem("война"), word_stem("вон"))
++
++    def test_verb_lists_persons_and_tenses(self):
++        for form in ("передаёт", "передают", "передал", "передала", "передали",
++                     "передаю", "передашь", "передадут", "передать"):
++            with self.subTest(form=form):
++                self.assertRegex(form, r"\b" + verb("переда") + r"\b")
++
++    def test_verb_does_not_make_nouns(self):
++        self.assertNotRegex("брат", r"\b(?:" + verb("бра", "да") + r")\b")
++        self.assertNotRegex("дат", r"\b(?:" + verb("бра", "да") + r")\b")
++        self.assertRegex("брать", r"\b(?:" + verb("бра", "да") + r")\b")
++
++    def test_faces_are_not_interchangeable(self):
++        self.assertNotRegex("передаёт", r"\b(?:" + verb1("переда") + r")\b")
++        self.assertNotRegex("передаёт", r"\b(?:" + verb2("переда") + r")\b")
++        self.assertNotRegex("передашь", r"\b(?:" + verb3("переда") + r")\b")
++        self.assertRegex("передала", r"\b(?:" + verb3("переда") + r")\b")
++        self.assertRegex("передам", r"\b(?:" + verb1("переда") + r")\b")
++        self.assertRegex("передай", r"\b(?:" + verb2("переда") + r")\b")
++
++
++class EconomyWordFormsTest(unittest.TestCase):
++    """engine/economy.py: суммы, склад, торговля и вручение понимают падежи."""
++
++    def test_coin_sum_in_oblique_case(self):
++        self.assertEqual(economy.coin_mentions("Не больше пяти серебряных."), [("silver", 5)])
++        self.assertEqual(economy.coin_mentions("Отдам две серебряные."), [("silver", 2)])
++        self.assertEqual(economy.coin_mentions("Ста серебряных."), [("silver", 100)])
++        self.assertEqual(economy.coin_mentions("Десять медных."), [("copper", 10)])
++
++    def test_stated_item_count_through_the_item_name(self):
++        for text, item, expected in (
++            ("Пять пропавших овец.", "Овца", 5),
++            ("Трёх пайков не хватает.", "Паёк", 3),
++            ("Двух серебряных медальонов.", "Серебряный медальон", 2),
++            ("Он даёт пять стрел.", "Стрелы", 5),
++        ):
++            with self.subTest(text=text):
++                self.assertEqual(economy.stated_item_count(text, item), expected)
++
++    def test_mentions_item_in_any_form(self):
++        for name, text in (
++            ("пропавшая овца", "Пять пропавших овец."),
++            ("паёк", "два пайка"),
++            ("разводной ключ", "разводным ключом"),
++            ("серебряный медальон", "серебряного медальона"),
++        ):
++            with self.subTest(name=name, text=text):
++                self.assertTrue(economy.mentions_item(name, text))
++        self.assertFalse(economy.mentions_item("паёк", "два штифта"))
++
++    def test_same_item_and_trade_matches_are_not_fooled_by_case(self):
++        self.assertTrue(economy.same_item("Разводной ключ", "разводным ключом"))
++        self.assertTrue(economy.same_item("Кинжал с чёрной рукоятью", "кинжалом с чёрной рукоятью"))
++        self.assertTrue(economy.same_item("Паёк", "пайка"))
++        self.assertFalse(economy.same_item("Паёк", "Штифт"))
++        self.assertEqual(
++            economy.trade_matches(["Разводной ключ", "Штифт"], "разводным ключом",
++                                  label=lambda name: name, identifier=lambda name: None),
++            ["Разводной ключ"])
++
++    def test_handoff_forms(self):
++        for name, reply in (
++            ("паёк", "Ты получил два пайка."),
++            ("серебряный медальон", "Староста отдаёт серебряный медальон."),
++            ("серебряный медальон", "Староста передала серебряный медальон."),
++        ):
++            with self.subTest(reply=reply):
++                self.assertTrue(economy.item_handoff(name, reply))
++        # Чужое «берёт» и «принял» — не вручение герою.
++        self.assertFalse(economy.item_handoff("кинжал с чёрной рукоятью",
++                                             "Гаррик берёт кинжал с чёрной рукоятью и уходит."))
++        self.assertFalse(economy.item_handoff("паёк", "Ты принял паёк."))
++
++    def test_stock_and_buyback_forms(self):
++        self.assertEqual(economy.stated_stock("До пяти пайков."), 5)
++        self.assertEqual(economy.stated_stock("Не больше трёх предметов."), 3)
++        self.assertTrue(economy.BUYBACK.search("Он скупает у тебя медальон."))
++        self.assertTrue(economy.BUYBACK.search("Скупщик выкупит медальон."))
++
++    def test_exchange_from_story_understands_future_tense(self):
++        self.assertEqual(
++            economy.exchange_from_story(
++                "Согласен. Отдам одну серебряную, получу десять медных.",
++                "Торговец принимает одну серебряную и отсчитывает десять медных. Размен состоялся."),
++            {"from": "silver", "to": "copper", "amount": 1})
++
++
++class QuestWordFormsTest(unittest.TestCase):
++    """engine/quests.py: упоминание, события NPC, согласие и закрытие поручения."""
++
++    def test_mentioned_in_any_form(self):
++        for label, text in (
++            ("Пропавшая овца", "Пять пропавших овец."),
++            ("Пропавшая овца", "Ты находишь пропавшую овцу."),
++            ("Старый мельник", "Ты говоришь со старым мельником."),
++            ("Хозяин лавки", "Хозяину лавки."),
++        ):
++            with self.subTest(label=label, text=text):
++                self.assertTrue(quests._mentioned(label, text))
++        self.assertFalse(quests._mentioned("Пропавшая овца", "Он гонит овец."))
++
++    def test_npc_events_understand_past_and_plural(self):
++        forms = {
++            "receive_item": ("Она передала медальон.", "Он отдаёт медальон.",
++                             "Он протянул тебе медальон.", "Он положил медальон.",
++                             "Он кладут медальон.", "Он дал медальон.", "Он даёт медальон."),
++            "deliver_item": ("Он принял медальон.", "Она приняла медальон.",
++                             "Он примет медальон.", "Она забрала медальон.",
++                             "Он забрал медальон.", "Она вручила медальон."),
++            "present_item": ("Он проверил медальон.", "Она проверила медальон.",
++                             "Он осмотрел медальон.", "Он подтвердил медальон.",
++                             "Он предъявил медальон."),
++            "report": ("Он доложил.", "Она выслушала доклад.", "Он подтвердил отчёт."),
++        }
++        for kind, phrases in forms.items():
++            pattern = re.compile(r"\b(?:" + quests.NPC_EVENTS[kind] + r")\b", re.I)
++            for phrase in phrases:
++                with self.subTest(kind=kind, phrase=phrase):
++                    self.assertRegex(phrase, pattern)
++        self.assertNotRegex("Он проверил медальон.",
++                            re.compile(r"\b(?:" + quests.NPC_EVENTS["receive_item"] + r")\b", re.I))
++
++    def test_accept_intent_forms_and_its_negation(self):
++        for phrase in ("Согласна.", "Согласен.", "Согласны.", "Приму поручение.",
++                       "Соглашусь.", "Берёмся.", "Согласилась.", "Принимаем."):
++            with self.subTest(phrase=phrase):
++                self.assertTrue(quests.ACCEPT_INTENT.search(phrase))
++        self.assertFalse(quests.ACCEPT_INTENT.search("Я беру меч."))
++        negation = re.compile(r"\bне\s+(?:" + quests.ACCEPT_FORMS + r")\b", re.I)
++        for phrase in ("Не согласен.", "не принимаю", "не берусь", "не соглашаюсь"):
++            with self.subTest(phrase=phrase):
++                self.assertTrue(negation.search(phrase))
++
++    def test_takes_item_is_third_person_only(self):
++        for phrase in ("Она приняла медальон.", "Он принял медальон.",
++                       "Они забрали медальон.", "Он получил медальон."):
++            with self.subTest(phrase=phrase):
++                self.assertTrue(quests.TAKES_ITEM.search(phrase))
++        for phrase in ("Ты принимаешь медальон.", "Я принимаю медальон."):
++            with self.subTest(phrase=phrase):
++                self.assertFalse(quests.TAKES_ITEM.search(phrase))
++
++    def test_quest_completion_forms(self):
++        for phrase in ("Квест закрыты.", "Задания выполнены.", "Ты выполнил квест.",
++                       "Квест завершена.", "Он сдал поручение.", "Ты выполнила задание."):
++            with self.subTest(phrase=phrase):
++                self.assertTrue(quests.QUEST_COMPLETION.search(phrase))
++
++    def test_story_intent_future_and_reflexive_forms(self):
++        for kind, phrases in (
++            ("receive_item", ("Возьму медальон.",)),
++            ("deliver_item", ("Передам медальон.",)),
++            ("present_item", ("Покажу отметку.", "Предъявлю отметку.")),
++            ("report", ("Сообщу новость.", "Отчитаюсь.")),
++        ):
++            pattern = re.compile(r"\b(?:" + quests.STORY_INTENT[kind] + r")\b", re.I)
++            for phrase in phrases:
++                with self.subTest(kind=kind, phrase=phrase):
++                    self.assertRegex(phrase, pattern)
++
++    def test_story_matches_accepts_forms_that_were_lost(self):
++        managed = ["Серебряный медальон"]
++        self.assertTrue(quests._story_matches(
++            {"event": "deliver_item", "item": "Серебряный медальон"}, "Отдать медальон Старосте",
++            "Отдаю серебряный медальон.", "Староста забрала серебряный медальон.", "Мира", managed))
++        self.assertTrue(quests._story_matches(
++            {"event": "receive_item", "item": "Серебряный медальон"}, "Получить медальон",
++            "Беру медальон.", "Староста дала тебе серебряный медальон.", "Мира", managed))
++        self.assertTrue(quests._story_matches(
++            {"event": "report", "location": "Маяк", "npc": "Алла"},
++            "Доложить Алле, что дозорная цепь у ворот цела.",
++            "Докладываю Алле: дозорная цепь у ворот цела.",
++            "Алла выслушала доклад: дозорная цепь у ворот цела.", "Мира", []))
++        self.assertTrue(quests._story_matches(
++            {"event": "present_item", "item": "Отметка"}, "Показать отметку",
++            "Показываю отметку.", "Староста осмотрел отметку.", "Мира", []))
++
++
++def _quest_state(status="active"):
++    stage = {"id": "s1", "text": "Получить медальон", "done": False,
++             "condition": {"event": "receive_item", "item": "Серебряный медальон", "npc": "Староста"}}
++    quest = {"id": "q1", "name": "Линза маяка", "event_driven": True, "status": status,
++             "rewards": {"xp": 10}, "stages": [stage]}
++    state = {"quests": [quest], "inventory": [], "scene": {"location": "Маяк"},
++             "world_entities": [{"id": "star", "kind": "npc", "name": "Староста", "location": "Маяк"}],
++             "xp": 0, "gold": 0, "name": "Мира"}
++    return state, quest
++
++
++class QuestPhraseFormsTest(unittest.TestCase):
++    """Сквозные сценарии: форма из прозы доходит до состояния поручения."""
++
++    def test_accept_with_short_adjective(self):
++        for action, expected in (
++            ("Согласна на поручение «Линза маяка».", "active"),
++            ("Не согласна на поручение «Линза маяка».", "offered"),
++        ):
++            with self.subTest(action=action):
++                state, quest = _quest_state(status="offered")
++                quests.apply_quest_events(
++                    state, [], [], action,
++                    "Староста подтверждает твоё согласие. Поручение «Линза маяка» принято.",
++                    None, None, previous_quests=[deepcopy(quest)])
++                self.assertEqual(quest["status"], expected)
++
++    def test_reception_with_a_lost_verb_form(self):
++        state, quest = _quest_state()
++        previous = deepcopy(quest)
++        quests.apply_quest_events(
++            state, [], [], "Беру медальон.", "Староста дала тебе серебряный медальон.",
++            None, None, previous_quests=[previous])
++        self.assertTrue(quest["stages"][0]["done"])
++        self.assertEqual([row["name"] for row in state["inventory"]], ["Серебряный медальон"])
++
++    def test_delivery_with_a_lost_verb_form(self):
++        state, quest = _quest_state()
++        quest["stages"][0]["condition"] = {
++            "event": "deliver_item", "item": "Серебряный медальон", "npc": "Староста"}
++        state["inventory"] = [{"name": "Серебряный медальон", "quantity": 1}]
++        previous = deepcopy(quest)
++        quests.apply_quest_events(
++            state, state["inventory"], [], "Отдаю серебряный медальон.",
++            "Староста забрала серебряный медальон.", None, None, previous_quests=[previous])
++        self.assertTrue(quest["stages"][0]["done"])
++        self.assertEqual(state["inventory"], [])
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
 # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
 # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
 # меняется вместе с кодом, дата - нет, поэтому дата убрана.
-APP_REVISION = "world-alpha6.3.2"
+APP_REVISION = "world-alpha6.3.7"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -381,6 +381,29 @@ PRESENCE_COOKIE = "rpg_visitor"
 OWNER_COOKIE = "rpg_party_owner"
 PRESENCE_LIMIT = max(1, int(os.getenv("PRESENCE_LIMIT", "10")))
 PRESENCE_TIMEOUT = 90
+# ── Закрытый контур доступа ─────────────────────────────────────────────────────
+# Коды приглашения: ACCESS_CODES="код1,код2". Пусто — контур открыт (как раньше).
+# Код приносится ссылкой /?code=..., сервер отвечает подписанной cookie и убирает
+# код из адреса. Cookie — хеш кода: смена списка кодов отзывает все прежние.
+ACCESS_CODES = frozenset(code.strip() for code in os.getenv("ACCESS_CODES", "").split(",") if code.strip())
+ACCESS_COOKIE = "rpg_access"
+ACCESS_OPEN_PATHS = ("/robots.txt", "/api/health")
+MAX_PARTIES_PER_OWNER = max(1, int(os.getenv("MAX_PARTIES_PER_OWNER", "6")))
+MAX_SAVES_PER_OWNER = max(1, int(os.getenv("MAX_SAVES_PER_OWNER", "20")))
+
+
+def _access_token(code):
+    return hashlib.sha256(("rpg-access:" + code).encode("utf-8")).hexdigest()
+
+
+def _access_granted():
+    if not ACCESS_CODES:
+        return True
+    token = request.cookies.get(ACCESS_COOKIE, "")
+    return bool(token) and any(secrets.compare_digest(token, _access_token(code))
+                               for code in ACCESS_CODES)
+
+
 CONVERSATION_WINDOW = 180
 _GAME_ENDPOINTS = {
     "api_chat", "api_state", "api_roll", "api_saves_list", "api_save",
@@ -466,6 +489,40 @@ def _presence_response(body, visitor_id, status=200):
     if not _owner_token() and status == 200:
         _set_owner_cookie(response, secrets.token_urlsafe(32))
     return response
+
+
+@app.before_request
+def _require_access():
+    """Закрытый контур: без кода приглашения не отдаём ни игру, ни её API."""
+    if _access_granted():
+        return None
+    if request.path in ACCESS_OPEN_PATHS or request.path.startswith("/admin/") or request.path == "/api/diag":
+        return None                      # у административных маршрутов своя проверка
+    supplied = (request.args.get("code") or "").strip()
+    if request.method == "GET" and supplied and any(
+            secrets.compare_digest(supplied, code) for code in ACCESS_CODES):
+        response = Response(status=302)
+        response.headers["Location"] = request.path or "/"
+        response.headers["Cache-Control"] = "no-store"
+        response.set_cookie(ACCESS_COOKIE, _access_token(supplied),
+                            max_age=365 * 24 * 60 * 60, httponly=True, samesite="Lax",
+                            secure=request.is_secure or request.headers.get("X-Forwarded-Proto") == "https")
+        return response
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Нужен код приглашения. Откройте ссылку с кодом ещё раз."}), 403
+    return Response(render_template("access.html"), 403, {"Content-Type": "text/html; charset=utf-8"})
+
+
+@app.after_request
+def _no_index(response):
+    """Служебная игра не для поисковиков — даже если контур открыт."""
+    response.headers.setdefault("X-Robots-Tag", "noindex, nofollow, noarchive")
+    return response
+
+
+@app.route("/robots.txt")
+def robots_txt():
+    return Response("User-agent: *\nDisallow: /\n", mimetype="text/plain")
 
 
 @app.before_request
@@ -917,6 +974,9 @@ def api_health():
         "inline_state_enabled": INLINE_STATE_ENABLED,
         "inline_state_extra_tokens": INLINE_STATE_EXTRA_TOKENS,
         "presence_limit": PRESENCE_LIMIT,
+        "access_required": bool(ACCESS_CODES),
+        "max_parties_per_owner": MAX_PARTIES_PER_OWNER,
+        "max_saves_per_owner": MAX_SAVES_PER_OWNER,
         "narration_setup_tokens": NARRATION_SETUP_TOKENS,
         "narration_retry_tokens": NARRATION_RETRY_TOKENS,
         "recent_history_chars": RECENT_HISTORY_CHARS,
@@ -1065,7 +1125,12 @@ def api_parties():
                        or not isinstance(m.get("content"), str) for m in history)):
             raise ValueError("Сохранение содержит недопустимые данные.")
         token = _owner_token() or secrets.token_urlsafe(32)
-        response = _snapshot_response(PARTIES.create(_owner(token), party_id, state, history, source.get("memory")))
+        owner = _owner(token)
+        known = {item["id"] for item in PARTIES.list(owner)}
+        if party_id not in known and len(known) >= MAX_PARTIES_PER_OWNER:
+            return jsonify({"error": f"У этого аккаунта уже {MAX_PARTIES_PER_OWNER} партий — "
+                                     f"это предел. Удалите ненужную и повторите."}), 409
+        response = _snapshot_response(PARTIES.create(owner, party_id, state, history, source.get("memory")))
         if not _owner_token():
             _set_owner_cookie(response, token)
         return response
@@ -1389,7 +1454,11 @@ def api_save():
                 raise PartyConflict("Партия изменилась или ждёт сохранения хода. Откройте её снова.")
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-    path = _save_path(_owner() or _client_id(), name)
+    scope = _owner() or _client_id()
+    path = _save_path(scope, name)
+    if not path.exists() and len(_collect_saves(scope, shared_saves=False)) >= MAX_SAVES_PER_OWNER:
+        return jsonify({"error": f"Достигнут предел сохранений ({MAX_SAVES_PER_OWNER}). "
+                                 f"Удалите ненужное и повторите."}), 409
     payload = {"schema_version": 3, "messages": data.get("messages") or [],
                "state": data.get("state") or DEFAULT_STATE}
     if party:
