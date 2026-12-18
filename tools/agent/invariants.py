@@ -32,6 +32,7 @@ INVARIANTS = [
         "rule": "Никто не понижает dead/destroyed до defeated. Обнуление хитов пишет "
                 "смерть, если она уже объявлена, и победу — только если её не было.",
         "anchor": "engine/death.py: TERMINAL_LIFE, entity_terminal(); engine/world.py: apply_npc_damage",
+        "tokens": ("entity_terminal", "TERMINAL_LIFE"),
     },
     {
         "id": "INV-2",
@@ -39,6 +40,7 @@ INVARIANTS = [
         "rule": "life_state='dead'|'destroyed'|'defeated' выставляется только там, где рядом "
                 "проверяется entity_terminal/TERMINAL_LIFE. Иначе это второе мнение о смерти.",
         "anchor": "engine/death.py, engine/world.py, engine/effects.py",
+        "tokens": ("TERMINAL_LIFE", "entity_terminal"),
     },
     {
         "id": "INV-3",
@@ -46,6 +48,7 @@ INVARIANTS = [
         "rule": "Ноль хитов сам по себе — «побеждён». Смерть приходит через DEAD_STATES "
                 "в статусе или через lethal.",
         "anchor": "engine/world.py: DEAD_STATES; engine/state.py: lethal",
+        "tokens": ("DEAD_STATES",),
     },
     {
         "id": "INV-4",
@@ -64,7 +67,8 @@ INVARIANTS = [
         "id": "INV-6",
         "title": "Патч без цитаты не применяется",
         "rule": "evidence_ok вызывается до любого изменения сущности.",
-        "anchor": "engine/world.py: merge_entities()",
+        "anchor": "engine/world.py: merge_entities(); engine/constructor.py: apply_blueprints()",
+        "tokens": ("evidence_ok",),
     },
 ]
 

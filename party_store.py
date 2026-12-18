@@ -139,6 +139,22 @@ class PartyStore:
             })
         return result
 
+    def delete(self, owner, party_id):
+        """Удалить партию целиком по команде игрока — чтобы освободить место под лимитом.
+
+        Чужая партия неотличима от несуществующей: поиск идёт по паре (id, owner),
+        и отсутствие строки даёт тот же PartyMissing, что и у get. Ходы удаляются
+        явно, а не только каскадом по внешнему ключу: так не остаётся осиротевших
+        строк party_turn, даже если соединение открыто без PRAGMA foreign_keys.
+        Незавершённый ход (черновик) исчезает вместе с партией: вкладка, которая
+        его держала, получит party_missing при попытке завершить.
+        """
+        with self._write() as db:
+            self._party(db, owner, party_id)
+            db.execute("DELETE FROM party_turn WHERE party_id=?", (party_id,))
+            db.execute("DELETE FROM party WHERE id=? AND owner=?", (party_id, owner))
+        return {"ok": True, "id": party_id}
+
     def turn(self, owner, party_id, revision, turn_id):
         """Get the committed base and any previously generated copy of this turn."""
         with closing(self._connect()) as db:

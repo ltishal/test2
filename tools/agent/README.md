@@ -128,10 +128,19 @@ tests/test_agent_tools.py — тесты на сами инструменты (1
 
 ## CI
 
-`.github/workflows/agent-review.yml` запускается на pull_request по `engine/**`:
-ставит зависимости, снимает `git diff` с базой, гоняет агента, кладёт `report.json`
-в артефакты. `ANTHROPIC_API_KEY` берётся из секретов репозитория (Settings → Secrets →
-Actions). Без секрета шаг LLM пропускается, детерминированная часть всё равно идёт.
+Два workflow в `.github/workflows/`:
+
+- `tests.yml` — на каждый push и pull_request: ставит зависимости, гоняет
+  `python -m pytest -q`, потом сплошной аудит
+  `invariants --paths engine app.py campaign.py`. Офлайн, без ключей.
+- `agent-review.yml` — на pull_request, меняющий `engine/**`, `campaign.py` или
+  `app.py`: ставит зависимости, снимает `git diff` с базой PR, гоняет агента с
+  `--tests tests` (мутации по всему каталогу tests), кладёт `report.json` в
+  артефакты и печатает отчёт в шапку задачи (Step Summary). Код возврата агента —
+  код возврата задачи: 0 — чисто, 1 — есть подтверждённое, 2 — агент сломался.
+  `ANTHROPIC_API_KEY` берётся из секретов репозитория (Settings → Secrets and
+  variables → Actions). Без секрета переменная пустая: `run.py` сам пропускает
+  LLM-разбор, детерминированная часть (сканер, мутации) всё равно идёт.
 
 Если репозиторий не на GitHub — просто вызывайте `run.py` локально перед правкой.
 

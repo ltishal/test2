@@ -1,0 +1,305 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.3.7"
++APP_REVISION = "world-alpha6.3.8"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+@@ -408,7 +408,7 @@
+ _GAME_ENDPOINTS = {
+     "api_chat", "api_state", "api_roll", "api_saves_list", "api_save",
+     "api_save_rename", "api_save_delete", "api_load",
+-    "api_parties", "api_party", "api_party_discard", "api_party_note",
++    "api_parties", "api_party", "api_party_delete", "api_party_discard", "api_party_note",
+ }
+ 
+ 
+@@ -1143,6 +1143,12 @@
+     return _snapshot_response(PARTIES.get(_owner(), party_id))
+ 
+ 
++@app.route("/api/parties/<party_id>", methods=["DELETE"])
++def api_party_delete(party_id):
++    """Удалить партию игрока. Ревизия не нужна: удаление не зависит от того, на каком ходу вкладка."""
++    return jsonify(PARTIES.delete(_owner(), party_id))
++
++
+ @app.route("/api/parties/<party_id>/discard", methods=["POST"])
+ def api_party_discard(party_id):
+     data = request.get_json(silent=True) or {}
+diff --git a/party_store.py b/party_store.py
+--- a/party_store.py
++++ b/party_store.py
+@@ -139,6 +139,22 @@
+             })
+         return result
+ 
++    def delete(self, owner, party_id):
++        """Удалить партию целиком по команде игрока — чтобы освободить место под лимитом.
++
++        Чужая партия неотличима от несуществующей: поиск идёт по паре (id, owner),
++        и отсутствие строки даёт тот же PartyMissing, что и у get. Ходы удаляются
++        явно, а не только каскадом по внешнему ключу: так не остаётся осиротевших
++        строк party_turn, даже если соединение открыто без PRAGMA foreign_keys.
++        Незавершённый ход (черновик) исчезает вместе с партией: вкладка, которая
++        его держала, получит party_missing при попытке завершить.
++        """
++        with self._write() as db:
++            self._party(db, owner, party_id)
++            db.execute("DELETE FROM party_turn WHERE party_id=?", (party_id,))
++            db.execute("DELETE FROM party WHERE id=? AND owner=?", (party_id, owner))
++        return {"ok": True, "id": party_id}
++
+     def turn(self, owner, party_id, revision, turn_id):
+         """Get the committed base and any previously generated copy of this turn."""
+         with closing(self._connect()) as db:
+diff --git a/templates/index.html b/templates/index.html
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -379,6 +379,8 @@
+   .save-row .save-name:hover { color: var(--accent-gold); }
+   .save-row .save-meta { font-size: 11px; color: var(--text-secondary); margin-top: 2px; }
+   .save-row .note-action-btn { flex-shrink: 0; }
++  /* Строка партии: кнопка выбора занимает место, 🗑 стоит рядом, как у именованных сохранений. */
++  .save-row .party-choice { flex: 1; min-width: 0; text-align: left; white-space: normal; font-size: 13px; width: auto; }
+   .save-note {
+     font-size: 12px; color: var(--accent-gold);
+     background: var(--bg-deep); border: 1px solid var(--border-subtle);
+@@ -2432,9 +2434,12 @@
+         </div>`).join('') : '<div class="tag empty">нет сохранений</div>';
+ 
+       const partyRows = parties.map(p => `
+-        <button type="button" class="btn party-choice" data-party="${esc(p.id)}">
+-          ${esc(p.name)}${p.location ? ' · ' + esc(p.location) : ''} · ${esc(fmtTime(p.updated_at))}
+-        </button>`).join('');
++        <div class="save-row">
++          <button type="button" class="btn party-choice" data-party="${esc(p.id)}">
++            ${esc(p.name)}${p.location ? ' · ' + esc(p.location) : ''} · ${esc(fmtTime(p.updated_at))}
++          </button>
++          <button class="note-action-btn" data-party-delete="${esc(p.id)}" data-party-name="${esc(p.name)}" title="Удалить партию">🗑</button>
++        </div>`).join('');
+       modalContent.innerHTML = `
+         <h3>📂 Сохранения</h3>
+         ${note ? `<div class="save-note">${esc(note)}</div>` : ''}
+@@ -2448,6 +2453,27 @@
+       modalContent.querySelectorAll('.party-choice').forEach(button => {
+         button.onclick = () => finish({id: button.dataset.party});
+       });
++      modalContent.querySelectorAll('[data-party-delete]').forEach(btn => {
++        btn.onclick = async (e) => {
++          e.stopPropagation();
++          const id = btn.dataset.partyDelete;
++          const nm = btn.dataset.partyName || 'Новая партия';
++          if (!confirm(`Удалить партию «${nm}»?\n\nХоды и состояние будут потеряны безвозвратно.`)) return;
++          try {
++            const r = await fetch('/api/parties/' + encodeURIComponent(id), {method: 'DELETE'});
++            const d = await r.json().catch(() => ({}));
++            if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
++            note = `Партия удалена: «${nm}»`;
++            if (partyRef && partyRef.id === id) {
++              // Удалена партия, открытая в этой вкладке: отвязываем сессию, иначе
++              // следующий ход молча воссоздаст её под новым номером.
++              partyRef = null; draftTurn = null; persist();
++              note += ' Текущая игра осталась в браузере — новый ход заведёт новое автосохранение.';
++            }
++          } catch (err) { note = 'Не удалось удалить партию: ' + err.message; }
++          await refresh();
++        };
++      });
+       modalContent.querySelectorAll('.save-name').forEach(el => {
+         el.onclick = () => finish(el.dataset.name);
+       });
+diff --git a/tests/test_alpha638_party_delete.py b/tests/test_alpha638_party_delete.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha638_party_delete.py
+@@ -0,0 +1,184 @@
++"""Alpha 6.3.8: удаление партии — кнопкой 🗑 в окне «Сохранения» и командой DELETE /api/parties/<id>.
++
++Лимит MAX_PARTIES_PER_OWNER не давал выхода: сообщение «Удалите ненужную и повторите» было,
++а удалять было нечем — ни кнопки, ни маршрута. Теперь удаление есть на трёх уровнях:
++PartyStore.delete (строки party и party_turn), DELETE /api/parties/<id> (только своя партия)
++и кнопка в списке партий. Удаление снимает ту же единицу лимита, что и создание.
++"""
++import importlib
++import os
++import sqlite3
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++from uuid import uuid4
++
++from party_store import PartyMissing, PartyStore
++
++ROOT = Path(__file__).resolve().parent.parent
++
++
++def _app():
++    if "app" in sys.modules:
++        return sys.modules["app"]
++    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++                                 "OPENAI_BASE_URL": "http://invalid.invalid",
++                                 "SAVES_DIR": tempfile.mkdtemp(prefix="alpha638-")}):
++        return importlib.import_module("app")
++
++
++ADMITTED = {"admitted": True, "online": 1, "limit": 10, "playing": 1}
++
++
++class PartyStoreDeleteTest(unittest.TestCase):
++    def setUp(self):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        self.store = PartyStore(Path(folder.name) / "parties.sqlite3")
++        self.store.initialize()
++        self.state = {"name": "Сая", "hp": 9, "scene": {"location": "Дымный Брод"}}
++        self.action = {"role": "user", "content": "Беру флягу"}
++        self.reply = {"role": "assistant", "content": "Фляга у тебя."}
++        self.store.create("owner-a", "saya", self.state, [])
++
++    def _turns(self, party_id):
++        db = sqlite3.connect(self.store.path)
++        try:
++            return db.execute("SELECT COUNT(*) FROM party_turn WHERE party_id=?",
++                              (party_id,)).fetchone()[0]
++        finally:
++            db.close()
++
++    def test_delete_removes_party_and_all_its_turns(self):
++        self.store.stage("owner-a", "saya", 0, "turn-1", self.action, self.reply)
++        self.store.commit("owner-a", "saya", 0, "turn-1", {**self.state, "hp": 5}, self.reply)
++        self.assertEqual(len(self.store.list("owner-a")), 1)
++        self.assertEqual(self.store.delete("owner-a", "saya"), {"ok": True, "id": "saya"})
++        self.assertEqual(self.store.list("owner-a"), [])
++        with self.assertRaises(PartyMissing):
++            self.store.get("owner-a", "saya")
++        self.assertEqual(self._turns("saya"), 0)
++
++    def test_delete_drops_the_unfinished_draft_too(self):
++        self.store.stage("owner-a", "saya", 0, "turn-1", self.action, self.reply)
++        self.assertEqual(self._turns("saya"), 1)
++        self.store.delete("owner-a", "saya")
++        self.assertEqual(self._turns("saya"), 0)
++
++    def test_foreign_owner_cannot_delete_and_learns_nothing(self):
++        self.store.create("owner-b", "ragar", {"name": "Рагар"}, [])
++        with self.assertRaises(PartyMissing):
++            self.store.delete("owner-b", "saya")
++        with self.assertRaises(PartyMissing):
++            self.store.delete("owner-a", "ragar")
++        self.assertEqual([p["id"] for p in self.store.list("owner-a")], ["saya"])
++        self.assertEqual([p["id"] for p in self.store.list("owner-b")], ["ragar"])
++
++    def test_double_delete_is_the_same_404_as_missing_party(self):
++        self.store.delete("owner-a", "saya")
++        with self.assertRaises(PartyMissing):
++            self.store.delete("owner-a", "saya")
++
++    def test_neighbours_survive_and_the_slot_is_free_again(self):
++        self.store.create("owner-a", "li", {"name": "Ли"}, [])
++        self.store.delete("owner-a", "saya")
++        self.assertEqual([p["id"] for p in self.store.list("owner-a")], ["li"])
++        self.store.create("owner-a", "saya", self.state, [])
++        self.assertEqual({p["id"] for p in self.store.list("owner-a")}, {"saya", "li"})
++
++
++class PartyDeleteApiTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.m = _app()
++
++    def _store(self):
++        store = PartyStore(Path(tempfile.mkdtemp(prefix="alpha638-")) / "parties.sqlite3")
++        store.initialize()
++        return store
++
++    @staticmethod
++    def _create(http, party_id):
++        return http.post("/api/parties", json={
++            "id": party_id, "snapshot": {"state": {"name": "Тест"}, "messages": []}})
++
++    def test_command_deletes_only_the_callers_party(self):
++        store = self._store()
++        token = "D" * 43
++        ids = [uuid4().hex for _ in range(2)]
++        foreign = uuid4().hex
++        store.create("owner-stranger", foreign, {"name": "Чужой"}, [])
++        with patch.object(self.m, "PARTIES", store), \
++                patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, token)
++            self.assertEqual(self._create(http, ids[0]).status_code, 200)
++            self.assertEqual(self._create(http, ids[1]).status_code, 200)
++            owner = self.m._owner(token)
++
++            # Без cookie владельца удалять нечего: тот же 404, что и у несуществующей партии.
++            with self.m.app.test_client() as anonymous:
++                self.assertEqual(anonymous.delete("/api/parties/" + ids[0]).status_code, 404)
++            # Чужой аккаунт получает 404, а партия остаётся у хозяина.
++            with self.m.app.test_client() as other:
++                other.set_cookie(self.m.OWNER_COOKIE, "E" * 43)
++                stolen = other.delete("/api/parties/" + ids[0])
++            self.assertEqual(stolen.status_code, 404)
++            self.assertEqual(stolen.get_json()["code"], "party_missing")
++            self.assertEqual({p["id"] for p in store.list(owner)}, set(ids))
++
++            response = http.delete("/api/parties/" + ids[0])
++            self.assertEqual(response.status_code, 200)
++            self.assertEqual(response.get_json(), {"ok": True, "id": ids[0]})
++            self.assertEqual(http.get("/api/parties/" + ids[0]).status_code, 404)
++            self.assertEqual([p["id"] for p in store.list(owner)], [ids[1]])
++            # Повторная команда — честный 404, а не 200.
++            self.assertEqual(http.delete("/api/parties/" + ids[0]).status_code, 404)
++        self.assertEqual([p["id"] for p in store.list("owner-stranger")], [foreign])
++
++    def test_delete_frees_a_slot_under_the_account_limit(self):
++        store = self._store()
++        token = "F" * 43
++        ids = [uuid4().hex for _ in range(2)]
++        with patch.object(self.m, "PARTIES", store), \
++                patch.object(self.m, "MAX_PARTIES_PER_OWNER", 1), \
++                patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, token)
++            self.assertEqual(self._create(http, ids[0]).status_code, 200)
++            over = self._create(http, ids[1])
++            self.assertEqual(over.status_code, 409)
++            self.assertIn("предел", over.get_json()["error"])
++            self.assertEqual(http.delete("/api/parties/" + ids[0]).status_code, 200)
++            self.assertEqual(self._create(http, ids[1]).status_code, 200)
++        self.assertEqual([p["id"] for p in store.list(self.m._owner(token))], [ids[1]])
++
++    def test_delete_is_closed_when_the_game_has_no_free_presence(self):
++        store = self._store()
++        party_id = uuid4().hex
++        store.create(self.m._owner("G" * 43), party_id, {"name": "Сая"}, [])
++        with patch.object(self.m, "PARTIES", store), \
++                patch.object(self.m, "_check_presence", return_value={**ADMITTED, "admitted": False}), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, "G" * 43)
++            self.assertEqual(http.delete("/api/parties/" + party_id).status_code, 503)
++        self.assertEqual(len(store.list(self.m._owner("G" * 43))), 1)
++
++
++class PartyDeleteUiTest(unittest.TestCase):
++    def test_saves_modal_has_a_delete_button_per_party(self):
++        text = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
++        self.assertIn('data-party-delete="', text)
++        self.assertIn("Удалить партию", text)
++        self.assertIn("/api/parties/' + encodeURIComponent(id), {method: 'DELETE'}", text)
++
++    def test_the_button_asks_before_deleting_and_detaches_the_open_party(self):
++        text = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
++        self.assertIn("Ходы и состояние будут потеряны безвозвратно.", text)
++        self.assertIn("partyRef = null; draftTurn = null; persist();", text)
++
++
++if __name__ == "__main__":
++    unittest.main()

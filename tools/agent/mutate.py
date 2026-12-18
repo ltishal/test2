@@ -6,7 +6,8 @@
 
 Что мутируем. Только то, что патч добавил: вызовы entity_terminal и упоминания
 TERMINAL_LIFE в добавленных строках. Это не «вообще мутационный анализ», а точечная
-проверка одного конкретного обещания патча.
+проверка конкретных обещаний патча: entity_terminal/TERMINAL_LIFE (INV-1/INV-2)
+и evidence_ok (INV-6; --invariant INV-6 — только он).
 
     python -m tools.agent.mutate --diff alpha600-entity-death.patch \
         --tests tests/test_alpha600_entity_death.py
@@ -27,10 +28,24 @@ import sys
 import tempfile
 from pathlib import Path
 
-from tools.agent.invariants import parse_diff
+from tools.agent.invariants import INVARIANTS, parse_diff
 
-TOKENS = ("entity_terminal", "TERMINAL_LIFE")
+TOKENS = ("entity_terminal", "TERMINAL_LIFE", "evidence_ok")
 SKIP_PREFIXES = ("from ", "import ", "def ", "async def ", "class ", "@")
+
+
+def invariant_tokens(invariant_id):
+    """Какие токены ломают инвариант — из каталога, а не из головы.
+
+    Раньше мутатор знал только про INV-1/INV-2 (нулевое состояние) и молча
+    пропускал патчи, которые трогают INV-6: `evidence_ok(...)` в условии
+    оставался единственной охранной строкой, и её снятие тесты не замечали.
+    Каталог теперь несёт это рядом с правилом.
+    """
+    for item in INVARIANTS:
+        if item["id"] == invariant_id:
+            return tuple(item.get("tokens", ()))
+    return ()
 
 
 def _mutate_line(line, token):
@@ -41,6 +56,9 @@ def _mutate_line(line, token):
         if stripped.startswith("TERMINAL_LIFE"):        # само определение не трогаем
             return line, False
         new = re.sub(r"\bTERMINAL_LIFE\b", "()", line)
+    elif token == "evidence_ok":
+        # «патч без цитаты не применяется» -> «применяется всегда»
+        new = re.sub(r"\bevidence_ok\s*\(", "(lambda *_a, **_k: True)(", line)
     else:
         new = re.sub(r"\bentity_terminal\s*\(", "(lambda *_a, **_k: False)(", line)
     return new, new != line
@@ -141,11 +159,18 @@ def main(argv=None):
     ap.add_argument("--tests", nargs="*", default=["tests"],
                     help="какие тесты гонять на мутанте (по умолчанию весь tests/)")
     ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--invariant", default="",
+                    help="мутировать только токены этого инварианта (INV-1, INV-6, ...)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
     diff_text = Path(args.diff).read_text(encoding="utf-8")
     found = candidates(diff_text)
+    if args.invariant:
+        allowed = invariant_tokens(args.invariant)
+        if not allowed:
+            ap.error(f"у инварианта {args.invariant} нет токенов для мутации (каталог: python -m tools.agent.invariants --list)")
+        found = [(path, token) for path, token in found if token in allowed]
     results = []
     for path, token in found:
         verdict, reason = run_mutant(args.root, path, token, args.tests, args.timeout)
@@ -155,7 +180,7 @@ def main(argv=None):
         print(json.dumps(results, ensure_ascii=False, indent=2))
     else:
         if not results:
-            print("В патче нет добавленной охраны entity_terminal/TERMINAL_LIFE — мутировать нечего.")
+            print("В патче нет добавленной охраны entity_terminal/TERMINAL_LIFE/evidence_ok — мутировать нечего.")
         for item in results:
             mark = {"KILLED": "✓ тест упал", "SURVIVED": "✗ ТЕСТ ПРОШЁЛ",
                     "ИСКЛЮЧЁН": "— исключён"}[item["verdict"]]

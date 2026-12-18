@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
 # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
 # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
 # меняется вместе с кодом, дата - нет, поэтому дата убрана.
-APP_REVISION = "world-alpha6.3.7"
+APP_REVISION = "world-alpha6.3.8"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -408,7 +408,7 @@ CONVERSATION_WINDOW = 180
 _GAME_ENDPOINTS = {
     "api_chat", "api_state", "api_roll", "api_saves_list", "api_save",
     "api_save_rename", "api_save_delete", "api_load",
-    "api_parties", "api_party", "api_party_discard", "api_party_note",
+    "api_parties", "api_party", "api_party_delete", "api_party_discard", "api_party_note",
 }
 
 
@@ -1141,6 +1141,12 @@ def api_parties():
 @app.route("/api/parties/<party_id>")
 def api_party(party_id):
     return _snapshot_response(PARTIES.get(_owner(), party_id))
+
+
+@app.route("/api/parties/<party_id>", methods=["DELETE"])
+def api_party_delete(party_id):
+    """Удалить партию игрока. Ревизия не нужна: удаление не зависит от того, на каком ходу вкладка."""
+    return jsonify(PARTIES.delete(_owner(), party_id))
 
 
 @app.route("/api/parties/<party_id>/discard", methods=["POST"])
