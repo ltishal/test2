@@ -3,24 +3,50 @@ import re
 from copy import deepcopy
 from uuid import uuid4
 
+from engine.morph import stems, verb, word_stem
+
 COINS = {"gold": ("зм", 100), "silver": ("см", 10), "copper": ("мм", 1)}
 LIMIT = 1_000_000
-WORDS = {"одну": 1, "одна": 1, "одной": 1, "один": 1,
-         "две": 2, "два": 2, "три": 3, "четыре": 4, "пять": 5,
-         "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10,
-         "одиннадцать": 11, "двенадцать": 12, "тринадцать": 13, "четырнадцать": 14,
-         "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17, "восемнадцать": 18,
-         "девятнадцать": 19, "двадцать": 20, "сто": 100}
-COUNT = r"(?:[1-9][0-9]{0,5}|" + "|".join(WORDS) + ")"
+# Числительные во всех формах, что встречаются в прозе: «до пяти пайков»,
+# «не больше трёх», «ста серебряных». Таблица одна на весь модуль.
+_NUMERALS = {
+    1: ("один", "одна", "одно", "одну", "одного", "одной", "одному", "одним", "одном",
+        "одни", "одних", "одними"),
+    2: ("два", "две", "двух", "двум", "двумя"),
+    3: ("три", "трёх", "трех", "трём", "трем", "тремя"),
+    4: ("четыре", "четырёх", "четырех", "четырём", "четырем", "четырьмя"),
+}
+for _value, _base in ((5, "пять"), (6, "шесть"), (7, "семь"), (9, "девять"), (10, "десять")):
+    _NUMERALS[_value] = (_base, _base[:-1] + "и", _base[:-1] + "ью")
+_NUMERALS[8] = ("восемь", "восьми", "восемью", "восьмью")
+for _value, _word in enumerate(("одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
+                                "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать",
+                                "девятнадцать"), start=11):
+    _NUMERALS[_value] = (_word, _word[:-1] + "и")
+_NUMERALS[20] = ("двадцать", "двадцати", "двадцатью")
+_NUMERALS[100] = ("сто", "ста", "стам", "стами", "стах")
+WORDS = {form: value for value, forms in _NUMERALS.items() for form in forms}
+COUNT = r"(?:[1-9][0-9]{0,5}|" + "|".join(sorted(WORDS, key=len, reverse=True)) + ")"
 COIN_PHRASE = re.compile(
     rf"\b({COUNT})\s+(золот\w*|серебрян\w*|медн\w*|зм|см|мм)\b", re.I
 )
-EXCHANGE_INTENT = re.compile(r"размен|обмен|меняю|соглашаюсь", re.I)
-PAID_COIN = re.compile(
-    r"\b(?:отдаю|передаю|плачу|меняю|размениваю|обмениваю|разменяй(?:те)?)\b[^.;!?]{0,90}", re.I
+EXCHANGE_INTENT = re.compile(
+    r"\b(?:размен|обмен)\w*|\b(?:" + "|".join((
+        verb("меня", "поменя"), verb("соглаша", "соглаш", "соглас"), r"соглас(?:ен|на|ны)",
+    )) + r")\b", re.I
 )
-EXCHANGE_DONE = re.compile(r"(?:обмен|размен) (?:состоялся|заверш[её]н|выполнен)|разменял[аи]?|"
-                           r"\bпринима\w+\b.{1,100}\b(?:отсчитыва\w+|выда[её]т|да[её]т)\b", re.I | re.S)
+PAID_COIN = re.compile(
+    r"\b(?:" + "|".join((
+        verb("отда", "отдава"), verb("переда", "передава"),
+        verb("плат", "плач", "заплат", "заплач"), verb("уплат", "уплач"),
+        verb("меня", "поменя", "разменива", "разменя", "обменива", "обменя"),
+    )) + r")\b[^.;!?]{0,90}", re.I
+)
+EXCHANGE_DONE = re.compile(
+    r"(?:обмен|размен)\s+(?:состоялся|заверш[её]н|выполнен)|\b" + verb("разменя") + r"\b|"
+    r"\b" + verb("принима", "прин") + r"\b.{1,100}\b(?:" + verb("отсчитыва", "выда", "да") + r")\b",
+    re.I | re.S,
+)
 
 
 def wallet(state):
@@ -63,12 +89,9 @@ def item_words(value):
 
 
 def same_item(left, right):
-    def forms(value):
-        words = item_key(value).split()
-        return [re.sub(r'(?<=\w{4})(?:ого|ому|ыми|ими|ых|их|ый|ий|ая|ое)$', '', word)
-                for word in words[:-1]] + words[-1:]
-
-    left_words, right_words = forms(left), forms(right)
+    """Один и тот же предмет в разных формах: «чёрной рукоятью» и «чёрная рукоять»."""
+    left_words = [word_stem(word) for word in item_key(left).split()]
+    right_words = [word_stem(word) for word in item_key(right).split()]
     return bool(left_words) and left_words == right_words
 
 
@@ -82,26 +105,37 @@ def trade_matches(entries, name, *, label, identifier):
         if matches:
             return matches
 
-    def stem(value):
-        return [re.sub(r'(?<=[а-я]{3})(?:ыми|ими|ого|его|ому|ему|ами|ями|ей|ов|ый|ий|ая|яя|ое|ее|ые|ие|ую|юю|ом|ем|ой|ых|их|ам|ям|ах|ях|[аеиоуыюяь])$', '', word)
-                for word in item_key(value).split()]
-
-    words = stem(name)
-    return [entry for entry in entries if words and words == stem(label(entry))]
+    words = [word_stem(word) for word in item_key(name).split()]
+    return [entry for entry in entries
+            if words and words == [word_stem(word) for word in item_key(label(entry)).split()]]
 
 
 def mentions_item(name, evidence):
-    words = re.findall(r'\w{3,}', item_key(name))
-    return bool(words) and all(re.search(r'\b' + re.escape(word[:max(3, len(word)-2)]) + r'\w*\b',
-                                         item_words(evidence)) for word in words)
+    """Назван ли предмет — в любой форме: «два пайка», «пяти пайков», «овечек»."""
+    words = re.findall(r"\w{3,}", item_key(name))
+    if not words:
+        return False
+    text = item_words(evidence)
+    if all(re.search(r"\b" + re.escape(word[:max(3, len(word) - 2)]) + r"\w*\b", text)
+           for word in words):
+        return True
+    text_stems = stems(text)
+    return all(word_stem(word) in text_stems for word in words)
 
 
 RECEIVE = re.compile(
-    r"\b(?:\u043f\u043e\u043b\u0443\u0447\u0430\w+|\u0431\u0435\u0440[\u0435\u0451]\u0448\u044c|\u0431\u0435\u0440\u0443\b|\u0437\u0430\u0431\u0438\u0440\u0430\w+|\u043d\u0430\u0445\u043e\u0434\u0438\u0448\u044c|\u043d\u0430\u0445\u043e\u0434\u0438\u0442|"
-    r"\u043d\u0430\u0433\u0440\u0430\u0436\u0434\u0430\w+|\u043d\u0430\u0433\u0440\u0430\u0434\u0430|\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u044e|\u043b[\u0430\u0438]?)|\u0432\u0440\u0443\u0447\u0430\w+|"
-    r"\u043f\u0440\u043e\u0442\u044f\u0433\u0438\u0432\u0430\w+|\u043f\u043e\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u043b|\u0440\u0438\u043b\w*)|\u043f\u0435\u0440\u0435\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u043b[\u0430\u0438]?)|"
-    r"\u043e\u0442\u0441\u0447\u0438\u0442\u044b\u0432\u0430\w+|\u0432\u044b\u0441\u044b\u043f\u0430\w+|\u043f\u043b\u0430\u0442\u0438\u0442|\u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\w+|"
-    r"\u043f\u0440\u0435\u043f\u043e\u0434\u043d\u043e\u0441\w+|\u0432\u0440\u0443\u0447\u0438\u043b\w+)\b", re.I)
+    r"\b(?:" + "|".join((
+        verb("получа", "получ"),
+        # «Берёт» — это уже не тебе: 3-е лицо в экономике не передача.
+        r"беру|бер[её]шь|бер[её]м|бер[её]те|бери|берите",
+        verb("забира", "забер", "забра"),
+        verb("наход", "найд"), verb("награжда", "наград"), r"награда",
+        verb("да", "дава"), verb("вруч", "вруча"), verb("протягива", "протян"),
+        verb("пода", "подар"), verb("переда", "передава"), verb("отда", "отдава"), verb("отсчитыва"),
+        verb("высыпа", "высып"), verb("плат", "плач"), verb("возвраща", "возврат", "верн"),
+        verb("преподнос"),
+    )) + r")\b", re.I
+)
 POSSESSION = re.compile(
     r"\b(?:\u0443 \u0442\u0435\u0431\u044f|\u0443 \u0432\u0430\u0441|\u0432 \u0442\u0432\u043e\u0438\u0445 \u0440\u0443\u043a\u0430\u0445|\u0432 \u0442\u0432\u043e\u0435\u0439 \u0440\u0443\u043a\u0435|"
     r"\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0439|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u044f|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0451|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0438)\b", re.I)
@@ -151,7 +185,18 @@ def coin_change_grounded(coin, before, after, reply, evidence=None):
             return True
     return False
 
-
+TRADE_WORDS = re.compile(
+    r"сто[ия]|цен|прода|куп|отда|покупа|предлага|(?:за|по)\s|[—–:]|\b(?:" + "|".join((
+        verb("вруч", "вруча"), verb("протягива", "протян"), verb("принима", "прин"),
+        verb("получа", "получ"), verb("да", "дава"), verb("переда", "передава"),
+    )) + r")\b", re.I
+)
+TRADE_NEGATION = re.compile(
+    r"\bотказ\w*|\bесли\b|\bможе[тш]\w*|\bне\s+(?:" + "|".join((
+        verb("прода", "продава"), verb("куп", "купл", "покупа"), verb("отда", "отдава"),
+        verb("переда", "передава"), verb("вруч", "вруча"), verb("да", "дава"),
+    )) + r")\b", re.I
+)
 def trade_evidence(proposal, reply, *, quantity=1):
     if not grounded(proposal, reply): return False
     evidence=proposal['evidence'].casefold().replace('ё','е')
@@ -161,8 +206,8 @@ def trade_evidence(proposal, reply, *, quantity=1):
     # Цена может быть названа за штуку, а в прозе стоять общие деньги:
     # «берёт десять серебряных» при цене 5 за два кинжала.
     if price not in stated and not (quantity > 1 and price * quantity in stated): return False
-    if not re.search(r'сто[ия]|цен|прода|куп|отда|покуп|предлага|вручает|протягивает|принимает|получаешь|(?:за|по)\s|[—–:]', evidence): return False
-    if re.search(r'\b(?:не прода|не куп|не отда|отказ|если|може[тш])\w*',evidence): return False
+    if not TRADE_WORDS.search(evidence): return False
+    if TRADE_NEGATION.search(evidence): return False
     if quantity > 1 and quantity not in {stated_stock(evidence),
                                          stated_item_count(evidence, proposal.get('item'))}: return False
     return True
@@ -255,10 +300,14 @@ def stated_item_count(value, item):
     words = [word for word in item_key(item).split() if len(word) >= 3]
     if not words or not isinstance(value, str):
         return None
-    stem = re.escape(words[-1][:max(3, len(words[-1]) - 2)])
-    # Беглое е/ё/й в корне гуляет: «паёк» в прозе становится «пайком».
-    stem = stem.replace('е', '[еёй]')
-    match = re.search(rf'(?:^|[^\w])({COUNT})\s+(?:[\u0430-\u044f\u0451-]+\s+){{0,2}}?' + stem,
+    stem = word_stem(words[-1])
+    # Беглый гласный и мягкий знак гуляют по корню: «паёк» -> «пак», а в прозе
+    # «пайком»; «медальон» -> «медалон», а в прозе «медальонов». Поэтому перед
+    # последней согласной — [еёйо]?, а между любыми буквами основы — необязательный «ь».
+    letters = [re.escape(ch) for ch in stem]
+    letters[-1] = r"[еёйо]?" + letters[-1]
+    stem = "ь?".join(letters)
+    match = re.search(rf'(?:^|[^\w])({COUNT})\s+(?:[а-яё-]+\s+){{0,2}}?' + stem,
                       item_words(value), re.I)
     if not match:
         return None
@@ -558,8 +607,12 @@ def current_offers(state, *, include_sold_out=False, direction="buy"):
             and (not offer.get('seller_id') or (isinstance(offer.get('seller_id'),str) and offer['seller_id'] in local_sellers))][:20]
 
 
-BUYBACK = re.compile(r'\b(?:скупа\w*|выкупа\w*|выкуплю|выкупит|куплю у тебя|купит у тебя|'
-                     r'покупаю у тебя|покупает у тебя)\b', re.I)
+BUYBACK = re.compile(
+    r"\b(?:" + "|".join((
+        verb("скупа", "выкупа", "выкуп", "выкупл"),
+        "(?:" + verb("куп", "купл", "покупа") + r")\s+у\s+тебя",
+    )) + r")\b", re.I
+)
 BUYBACK_LIMIT = re.compile(rf'\bдо\s+({COUNT})\s*(?:шт\b|штук\w*|единиц\w*)', re.I)
 BUYBACK_QUOTE = re.compile(
     rf'(?:^|[«"„“]|[.:!?—–]\s+)(?P<quote>{BUYBACK.pattern}\s+'

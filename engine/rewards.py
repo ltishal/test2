@@ -196,8 +196,18 @@ def settle_rewards(merged, current, old_quests, *, outcomes, latest, achievement
     merged["quest_xp_paid_ids"] = sorted(paid_ids)
 
 
-LEVEL_THRESHOLDS = {2: 100, 3: 250, 4: 500, 5: 1000, 6: 2000,
-                   7: 3500, 8: 5500, 9: 8000, 10: 12000}
+# Кривая уровней: XP, с которого начинается уровень. Уровни 2–10 — как были
+# (контракт alpha 5.3.2). Дальше вместо ровного «+5000 за уровень» — растущая
+# ступень: 3200, 3600, ... 6800 (арифметическая прогрессия, +400 за ступень).
+# Сумма та же, что была у плоского хвоста: 50 000 XP на десять уровней, поэтому
+# 20-й уровень стоит там же — 62 000 XP, — а ступени больше не равны.
+LEVEL_THRESHOLDS = {
+    2: 100, 3: 250, 4: 500, 5: 1000, 6: 2000,
+    7: 3500, 8: 5500, 9: 8000, 10: 12000,
+    11: 15200, 12: 18800, 13: 22800, 14: 27200, 15: 32000,
+    16: 37200, 17: 42800, 18: 48800, 19: 55200, 20: 62000,
+}
+MAX_LEVEL = max(LEVEL_THRESHOLDS)
 
 
 def level_for_xp(xp):
@@ -205,14 +215,18 @@ def level_for_xp(xp):
     for target, threshold in LEVEL_THRESHOLDS.items():
         if xp >= threshold:
             level = target
-    if xp >= LEVEL_THRESHOLDS[10]:
-        level = 10 + (xp - LEVEL_THRESHOLDS[10]) // 5000
-    return min(20, level)
+    return level
 
 
 def xp_threshold_for_level(level):
+    """XP, с которого начинается следующий уровень.
+
+    На потолке (20) следующего уровня нет: xp_next — порог самого 20-го, и
+    полоса опыта на максимуме полная. Раньше здесь жило правило «+5000»,
+    которое на 20-м уровне отдавало 67 000 — порог несуществующего 21-го.
+    """
     if level <= 1:
         return LEVEL_THRESHOLDS[2]
-    if level <= 9:
+    if level < MAX_LEVEL:
         return LEVEL_THRESHOLDS[level + 1]
-    return 12000 + (level - 9) * 5000
+    return LEVEL_THRESHOLDS[MAX_LEVEL]

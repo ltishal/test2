@@ -55,6 +55,36 @@ def entity_zero_text(entity):
     """Что писать в status, когда хиты существа дошли до нуля."""
     return ENTITY_DEAD_TEXT if entity_terminal(entity) else ENTITY_DOWN_TEXT
 
+
+def write_zero_state(entity, *, lethal=False, status=None, life=None):
+    """Единственное место, где существо переходит в нулевое состояние хитов.
+
+    Раньше правило было записано в четырёх местах — apply_npc_damage, change_pool,
+    merge_entities и sync_life, — и фаззинг переходов показал, чем это кончается:
+    уничтоженное существо (life_state='destroyed') после следующего удара молча
+    становилось 'dead' — терминальность сохранялась, а её вид терялся. Теперь
+    переход один на всех, и терминальное состояние не понижается.
+
+      lethal=True            — смерть по правилам: dead (или уже записанное
+                               destroyed) и «погиб»;
+      иначе                  — defeated + «побеждён (0 HP)», кроме life=unconscious;
+      status='...'           — сохранить формулировку мастера вместо текста по умолчанию;
+      life='unconscious'     — существо без сознания, а не побеждено.
+
+    Возвращает тот же объект.
+    """
+    if type(entity.get("hp")) is int:
+        entity["hp"] = 0
+    terminal = entity_terminal(entity) or lethal or life in TERMINAL_LIFE
+    if terminal:
+        saved = entity.get("life_state") if entity.get("life_state") in TERMINAL_LIFE else life
+        entity["life_state"] = saved if saved in TERMINAL_LIFE else "dead"
+        entity["status"] = status or ENTITY_DEAD_TEXT
+    else:
+        entity["life_state"] = life if life in ("defeated", "unconscious") else "defeated"
+        entity["status"] = status or ENTITY_DOWN_TEXT
+    return entity
+
 DEATH_MODES = {
     SOFT: {
         "label": "Мягкий",

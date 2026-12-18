@@ -8,46 +8,92 @@ from copy import deepcopy
 from itertools import chain
 from uuid import uuid4
 
+from engine.morph import stems, verb, verb1, verb2, verb3, word_stem
 from engine.turn_protocol import grounded_event
 from engine.world import entry_roles, key, npc_title_and_name, records
 
 
 NPC_EVENTS = {
-    "receive_item": r"вруча\w*|вручил[аи]?|переда[её]т|передал[аи]?|отда[её]т|отдал[аи]?|протягива\w*|протянул[аи]?|получа\w*|получил[аи]?|вкладыва\w*|вложил[аи]?|клад[её]т|положил[аи]?|опускает|помещает",
-    "deliver_item": r"принима\w*|приня\w*|забира\w*|получи\w*|переда\w*|вруча\w*",
-    "present_item": r"сверя\w*|проверя\w*|осматрива\w*|подтвержда\w*|предъявля\w*",
-    "report": r"принима\w*|подтвержда\w*|выслушива\w*|докладыва\w*",
+    "receive_item": "|".join((
+        verb("вруч", "вруча"), verb("переда", "передава"), verb("отда", "отдава"),
+        verb("протягива", "протян"), verb("получа", "получ"), verb("да", "дава"),
+        verb("вкладыва", "влож"), verb("клад", "кла", "полож", "лож"),
+        verb("опуска"), verb("помеща"),
+    )),
+    "deliver_item": "|".join((
+        verb("принима", "приня", "прим"), verb("забира", "забер", "забра", "забир"),
+        verb("получа", "получ"), verb("переда", "передава"), verb("вруч", "вруча"),
+    )),
+    "present_item": "|".join((
+        verb("сверя", "свер"), verb("проверя", "провер"), verb("осматрива", "осмотр"),
+        verb("подтвержда", "подтверд"), verb("предъявля", "предъяв", "предъявл"),
+    )),
+    "report": "|".join((
+        verb("принима", "приня", "прим"), verb("подтвержда", "подтверд"),
+        verb("выслушива", "выслуша"), verb("докладыва", "долож"),
+    )),
 }
 EVENT_TYPES = {*NPC_EVENTS, "visit", "check_passed", "defeat"}
-UNCONFIRMED = re.compile(r"\b(?:если|возможно|якобы|мог\w*|уже)\b|\bне\s+(?:прин\w*|вруч\w*|перед\w*|провер\w*|подтверд\w*)", re.I)
-ACCEPT_INTENT = re.compile(r"\b(?:принимаю|соглашаюсь|берусь)\b", re.I)
+
+# Формы согласия — одни и на «принимаю», и на «не принимаю».
+# «Беру» — про меч, «берусь» — про поручение: возвратные формы отдельно.
+ACCEPT_FORMS = "|".join((
+    verb1("принима"), r"прим(?:у|ем)", r"принял(?:а|и)?",
+    verb1("соглаша"), r"соглашусь", r"согласимся", r"согласил(?:ся|ась|ись)",
+    r"соглас(?:ен|на|но|ны)", r"бер(?:усь|ёмся|емся|ёшься|ешься|ётся|ется|утся|ись|итесь)",
+    r"брал(?:ся|ась|ись)", r"взял(?:ся|ась|ись)",
+))
+UNCONFIRMED = re.compile(
+    r"\b(?:если|возможно|якобы|мог\w*|уже)\b|\bне\s+(?:" + ACCEPT_FORMS + "|" + "|".join((
+        verb("принима", "приня", "прим"), verb("вруч", "вруча"), verb("переда", "передава"),
+        verb("проверя", "провер"), verb("подтвержда", "подтвер"), verb("отда", "отдава"),
+        verb("получа", "получ"), verb("да", "дава"),
+    )) + r")\b",
+    re.I,
+)
+ACCEPT_INTENT = re.compile(r"\b(?:" + ACCEPT_FORMS + r")\b", re.I)
 IN_HAND = r"(?:в|на) (?:(?:твою|вашу|раскрытую|протянутую|открытую) ){0,2}(?:руку|ладонь|руки)"
 HAND_DESTINATION = r"(?:тебе|вам|" + IN_HAND + r")"
-PUT_ITEM = r"(?:клад[её]т|положил[аи]?|опускает|помещает)"
+PUT_ITEM = "|".join((
+    verb("кла", "клад"), verb("полож"), verb("опуска"), verb("помеща"),
+))
 RECEIPT_ACTION = re.compile(r"\b(?:" + NPC_EVENTS["receive_item"] + r")\b(.*)", re.I)
 TRANSFER_SUBJECT = re.compile(
     r"^[\s*—–-]*(?P<actor>[^:«»,]{1,65}?)\s+"
-    r"(?:кивает|отвечает|подтверждает|говорит|наклоняется|бер[её]т|снимает|"
+    r"(?:" + "|".join((
+        verb3("кива"), verb3("отвеча"), verb3("подтвержда", "подтвер"), verb3("говор"),
+        verb3("наклоня"), verb3("бер", "бра"), verb3("снима", "сня"),
+    )) + "|"
     + NPC_EVENTS["receive_item"] + "|" + NPC_EVENTS["deliver_item"] + "|"
     + NPC_EVENTS["present_item"] + r")\b", re.I,
 )
 TRANSFER_SPEAKER = re.compile(
-    r"[—–]\s*(?:отвечает|подтверждает|говорит)\s+(?P<actor>[^,:«»]{1,65}?)(?=\s+и\b|$)", re.I,
+    r"[—–]\s*(?:" + "|".join((
+        verb3("отвеча"), verb3("подтвержда", "подтвер"), verb3("говор"),
+    )) + r")\s+(?P<actor>[^,:«»]{1,65}?)(?=\s+и\b|$)", re.I,
 )
 TRANSFER_INTRODUCTION = re.compile(
-    r"\b(?:тебя|вас)\s+встреча(?:ет|ют)\s+(?P<actor>[^,:«»]{1,65})$", re.I,
+    r"\b(?:тебя|вас)\s+" + verb3("встреча") + r"\s+(?P<actor>[^,:«»]{1,65})$", re.I,
 )
 TRANSFER_PRONOUN = re.compile(r"^[\s*—–-]*(?:он|она)\b", re.I)
-TAKES_ITEM = re.compile(r"\b(?:принимает|принял[аи]?|забирает|получает)\b", re.I)
+TAKES_ITEM = re.compile(
+    r"\b(?:" + "|".join((
+        verb3("принима", "приня", "прим"), verb3("забира", "забер", "забра", "забир"),
+        verb3("получа", "получ"),
+    )) + r")\b", re.I,
+)
 TRANSFER_EVENTS = {"receive_item", "deliver_item", "present_item"}
 ACCEPT_CONFIRMATION = re.compile(
-    r"\b(?:поручение|задание|квест)\b[^.!?;\n]{0,130}\bпринят(?:о)?\b|"
+    r"\b(?:поручение|задание|квест)\b[^.!?;\n]{0,130}\bпринят(?:о|ы)?\b|"
     r"\b(?:подтвержда\w*|принима\w*)\s+(?:тво[её]\s+)?согласие\b|\bдоговорились\b|"
     r"\b(?:поручение|задание|квест)\s+за\s+(?:вами|тобой)\b", re.I,
 )
 QUEST_COMPLETION = re.compile(
-    r"\b(?:(?:квест|поручение|задание)\b(?:\s+[«\"][^»\"\n]{1,80}[»\"])?\s+"
-    r"(?:(?:уже|ещ[её]|пока|полностью|успешно|не)\s+)*(?:закрыт[оа]?|заверш[её]н[оа]?|выполнен[оа]?|сдан[оа]?)"
+    r"\b(?:(?:квест\w*|поручени\w*|задани\w*)\b(?:\s+[«\"][^»\"\n]{1,80}[»\"])?\s+"
+    r"(?:(?:уже|ещ[её]|пока|полностью|успешно|не)\s+)*"
+    r"(?:закрыт(?:о|а|ы)?|заверш[её]н(?:о|а|ы)?|выполнен(?:о|а|ы)?|сдан(?:о|а|ы)?)"
+    r"|(?:выполнил|выполнила|закрыл|закрыла|сдал|сдала|завершил|завершила)\s+"
+    r"(?:этот\s+|сво[её]\s+)?(?:квест\w*|поручени\w*|задани\w*)\b"
     r"|(?:все\s+)?(?:\d+|два|три|четыре)\s+этапа\s+выполнены)\b", re.I,
 )
 
@@ -89,14 +135,9 @@ def active_quest_items(quests):
 
 
 def _mentioned(label, evidence):
-    words = re.findall(r"[а-яa-z]{3,}", key(label))
-    content = evidence.casefold().replace("ё", "е")
-    stems = [re.sub(r"(?<=\w{4})(?:ая|яя|ую|юю|ой|ей|ого|его|ому|ему|ый|ий|ое|ее)$", "", word)
-             for word in words]
-    return bool(words) and all(re.search(
-        r"\b" + re.escape(stem[:-1] if stem == word and len(word) > 3 else stem) + r"[а-яa-z]{0,4}\b",
-        content,
-    ) for word, stem in zip(words, stems))
+    """Названо ли слово из названия — в любой форме: «овца», «овцу», «овец» — одна основа."""
+    words = [word_stem(word) for word in re.findall(r"[а-яёa-z]{3,}", key(label))]
+    return bool(words) and all(word in stems(evidence) for word in words)
 
 
 def _item_mentioned(name, evidence, managed):
@@ -110,11 +151,16 @@ def _item_mentioned(name, evidence, managed):
 
 
 STORY_INTENT = {
-    "receive_item": r"принимаю|беру|забираю|получаю|протягиваю|прошу",
-    "deliver_item": r"передаю|вручаю|отдаю|доставляю",
-    "present_item": r"показываю|предъявляю|сдаю",
-    "report": r"докладываю|рассказываю|сообщаю|отчитываюсь",
+    "receive_item": "|".join((verb1("принима", "бер", "бра", "забира", "получа", "протягива"),
+                              r"прошу", r"возьм(?:у|ём|ем)")),
+    "deliver_item": "|".join((verb1("переда", "вруч", "вруча", "отда", "отдава"), verb1("доставля"))),
+    "present_item": "|".join((verb1("показыва", "покаж"), verb1("предъявля", "предъяв", "предъявл"),
+                              r"сдаю|сдам|сдаём")),
+    "report": "|".join((verb1("докладыва", "долож"), verb1("рассказыва", "расскаж"),
+                        verb1("сообща", "сообщ"), verb1("отчитыва", "отчита"))),
 }
+# «Передаёшь/вручаешь/отдаёшь» — герой отдаёт сам; третье лицо здесь не годится.
+HERO_GIVES = "|".join((verb2("переда"), verb2("вруч", "вруча"), verb2("отда", "отдава")))
 
 
 def _received_in_story(clause, hero_name):
@@ -149,7 +195,8 @@ def _story_matches(condition, stage_text, action, clause, hero_name, managed):
     if kind == "receive_item" and not _received_in_story(clause, hero_name):
         return False
     if kind == "deliver_item" and not re.search(
-            r"\b(?:принима\w*|приня\w*|забира\w*|получи\w*|переда[её]шь|вручаешь)\b", clause, re.I):
+            r"\b(?:" + verb("принима", "приня", "прим", "забира", "забер", "забра", "забир",
+                             "получа", "получ") + "|" + HERO_GIVES + r")\b", clause, re.I):
         return False
     return _item_mentioned(condition["item"], action, managed)
 
@@ -309,7 +356,7 @@ def reconcile_quest_transfers(reply, state, action):
                 possession = re.search(r"\bу\s+(?:тебя|вас)\b", clause, re.I)
                 label = "Получение"
             else:
-                handoff = TAKES_ITEM.search(clause) or re.search(r"\b(?:переда[её]шь|вручаешь)\b", clause, re.I)
+                handoff = TAKES_ITEM.search(clause) or re.search(r"\b(?:" + HERO_GIVES + r")\b", clause, re.I)
                 possession = re.search(r"\b(?:уже|теперь)\s+у\s+(?:не[её]|него|них)\b", clause, re.I)
                 label = "Передача"
             if (handoff or possession) and _item_mentioned(name, clause, managed) and not re.search(
@@ -401,7 +448,7 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
     offered = [quest for quest in quests.values() if quest["status"] == "offered"
                and quest["id"] in previous_ids and _mentioned(quest["name"], action)]
     explicit_accept = ACCEPT_INTENT.search(action) and not re.search(
-        r"\b(?:если|возможно|не\s+(?:принимаю|соглашаюсь|берусь))\b", action, re.I)
+        r"\b(?:если|возможно)\b|\bне\s+(?:" + ACCEPT_FORMS + r")\b", action, re.I)
     if explicit_accept and len(offered) == 1:
         quest = offered[0]
         condition = quest["stages"][0]["condition"]
@@ -449,7 +496,7 @@ def apply_quest_events(state, previous_inventory, proposals, action, reply, resu
                 if (index and event_type == "deliver_item"
                         and not _item_mentioned(condition["item"], clause, managed)
                         and _item_mentioned(condition["item"], previous_clause, managed)
-                        and re.match(r"^[«*]*\s*(?:ты\s+)?(?:переда[её]шь|вручаешь)\s+(?:е[её]|его)\b", clause, re.I)):
+                        and re.match(r"^[«*]*\s*(?:ты\s+)?(?:" + HERO_GIVES + r")\s+(?:е[её]|его)\b", clause, re.I)):
                     evidence = reply[spans[index - 1].start():spans[index].end()].strip()
                 participant = _participant(state, condition, story_proposal, actor, locations, stage["text"])
                 if (index and event_type == "receive_item" and participant

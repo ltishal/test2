@@ -2,19 +2,28 @@
 
 The numbers below are the game's balance contract, written out explicitly so that a
 silent change to LEVEL_THRESHOLDS fails here instead of reaching players.
+
+Alpha 6.3.4 changed the curve on purpose, and the contract was moved with it:
+levels 2-10 are untouched; above 10 the flat "+5000 per level" (ten equal steps)
+became a growing step (3200, 3600, ... 6800, +400 each). The sum is the same
+50 000 XP, so level 20 is still reached at 62 000 XP. At the ceiling xp_next now
+equals the threshold of level 20 itself (62 000) instead of 67 000, the start of
+a level 21 that does not exist — the XP bar is full at level 20.
 """
 import unittest
 
-from engine.rewards import LEVEL_THRESHOLDS, level_for_xp, xp_threshold_for_level
+from engine.rewards import MAX_LEVEL, LEVEL_THRESHOLDS, level_for_xp, xp_threshold_for_level
 
 # XP at which each level begins.
 EXPECTED_THRESHOLDS = {2: 100, 3: 250, 4: 500, 5: 1000, 6: 2000,
-                       7: 3500, 8: 5500, 9: 8000, 10: 12000}
+                       7: 3500, 8: 5500, 9: 8000, 10: 12000,
+                       11: 15200, 12: 18800, 13: 22800, 14: 27200, 15: 32000,
+                       16: 37200, 17: 42800, 18: 48800, 19: 55200, 20: 62000}
 
-# XP at which the level above begins, from 11 upward (+5000 per level).
+# XP at which the level above begins.
 EXPECTED_NEXT = {1: 100, 2: 250, 3: 500, 4: 1000, 5: 2000, 6: 3500, 7: 5500,
-                 8: 8000, 9: 12000, 10: 17000, 11: 22000, 12: 27000, 13: 32000,
-                 14: 37000, 15: 42000, 16: 47000, 17: 52000, 18: 57000, 19: 62000}
+                 8: 8000, 9: 12000, 10: 15200, 11: 18800, 12: 22800, 13: 27200,
+                 14: 32000, 15: 37200, 16: 42800, 17: 48800, 18: 55200, 19: 62000}
 
 
 class LevelCurveTest(unittest.TestCase):
@@ -60,6 +69,31 @@ class LevelCurveTest(unittest.TestCase):
     def test_level_one_reports_the_first_threshold(self):
         self.assertEqual(xp_threshold_for_level(1), 100)
         self.assertEqual(xp_threshold_for_level(0), 100)
+
+    def test_steps_above_ten_grow(self):
+        """Было десять ровных ступеней по 5000; теперь каждая следующая больше."""
+        steps = [LEVEL_THRESHOLDS[level] - LEVEL_THRESHOLDS[level - 1] for level in range(11, 21)]
+        self.assertEqual(steps, [3200, 3600, 4000, 4400, 4800, 5200, 5600, 6000, 6400, 6800])
+        self.assertEqual(steps, sorted(steps))
+        self.assertEqual(len(set(steps)), len(steps), "ступени не должны быть равны")
+
+    def test_the_tail_still_sums_to_fifty_thousand(self):
+        """Потолок не уехал: 20-й уровень по-прежнему на 62 000 XP."""
+        self.assertEqual(LEVEL_THRESHOLDS[20], 62000)
+        self.assertEqual(LEVEL_THRESHOLDS[20] - LEVEL_THRESHOLDS[10], 50000)
+
+    def test_ceiling_reports_its_own_threshold(self):
+        """На 20-м уровне xp_next — порог самого 20-го, а не несуществующего 21-го."""
+        self.assertEqual(xp_threshold_for_level(MAX_LEVEL), LEVEL_THRESHOLDS[20])
+        self.assertEqual(xp_threshold_for_level(MAX_LEVEL), 62000)
+        self.assertEqual(xp_threshold_for_level(MAX_LEVEL + 5), 62000)
+
+    def test_xp_bar_is_full_at_the_ceiling(self):
+        """state['xp'] / state['xp_next'] на 20-м уровне — 100%."""
+        xp = LEVEL_THRESHOLDS[20]
+        self.assertEqual(level_for_xp(xp), MAX_LEVEL)
+        self.assertEqual(xp, xp_threshold_for_level(level_for_xp(xp)))
+        self.assertEqual(MAX_LEVEL, 20)
 
 
 if __name__ == '__main__':

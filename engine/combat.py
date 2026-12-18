@@ -7,7 +7,8 @@ from campaign import ROLL_COMMAND, ability_key, apply_ability_event, creature_di
 from engine.effects import change_pool, effect_context, check_bonus, hero_incapacitated
 from engine.clock import advance_action
 from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, WEAPONS, ARMOR
-from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, records, text, is_present, life_state
+from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, migrate_legacy_peaceful, records, text, is_present, life_state
+from engine.crime import record_civilian_kill
 
 ELEMENTS = {"physical", "fire", "cold", "lightning", "thunder", "poison", "arcane", "radiant", "shadow"}
 STYLE = {"balanced", "aggressive", "defensive", "caster"}
@@ -531,6 +532,9 @@ def award_victory(state, target):
         xp = VICTORY_XP.get(threat if isinstance(threat, str) else "", VICTORY_XP["normal"])
         state["xp"] = bounded_int(state.get("xp"), 0, 2_000_000_000, 0) + xp
         target["combat_xp_paid"] = True
+        # Единая точка, где движок признаёт победу (и бой по /attack, и рассказ):
+        # если убит мирный — свидетели запоминают, репутация падает.
+        record_civilian_kill(state, target)
 
 
 def hero_ability(state, name):
@@ -723,6 +727,9 @@ def narrated_ranged_check(state, weapon, action, reply, proposal):
 def combat_turn(original, command, argument, roller=None):
     roller = roller or randint
     state = deepcopy(original)
+    # Старые сохранения: мирный NPC с классом normal из alpha ≤ 6.3.0 становится civilian
+    # до того, как считается бой, — иначе он и дальше умирает по 50 опыта за 21 HP.
+    migrate_legacy_peaceful(state.get("world_entities"))
     if hero_incapacitated(state): raise ValueError("Герой не может действовать из-за активного эффекта.")
     combat = combat_context(state)
     target_arg = argument

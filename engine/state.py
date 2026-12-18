@@ -45,7 +45,8 @@ from engine.turn_protocol import (KNOWN_FIELDS, SERVER_OWNED, evidence_ok,
                                   grounded_event, validate_delta)
 from engine.world import (
     DEAD_STATES, NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
-    default_threat, entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
+    default_threat, entity_names, entry_roles, is_present, key as world_key, life_state,
+    merge_entities, migrate_legacy_peaceful, npc_damage,
     restore_scene_people, sync_life, world_context,
 )
 
@@ -88,6 +89,9 @@ DEFAULT_STATE = {
     "weapon_in_hand": "", "restrained": False,
     "scene": {}, "facts": [],
     "level_history": [], "xp_event_ids": [], "quest_xp_awards": [], "level_pending": 0,
+    # Репутация героя, -100..100. Считает сервер (engine/crime.py) по свидетелям
+    # убийств мирных NPC; модель её не пишет — поле в SERVER_OWNED.
+    "reputation": 0,
     # Правило нуля хитов. Влияет только на переход при hp 0.
     "death_mode": "standard"
 }
@@ -95,7 +99,8 @@ DEFAULT_STATE = {
 # Основные поля листа и краткие условия текущих квестов для мастера.
 STATE_FIELDS = ("name", "race", "class", "background", "level", "xp", "xp_next",
                 "hp", "max_hp", "gold", "silver", "copper", "stats", "conditions", "position",
-                "cover", "weapon_in_hand", "armor_equipped", "restrained", "mana", "max_mana")
+                "cover", "weapon_in_hand", "armor_equipped", "restrained", "mana", "max_mana",
+                "reputation")
 STATE_NOTE = ("[ЛИСТ ПОСЛЕ ПРЕДЫДУЩЕГО ОТВЕТА МАСТЕРА. "
               "Текущий ход игрока ещё не учтён. Используй числа отсюда.]\n")
 
@@ -563,6 +568,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     current = dict(DEFAULT_STATE)
     if isinstance(current_state, dict):
         current.update(deepcopy(current_state))
+    # Старые сохранения: мирный NPC с классом normal из alpha ≤ 6.3.0 — в civilian.
+    migrate_legacy_peaceful(current.get("world_entities"))
     if (len(messages) >= 2 and messages[-2].get("role") == "user"
             and messages[-2].get("content") == CANCEL_CHECK_COMMAND
             and messages[-1].get("content") == CANCEL_CHECK_REPLY):

@@ -34,6 +34,8 @@ APPLICABLE_FIELDS = KNOWN_FIELDS - IGNORED
 SERVER_OWNED = {
     'down', 'death_mode', 'deaths', 'rewinds', 'death_choice', 'checkpoint',
     'finished', 'fallen', 'character_setup_pending', 'last_state_event_id',
+    # Репутацию считает engine/crime.py по свидетелям; мастер её не двигает.
+    'reputation',
 }
 
 

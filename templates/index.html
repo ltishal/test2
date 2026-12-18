@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
+<meta name="robots" content="noindex, nofollow, noarchive">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1a1614">
@@ -378,6 +379,8 @@
   .save-row .save-name:hover { color: var(--accent-gold); }
   .save-row .save-meta { font-size: 11px; color: var(--text-secondary); margin-top: 2px; }
   .save-row .note-action-btn { flex-shrink: 0; }
+  /* Строка партии: кнопка выбора занимает место, 🗑 стоит рядом, как у именованных сохранений. */
+  .save-row .party-choice { flex: 1; min-width: 0; text-align: left; white-space: normal; font-size: 13px; width: auto; }
   .save-note {
     font-size: 12px; color: var(--accent-gold);
     background: var(--bg-deep); border: 1px solid var(--border-subtle);
@@ -566,7 +569,7 @@ function resetSession() {
 
 const EMPTY_STATE = {
   name:"Пустой", race:"", class:"", background:"",
-  level:1, xp:0, xp_next:100,
+  level:1, xp:0, xp_next:100, reputation:0,
   hp:10, max_hp:10, gold:0, silver:0, copper:0,
   stats:{str:10,dex:10,con:10,int:10,wis:10,cha:10},
   proficiencies:[], skills:[], abilities:[],
@@ -1960,6 +1963,7 @@ async function doSheet() {
     ${state.background ? `<div class="kv"><span class="k">Предыстория</span><span class="v">${esc(state.background)}</span></div>` : ''}
     <div class="kv"><span class="k">Уровень</span><span class="v">${state.level}${state.level_pending ? ` · повышение доступно (${state.level_pending})` : ''}</span></div>
     <div class="kv"><span class="k">Опыт</span><span class="v">${state.xp} / ${state.xp_next}</span></div>
+    ${typeof state.reputation === 'number' && state.reputation !== 0 ? `<div class="kv"><span class="k">Репутация</span><span class="v">${state.reputation}</span></div>` : ''}
     <div class="kv"><span class="k">Здоровье</span><span class="v">${state.hp} / ${state.max_hp}</span></div>
     <div class="kv" style="align-items:flex-start"><span class="k">Смерть</span><span class="v" style="text-align:right">
       <select id="deathModeSelect" onchange="setDeathMode(this.value)" style="background:var(--bg-secondary,#1a1a1a);color:inherit;border:1px solid #444;border-radius:6px;padding:4px 6px;font-size:12px">
@@ -2430,9 +2434,12 @@ function savesModal() {
         </div>`).join('') : '<div class="tag empty">нет сохранений</div>';
 
       const partyRows = parties.map(p => `
-        <button type="button" class="btn party-choice" data-party="${esc(p.id)}">
-          ${esc(p.name)}${p.location ? ' · ' + esc(p.location) : ''} · ${esc(fmtTime(p.updated_at))}
-        </button>`).join('');
+        <div class="save-row">
+          <button type="button" class="btn party-choice" data-party="${esc(p.id)}">
+            ${esc(p.name)}${p.location ? ' · ' + esc(p.location) : ''} · ${esc(fmtTime(p.updated_at))}
+          </button>
+          <button class="note-action-btn" data-party-delete="${esc(p.id)}" data-party-name="${esc(p.name)}" title="Удалить партию">🗑</button>
+        </div>`).join('');
       modalContent.innerHTML = `
         <h3>📂 Сохранения</h3>
         ${note ? `<div class="save-note">${esc(note)}</div>` : ''}
@@ -2445,6 +2452,27 @@ function savesModal() {
 
       modalContent.querySelectorAll('.party-choice').forEach(button => {
         button.onclick = () => finish({id: button.dataset.party});
+      });
+      modalContent.querySelectorAll('[data-party-delete]').forEach(btn => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const id = btn.dataset.partyDelete;
+          const nm = btn.dataset.partyName || 'Новая партия';
+          if (!confirm(`Удалить партию «${nm}»?\n\nХоды и состояние будут потеряны безвозвратно.`)) return;
+          try {
+            const r = await fetch('/api/parties/' + encodeURIComponent(id), {method: 'DELETE'});
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+            note = `Партия удалена: «${nm}»`;
+            if (partyRef && partyRef.id === id) {
+              // Удалена партия, открытая в этой вкладке: отвязываем сессию, иначе
+              // следующий ход молча воссоздаст её под новым номером.
+              partyRef = null; draftTurn = null; persist();
+              note += ' Текущая игра осталась в браузере — новый ход заведёт новое автосохранение.';
+            }
+          } catch (err) { note = 'Не удалось удалить партию: ' + err.message; }
+          await refresh();
+        };
       });
       modalContent.querySelectorAll('.save-name').forEach(el => {
         el.onclick = () => finish(el.dataset.name);

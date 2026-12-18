@@ -97,6 +97,29 @@ class MutateTest(unittest.TestCase):
         self.assertIn("from engine.death import entity_terminal", mutated)
         self.assertIn("lambda *_a, **_k: False", mutated)
 
+    def test_candidates_find_evidence_ok_for_inv6(self):
+        diff = ("--- a/engine/constructor.py\n+++ b/engine/constructor.py\n@@ -1,3 +1,3 @@\n"
+                "+        if not evidence_ok(evidence, reply):\n"
+                "+            continue\n")
+        self.assertEqual(mutate.candidates(diff), [("engine/constructor.py", "evidence_ok")])
+        self.assertEqual(mutate.invariant_tokens("INV-6"), ("evidence_ok",))
+
+    def test_evidence_ok_is_mutated_to_always_true(self):
+        source = ("def apply_blueprints(state, proposals, reply):\n"
+                  "    if not evidence_ok(evidence, reply):\n"
+                  "        continue\n")
+        mutated, count = mutate.mutate_source(source, "evidence_ok")
+        self.assertEqual(count, 1)
+        self.assertIn("if not (lambda *_a, **_k: True)(evidence, reply):", mutated)
+        self.assertIn("def apply_blueprints", mutated)
+
+    def test_definition_of_evidence_ok_is_not_mutated(self):
+        source = ("def evidence_ok(evidence, source, *, min_words=3):\n"
+                  "    return evidence in source\n")
+        mutated, count = mutate.mutate_source(source, "evidence_ok")
+        self.assertEqual(count, 0)
+        self.assertEqual(mutated, source)
+
     def test_terminal_life_definition_is_kept(self):
         source = ('TERMINAL_LIFE = ("dead", "destroyed")\n'
                   "def f(e):\n"

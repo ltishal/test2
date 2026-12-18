@@ -5,7 +5,8 @@ from copy import deepcopy
 from uuid import uuid4
 
 from engine.turn_protocol import evidence_ok
-from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE, entity_terminal
+from engine.death import (ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE,
+                          entity_terminal, write_zero_state)
 
 KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
 # Relative power within the world's fiction, not scaled to the player's level.
@@ -77,9 +78,14 @@ def is_present(entity):
 
 
 def sync_life(entity):
+    """Привести запись к нулевому состоянию через единого писателя."""
     if entity.get('kind') in ('npc','creature'):
-        entity['life_state']=life_state(entity)
-        if entity['life_state']!='alive' and type(entity.get('hp')) is int: entity['hp']=0
+        state = life_state(entity)
+        if state == 'alive':
+            entity['life_state'] = state
+        else:
+            write_zero_state(entity, lethal=state in TERMINAL_LIFE, life=state,
+                             status=entity.get('status') or None)
     return entity
 
 def combat_ready(entity, threat):
@@ -102,6 +108,73 @@ def hostile(entity):
     return bool(entity.get("encounter_position") or re.match(
         r"^(?:hostile|враждеб|напада|атакует)", key(entity.get("status"))
     ))
+
+
+# Старые сохранения (alpha ≤ 6.3.0): мирному NPC движок сам ставил threat normal и
+# числа из строки normal. Записей в сейве две: без профиля и с нетронутым профилем normal.
+LEGACY_NORMAL_HP = sum(THREAT_HP['normal']) // 2        # 21
+CIVILIAN_HP = sum(THREAT_HP['civilian']) // 2           # 8
+
+
+def legacy_peaceful_normal(entity):
+    """Мирный NPC из старого сохранения, которому движок проставил normal (до 6.3.1).
+
+    Признаки: npc, живой и на сцене, threat normal, не враждебен (тот же порог, что у
+    default_threat), есть HP (без HP движок ещё не считал его бойцом), оно не выше HP
+    строки normal по умолчанию (21), и либо профиля нет, либо он — нетронутая строка
+    normal: Защита 12, атака 3, 1d6+1, мана 8, стиль balanced, без сопротивлений и
+    умений. Класс, названный мастером (threat_source: master), и профиль со своим
+    содержимым — решение, а не наследие: не трогаем. Сбежавший — не мирный.
+    """
+    if not isinstance(entity, dict) or entity.get('kind') != 'npc':
+        return False
+    if entity.get('threat') != 'normal' or entity.get('threat_source') == 'master':
+        return False
+    if life_state(entity) != 'alive' or hostile(entity) or not is_present(entity):
+        return False
+    # Без HP движок существо ещё не считал бойцом (alpha 6.3.0): это не наследие.
+    hp, max_hp = entity.get('hp'), entity.get('max_hp')
+    if type(hp) is not int or hp < 0:
+        return False
+    if max_hp is not None and (type(max_hp) is not int or max_hp != LEGACY_NORMAL_HP):
+        return False
+    if hp > LEGACY_NORMAL_HP:
+        return False
+    stored = entity.get('combat_profile')
+    if isinstance(stored, dict):
+        from engine.combat import PROFILES
+        defense, attack, dice, mana = PROFILES['normal']
+        if (stored.get('defense') != defense or stored.get('attack') != attack
+                or stored.get('dice') != dice or stored.get('mana_pool') != mana
+                or stored.get('style', 'balanced') != 'balanced'
+                or stored.get('resistances') or stored.get('abilities')):
+            return False
+    return True
+
+
+def migrate_legacy_peaceful(entities):
+    """Старые сохранения: мирного NPC из класса normal переводит в civilian.
+
+    Меняет запись на месте, возвращает id переведённых. Идемпотентно: threat
+    становится civilian, и повторный вызов уже не находит записи. HP — из строки
+    civilian (8), но не больше, чем было: раненый остаётся раненым. Профиль —
+    строка civilian (Защита 10, атака 1, 1d4, мана 0).
+    """
+    if not isinstance(entities, list):
+        return []
+    from engine.combat import profile
+    changed = []
+    for entity in entities:
+        if not legacy_peaceful_normal(entity):
+            continue
+        hp = entity.get('hp') if type(entity.get('hp')) is int else LEGACY_NORMAL_HP
+        entity['threat'] = 'civilian'
+        entity['max_hp'] = CIVILIAN_HP
+        entity['hp'] = max(0, min(hp, CIVILIAN_HP))
+        if isinstance(entity.get('combat_profile'), dict):
+            entity['combat_profile'] = profile({'threat': 'civilian'})
+        changed.append(entity.get('id'))
+    return changed
 
 
 def default_threat(entity):
@@ -300,10 +373,15 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
                 # это решает урон числом. Иначе «больше не поднимается» убивает цель с 1 HP,
                 # а на следующем ходу мастер сам себе противоречит — «лежит, ещё жив».
                 if not hp_alive:
-                    entity['status'] = text(patch.get('status'),120)
-                    sync_life(entity)
+                    declared = text(patch.get('status'),120)
+                    write_zero_state(entity, lethal=key(declared) in DEAD_STATES,
+                                     life=life_state({**entity, 'status': declared}),
+                                     status=declared)
             elif prior != 'alive': entity['life_state']=prior
         combat_ready(entity, patch.get('threat'))
+        if isinstance(patch.get('threat'), str) and patch['threat'] in THREAT_HP:
+            # Класс назвал мастер — migrate_legacy_peaceful такую запись не трогает.
+            entity['threat_source'] = 'master'
         if (isinstance(patch.get('combat_profile'), dict) and type(entity.get('hp')) is int
                 and not isinstance(entity.get('combat_profile'), dict)):
             from engine.combat import profile
@@ -1012,12 +1090,18 @@ def apply_npc_damage(entities, outcome, *, lethal=False):
     """
     for e in entities:
         if outcome and e['id']==outcome['id']:
-            e['hp']=outcome['hp_after']
+            hp_after = outcome.get('hp_after')
+            if type(hp_after) is not int or hp_after < 0:
+                hp_after = 0
+            if type(e.get('max_hp')) is int:
+                hp_after = min(hp_after, e['max_hp'])
+            # Смерть необратима: терминальному существу хиты не возвращаются,
+            # сколько бы ни говорил outcome. Найдено фаззингом: труп с destroyed получал 36 хитов.
+            if entity_terminal(e):
+                hp_after = 0
+            e['hp']=hp_after
             if e['hp']==0:
-                if lethal or entity_terminal(e):
-                    e['life_state']='dead'; e['status']=ENTITY_DEAD_TEXT
-                else:
-                    e['life_state']='defeated'; e['status']=ENTITY_DOWN_TEXT
+                write_zero_state(e, lethal=lethal or entity_terminal(e))
     return entities
 
 
