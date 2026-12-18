@@ -1487,10 +1487,13 @@ async function callAI(pending) {
     draft.partyId ||= partyRef.id;
     draft.revision ??= partyRef.revision;
     persist();
+    const began = performance.now();
+    const resumed = Boolean(draft.reply);
+    let firstVisible = null;
     if (!draft.reply) {
       const res = await fetch('/api/chat', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({...partyPayload(), request_id: draft.requestId, action: draft.action})
+        body: JSON.stringify({...partyPayload(), request_id: draft.requestId, preview_v1: true, action: draft.action})
       });
       if (!res.ok) {
         const problem = await res.json().catch(() => ({}));
@@ -1500,13 +1503,37 @@ async function callAI(pending) {
       }
       const reader = res.body.getReader();
       const dec = new TextDecoder();
-      let full = '';
+      const framed = (res.headers.get('content-type') || '').includes('application/x-ndjson');
+      let full = '', rest = '', preview = '';
+      function consume(text) {
+        if (!framed) { full += text; return; }
+        rest += text;
+        const lines = rest.split('\n');
+        rest = lines.pop();
+        let changed = false;
+        for (const line of lines) {
+          const [kind, value] = JSON.parse(line);
+          if (kind === 'reply') full += value;
+          if (kind === 'preview') {
+            preview = value ? preview + value : '';
+            changed = true;
+          }
+        }
+        if (changed) {
+          const follow = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 100;
+          md.style.whiteSpace = 'pre-wrap';
+          if (preview && firstVisible === null) firstVisible = performance.now();
+          md.textContent = preview || 'Мастер уточняет ответ…';
+          if (follow) scrollBottom();
+        }
+      }
       while (true) {
         const {done, value} = await reader.read();
         if (done) break;
-        full += dec.decode(value, {stream: true});
+        consume(dec.decode(value, {stream: true}));
       }
-      full += dec.decode();
+      consume(dec.decode());
+      if (rest) throw new Error('Передача ответа оборвалась.');
       const failure = full.indexOf('[Ошибка API:');
       if (failure !== -1) throw new Error(full.slice(failure).trim());
       if (!full.endsWith(TURN_COMPLETE)) throw new Error('Ответ мастера оборвался.');
@@ -1516,8 +1543,11 @@ async function callAI(pending) {
       persist();
     }
     md.classList.remove('typing-indicator');
-    md.textContent = 'Проверяю результат хода…';
-    scrollBottom();
+    const received = performance.now();
+    const wasFollowing = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 100;
+    md.style.whiteSpace = 'pre-wrap';
+    md.textContent = draft.reply.content + '\n\nПроверяю результат хода…';
+    if (wasFollowing) scrollBottom();
     const oldLevel = Number(state?.level || 1);
     const snapshot = await partyRequest('/api/state', {...partyPayload(), request_id: draft.requestId});
     useParty(snapshot);
@@ -1526,6 +1556,16 @@ async function callAI(pending) {
     const final = messages.at(-1);
     const speakers = chatEl.querySelectorAll('.speak-btn');
     const speaker = speakers[speakers.length - 1];
+    if (!resumed) {
+      const seconds = ms => (ms / 1000).toFixed(1).replace('.', ',') + ' с';
+      const timing = document.createElement('div');
+      timing.style.cssText = 'font-size:12px;color:var(--text-secondary);text-align:right;padding:3px 10px';
+      timing.textContent = 'До текста ' + seconds((firstVisible ?? received) - began)
+        + ' · Ответ целиком ' + seconds(received - began)
+        + ' · Проверка хода ' + seconds(performance.now() - received);
+      chatEl.appendChild(timing);
+      if (wasFollowing) scrollBottom();
+    }
     if (Number(state.level || 1) > oldLevel) {
       addMsg('system', '🎉 Доступно повышение уровня: ' + state.level + '. Обсуди улучшение с мастером.');
     }
