@@ -1,0 +1,25 @@
+{
+  "world_entities": [
+    {
+      "id": "y1",
+      "name": "Йорен",
+      "kind": "npc",
+      "location": "Опушка леса у поселения",
+      "role": "путник",
+      "hp": 4,
+      "max_hp": 12,
+      "life_state": "alive",
+      "status": "в бою",
+      "description": "Путник с маленькой тележкой и фонарём."
+    }
+  ],
+  "__result__": {
+    "check": {
+      "kind": "damage",
+      "world_target_id": "y1",
+      "target": "Йорен",
+      "effect": ""
+    },
+    "total": 6
+  }
+}

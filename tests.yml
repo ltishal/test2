@@ -1,0 +1,44 @@
+# Все тесты на каждый push и pull_request. Офлайн, без ключей и секретов.
+#
+# Раньше тесты не проверял никто, кроме локального запуска (alpha 6.1.0 обещал
+# tests.yml, но в дереве его не было). Здесь два шага: полный набор тестов и
+# сплошной аудит инвариантов по коду движка.
+
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Забрать код
+        uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          pip install -q -r requirements.txt pytest pyyaml
+
+      - name: Тесты
+        run: python -m pytest -q
+
+      - name: Инварианты — сплошной аудит
+        run: python -m tools.agent.invariants --paths engine app.py campaign.py

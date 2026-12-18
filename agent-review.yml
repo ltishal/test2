@@ -1,0 +1,109 @@
+# Агент-ревьюер инвариантов на pull_request, меняющем движок.
+#
+# Что делает (как обещал tools/agent/README.md с alpha 6.0.0, но в дереве файла
+# не было до 6.3.6):
+#   1. ставит зависимости;
+#   2. снимает git diff PR с базой (engine/, campaign.py, app.py);
+#   3. гоняет tools.agent.run: скан инвариантов, мутации по всему каталогу tests
+#      (не по одному жёстко прописанному файлу), отчёт report.json;
+#   4. кладёт report.json в артефакты и печатает отчёт в шапку задачи (Step Summary);
+#   5. падает, если агент нашёл подтверждённое (код возврата 1) или сломался (2).
+#
+# ANTHROPIC_API_KEY берётся из секретов репозитория (Settings -> Secrets and
+# variables -> Actions). Без секрета переменная пустая: run.py сам пропускает
+# LLM-разбор, детерминированная часть (сканер, мутации) всё равно идёт.
+
+name: agent-review
+
+on:
+  pull_request:
+    paths:
+      - "engine/**"
+      - "campaign.py"
+      - "app.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  agent-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Забрать код
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          pip install -q -r requirements.txt pytest
+
+      - name: Дифф с базой PR
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --quiet origin "$BASE_SHA" || true
+          git diff --no-color --unified=3 "$BASE_SHA"...HEAD -- engine campaign.py app.py > pr.diff
+          wc -l pr.diff
+          test -s pr.diff
+
+      - name: Агент — скан, мутации, отчёт
+        id: agent
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set +e
+          python -m tools.agent.run --diff pr.diff --tests tests --out report.json > agent-report.md
+          code=$?
+          cat agent-report.md
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Отчёт в шапку задачи
+        if: always()
+        run: |
+          if [ -f agent-report.md ]; then
+            cat agent-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Агент не дошёл до отчёта — смотрите лог шага «Агент»." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Отчёт в артефакты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-report
+          path: |
+            report.json
+            agent-report.md
+          if-no-files-found: warn
+
+      - name: Итог
+        if: always()
+        env:
+          AGENT_EXIT: ${{ steps.agent.outputs.exit_code }}
+        run: |
+          if [ -z "$AGENT_EXIT" ]; then
+            echo "Агент не запустился — смотрите лог шага «Агент»." >&2
+            exit 2
+          fi
+          if [ "$AGENT_EXIT" = "1" ]; then
+            echo "Агент нашёл подтверждённое — отчёт в шапке задачи и в артефактах." >&2
+          fi
+          if [ "$AGENT_EXIT" != "0" ] && [ "$AGENT_EXIT" != "1" ]; then
+            echo "Агент сломался (код $AGENT_EXIT) — смотрите лог шага «Агент»." >&2
+          fi
+          exit "$AGENT_EXIT"
