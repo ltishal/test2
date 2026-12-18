@@ -1976,6 +1976,7 @@ async function doSheet() {
     <div class="stats-grid">${['str','dex','con','int','wis','cha'].map(k =>
       `<div class="stat-box"><div class="lbl">${k.toUpperCase()}</div><div class="val">${s[k] || 10}</div><div class="mod">${statMod(s[k] || 10)}</div></div>`
     ).join('')}</div>
+    ${renderTraining()}
     ${situationBox}
     ${dcBox}
     <h3 style="margin-top:12px;font-size:15px">🎯 Квесты</h3>
@@ -2272,13 +2273,14 @@ function abilityUsage(ability) {
   return {kind: 'limited', max, left: Number.isInteger(left) ? Math.min(max, Math.max(0, left)) : max};
 }
 
-async function doSkills() {
-  if (!state) return;
+function renderTraining() {
   const prof = (state.proficiencies || []).length
     ? state.proficiencies.map(p => `<span class="tag">${esc(p)}</span>`).join('')
     : '<span class="tag empty">нет владений</span>';
-  const skills = (state.skills || []).length
-    ? state.skills.map(sk => {
+  const knownSkills = Array.isArray(state.skills) ? state.skills.filter(Boolean) : [];
+  const skills = knownSkills.length
+    ? knownSkills.map(sk => {
+        if (typeof sk === 'string' || sk.bonus == null) return `<span class="tag skill">${esc(sk.name || sk)}</span>`;
         const bonus = sk.bonus >= 0 ? '+' + sk.bonus : '' + sk.bonus;
         return `<span class="tag skill" title="${esc(sk.source || '')}">${esc(sk.name)} ${bonus}</span>`;
       }).join('')
@@ -2315,8 +2317,22 @@ async function doSkills() {
         </div>`;
       }).join('') || '<div class="tag empty">нет умений</div>';
   }
-  const abilities = state.abilities || [];
+  const abilities = Array.isArray(state.abilities) ? state.abilities.filter(Boolean) : [];
   const passive = ability => abilityUsage(ability).kind === 'passive';
+  const languages = Array.isArray(state.languages) ? state.languages : [];
+  return `
+    <h3 style="margin-top:14px;font-size:15px">Активные умения</h3>
+    <div>${abilityCards(abilities.filter(ability => !passive(ability)))}</div>
+    ${abilities.some(passive) ? '<h3>Пассивные эффекты</h3><div>' + abilityCards(abilities.filter(passive)) + '</div>' : ''}
+    <h3 style="margin-top:14px;font-size:15px">Навыки</h3>
+    <div class="tags">${skills}</div>
+    <h3 style="margin-top:14px;font-size:15px">Владения</h3>
+    <div class="tags">${prof}</div>
+    ${languages.length ? '<h3>Языки</h3><div class="tags">' + languages.map(x => '<span class="tag">' + esc(x) + '</span>').join('') + '</div>' : ''}`;
+}
+
+async function doSkills() {
+  if (!state) return;
   modalContent.innerHTML = `
     <h3>🎯 ${esc(state.name || 'Пустой')} — Умения</h3>
     ${state.race || state.class || state.background ? `
@@ -2324,13 +2340,7 @@ async function doSkills() {
         ${[state.race, state.class, state.background].filter(Boolean).map(esc).join(' · ')}
       </div>
     ` : ''}
-    <h3 style="margin-top:14px;font-size:15px">Активные умения</h3>
-    <div>${abilityCards(abilities.filter(ability => !passive(ability)))}</div>
-    ${abilities.some(passive) ? '<h3>Пассивные эффекты</h3><div>' + abilityCards(abilities.filter(passive)) + '</div>' : ''}
-    <h3 style="margin-top:14px;font-size:15px">Пассивные навыки</h3>
-    <div class="tags">${skills}</div>
-    <h3 style="margin-top:14px;font-size:15px">Владения</h3>
-    <div class="tags">${prof}</div>
+    ${renderTraining()}
     <button class="btn" style="margin-top:10px" onclick="document.getElementById('modal').classList.remove('open');doSheet();">📜 Полный лист</button>
     <button class="btn primary" style="margin-top:4px" onclick="document.getElementById('modal').classList.remove('open')">Закрыть</button>`;
   modalEl.classList.add('open');
