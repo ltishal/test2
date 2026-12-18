@@ -1490,7 +1490,7 @@ async function callAI(pending) {
     if (!draft.reply) {
       const res = await fetch('/api/chat', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({...partyPayload(), request_id: draft.requestId, preview_v1: true, action: draft.action})
+        body: JSON.stringify({...partyPayload(), request_id: draft.requestId, action: draft.action})
       });
       if (!res.ok) {
         const problem = await res.json().catch(() => ({}));
@@ -1500,36 +1500,13 @@ async function callAI(pending) {
       }
       const reader = res.body.getReader();
       const dec = new TextDecoder();
-      const framed = (res.headers.get('content-type') || '').includes('application/x-ndjson');
-      let full = '', rest = '', preview = '';
-      function consume(text) {
-        if (!framed) { full += text; return; }
-        rest += text;
-        const lines = rest.split('\n');
-        rest = lines.pop();
-        let changed = false;
-        for (const line of lines) {
-          const [kind, value] = JSON.parse(line);
-          if (kind === 'reply') full += value;
-          if (kind === 'preview') {
-            preview = value ? preview + value : '';
-            changed = true;
-          }
-        }
-        if (changed) {
-          const follow = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 100;
-          md.style.whiteSpace = 'pre-wrap';
-          md.textContent = preview || 'Мастер уточняет ответ…';
-          if (follow) scrollBottom();
-        }
-      }
+      let full = '';
       while (true) {
         const {done, value} = await reader.read();
         if (done) break;
-        consume(dec.decode(value, {stream: true}));
+        full += dec.decode(value, {stream: true});
       }
-      consume(dec.decode());
-      if (rest) throw new Error('Передача ответа оборвалась.');
+      full += dec.decode();
       const failure = full.indexOf('[Ошибка API:');
       if (failure !== -1) throw new Error(full.slice(failure).trim());
       if (!full.endsWith(TURN_COMPLETE)) throw new Error('Ответ мастера оборвался.');
@@ -1539,10 +1516,8 @@ async function callAI(pending) {
       persist();
     }
     md.classList.remove('typing-indicator');
-    const wasFollowing = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 100;
-    md.style.whiteSpace = 'pre-wrap';
-    md.textContent = draft.reply.content + '\n\nПроверяю результат хода…';
-    if (wasFollowing) scrollBottom();
+    md.textContent = 'Проверяю результат хода…';
+    scrollBottom();
     const oldLevel = Number(state?.level || 1);
     const snapshot = await partyRequest('/api/state', {...partyPayload(), request_id: draft.requestId});
     useParty(snapshot);
@@ -2001,6 +1976,7 @@ async function doSheet() {
     <div class="stats-grid">${['str','dex','con','int','wis','cha'].map(k =>
       `<div class="stat-box"><div class="lbl">${k.toUpperCase()}</div><div class="val">${s[k] || 10}</div><div class="mod">${statMod(s[k] || 10)}</div></div>`
     ).join('')}</div>
+    ${renderTraining()}
     ${situationBox}
     ${dcBox}
     <h3 style="margin-top:12px;font-size:15px">🎯 Квесты</h3>
@@ -2297,13 +2273,14 @@ function abilityUsage(ability) {
   return {kind: 'limited', max, left: Number.isInteger(left) ? Math.min(max, Math.max(0, left)) : max};
 }
 
-async function doSkills() {
-  if (!state) return;
+function renderTraining() {
   const prof = (state.proficiencies || []).length
     ? state.proficiencies.map(p => `<span class="tag">${esc(p)}</span>`).join('')
     : '<span class="tag empty">нет владений</span>';
-  const skills = (state.skills || []).length
-    ? state.skills.map(sk => {
+  const knownSkills = Array.isArray(state.skills) ? state.skills.filter(Boolean) : [];
+  const skills = knownSkills.length
+    ? knownSkills.map(sk => {
+        if (typeof sk === 'string' || sk.bonus == null) return `<span class="tag skill">${esc(sk.name || sk)}</span>`;
         const bonus = sk.bonus >= 0 ? '+' + sk.bonus : '' + sk.bonus;
         return `<span class="tag skill" title="${esc(sk.source || '')}">${esc(sk.name)} ${bonus}</span>`;
       }).join('')
@@ -2340,8 +2317,22 @@ async function doSkills() {
         </div>`;
       }).join('') || '<div class="tag empty">нет умений</div>';
   }
-  const abilities = state.abilities || [];
+  const abilities = Array.isArray(state.abilities) ? state.abilities.filter(Boolean) : [];
   const passive = ability => abilityUsage(ability).kind === 'passive';
+  const languages = Array.isArray(state.languages) ? state.languages : [];
+  return `
+    <h3 style="margin-top:14px;font-size:15px">Активные умения</h3>
+    <div>${abilityCards(abilities.filter(ability => !passive(ability)))}</div>
+    ${abilities.some(passive) ? '<h3>Пассивные эффекты</h3><div>' + abilityCards(abilities.filter(passive)) + '</div>' : ''}
+    <h3 style="margin-top:14px;font-size:15px">Навыки</h3>
+    <div class="tags">${skills}</div>
+    <h3 style="margin-top:14px;font-size:15px">Владения</h3>
+    <div class="tags">${prof}</div>
+    ${languages.length ? '<h3>Языки</h3><div class="tags">' + languages.map(x => '<span class="tag">' + esc(x) + '</span>').join('') + '</div>' : ''}`;
+}
+
+async function doSkills() {
+  if (!state) return;
   modalContent.innerHTML = `
     <h3>🎯 ${esc(state.name || 'Пустой')} — Умения</h3>
     ${state.race || state.class || state.background ? `
@@ -2349,13 +2340,7 @@ async function doSkills() {
         ${[state.race, state.class, state.background].filter(Boolean).map(esc).join(' · ')}
       </div>
     ` : ''}
-    <h3 style="margin-top:14px;font-size:15px">Активные умения</h3>
-    <div>${abilityCards(abilities.filter(ability => !passive(ability)))}</div>
-    ${abilities.some(passive) ? '<h3>Пассивные эффекты</h3><div>' + abilityCards(abilities.filter(passive)) + '</div>' : ''}
-    <h3 style="margin-top:14px;font-size:15px">Пассивные навыки</h3>
-    <div class="tags">${skills}</div>
-    <h3 style="margin-top:14px;font-size:15px">Владения</h3>
-    <div class="tags">${prof}</div>
+    ${renderTraining()}
     <button class="btn" style="margin-top:10px" onclick="document.getElementById('modal').classList.remove('open');doSheet();">📜 Полный лист</button>
     <button class="btn primary" style="margin-top:4px" onclick="document.getElementById('modal').classList.remove('open')">Закрыть</button>`;
   modalEl.classList.add('open');
