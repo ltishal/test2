@@ -1,0 +1,223 @@
+diff --git a/engine/world.py b/engine/world.py
+--- a/engine/world.py
++++ b/engine/world.py
+@@ -168,12 +168,18 @@
+         location = key(patch.get('location') or scene_location)
+         role_matches = []
+         proposed_role = None
++        implied_role = None
+         if kind == 'npc' or by_id.get(entity_id, {}).get('kind') == 'npc':
+             claimed_name = text(patch.get('known_name'), 100) or name or by_id.get(entity_id, {}).get('name')
+             if remote_name_claim(result, claimed_name, location, reply):
+                 continue
+             title, bare_name = npc_title_and_name(name)
+             proposed_role = title or NPC_ROLES.get(key(patch.get('role')))
++            if not proposed_role:
++                # Модель часто присылает тёзку без поля role. Без роли второй Орен
++                # молча сливался с первым: энциклопедия показывала одного человека
++                # с чужой биографией. Роль берём из самой цитаты.
++                implied_role = role_near_name(claimed_name, evidence)
+             reference = f'{proposed_role} {bare_name}' if proposed_role and bare_name else name
+             role_matches = local_npcs_by_title(result, reference, location)
+         if entity_id:
+@@ -197,8 +203,9 @@
+                 same = [e for e in matches if key(e.get('location')) == location]
+                 unknown = [e for e in matches if not key(e.get('location'))]
+                 matches = same or (unknown if len(matches)==1 else [])
+-            if kind == 'npc' and proposed_role:
+-                matches = [e for e in matches if not entry_roles(e) or proposed_role in entry_roles(e)]
++            deciding_role = proposed_role or implied_role
++            if kind == 'npc' and deciding_role:
++                matches = [e for e in matches if not entry_roles(e) or deciding_role in entry_roles(e)]
+             if not matches and location and kind in ('creature', 'npc') and not patch.get('new_entity'):
+                 position = encounter_position(name)
+                 if position:
+@@ -209,7 +216,7 @@
+                         matches[0]['aliases'] = [*aliases, name][:8]
+             if len(matches)>1: continue
+             entity = matches[0] if matches else None
+-            if entity is None and kind == 'npc' and not proposed_role:
++            if entity is None and kind == 'npc' and not (proposed_role or implied_role):
+                 # An explicit new_entity still wins for a single namesake, but once several
+                 # locals share the bare name the patch can no longer identify anyone:
+                 # it must not mint another copy on every turn.
+@@ -270,8 +277,8 @@
+             spec=equipment_spec(patch.get('mechanics'))
+             if spec: entity['mechanics']=spec
+         if entity.get('kind') == 'npc' and not entity.get('role'):
+-            if proposed_role:
+-                entity['role'] = proposed_role
++            if proposed_role or implied_role:
++                entity['role'] = proposed_role or implied_role
+         sync_life(entity)
+         entity['evidence']=evidence
+         name_revealed = text(patch.get('known_name'), 100)
+@@ -588,6 +595,38 @@
+     return None, name
+ 
+ 
++def role_near_name(name, evidence):
++    """Роль, которая в цитате стоит вплотную к имени: «стражник Орен», «Кузнецу Орену», «Орен-стражник», «Орен, стражник».
++
++    Нужна только там, где модель прислала тёзку без поля role. Слова разбираем по отдельности,
++    а не регуляркой по словарю: «кузнецу Орену» и «стражника Орена» в словаре не лежат.
++    Роль считается только впритык слева, либо справа через дефис, запятую или
++    скобку: иначе «Орен торговцев не любит» рождало бы лишнего тёзку.
++    """
++    if not name or not evidence:
++        return None
++    stem = name_stem(name)
++    if len(stem) < 3:
++        return None
++    tails = set(CASE_TAILS) | {'ого', 'его', 'ому', 'ему', 'ым', 'им',
++                               'ых', 'их', 'ов', 'ев', 'ею'}
++
++    def is_name(token):
++        return token == stem or (token.startswith(stem) and token[len(stem):] in tails)
++
++    clean = evidence.casefold().replace('ё', 'е')
++    tokens = re.findall(r'[-а-я]+', clean)
++    for index, token in enumerate(tokens):
++        if is_name(token) and index and (role := role_from_word(tokens[index - 1])):
++            return role
++    # Справа роль берём, только если она присоединена знаком:
++    # «Орен-стражник», «Орен, стражник заставы». Просто «Орен стражник» без знака
++    # не считаем: «Орен торговцев не любит» иначе рождало бы лишнего тёзку.
++    form = re.escape(stem) + r'(?:(?:' + '|'.join(sorted(tails, key=len, reverse=True)) + r'))?'
++    attached = re.search(form + r'\s*[-—,(]\s*([-а-я]+)', clean)
++    return role_from_word(attached[1]) if attached else None
++
++
+ def local_npcs_by_title(entities, name, location):
+     role, bare = npc_title_and_name(name)
+     if not role or not location:
+@@ -930,5 +969,5 @@
+ 
+ 
+ WORLD_PROMPT = '''
+-ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
++ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя, поэтому для тёзки всегда указывай role — без неё записи не различить. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
+ '''
+diff --git a/templates/index.html b/templates/index.html
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -1696,8 +1696,16 @@
+   const tabs=modalContent.querySelector('#world-tabs'), more=modalContent.querySelector('#world-more');
+   tabs.innerHTML=categories.map(([id,title])=>'<button type="button" class="btn" data-category="'+id+'" aria-pressed="'+(id==='all')+'">'+esc(title)+'<span class="world-count">'+(id==='all'?entities.length:entities.filter(e=>kind(e)===id).length)+'</span></button>').join('');
+   function card(e) {
+-    return '<article class="world-entry"><strong>'+esc(e.name)+'</strong><span class="world-meta">'+esc(singular[kind(e)])+'</span>'
+-      +(entities.some(other=>other!==e&&kind(other)===kind(e)&&normalize(other.name)===normalize(e.name))?'<p class="world-meta">ID: '+esc(e.id||'')+'</p>':'')
++    const twins = entities.filter(other=>other!==e&&kind(other)===kind(e)&&normalize(other.name)===normalize(e.name));
++    const role = typeof e.role==='string' ? e.role.trim() : '';
++    // Тёзки отличаются не именем, а делом: без роли две карточки читаются как близнецы,
++    // и игрок не понимает, что это два разных человека. Hex-ID оставляем мелким шрифтом.
++    const meta = esc(singular[kind(e)])+(role?' · '+esc(role):'');
++    const twinship = twins.length
++      ? '<p class="world-meta">Запись '+esc((e.id||'').slice(0,6))+' · тёзок с этим именем: '+(twins.length+1)+'</p>'
++      : '';
++    return '<article class="world-entry"><strong>'+esc(e.name)+'</strong><span class="world-meta">'+meta+'</span>'
++      +twinship
+       +(e.aliases?.length?'<p>Также известен как: '+esc(e.aliases.join(', '))+'</p>':'')
+       +(e.location?'<p>📍 '+esc(e.location)+'</p>':'')+(e.description?'<p>'+esc(e.description)+'</p>':'')
+       +(e.traits?'<p>'+esc(e.traits)+'</p>':'')+(e.form?'<p>Форма: '+esc(e.form)+'</p>':'')
+diff --git a/tests/test_npc_identity.py b/tests/test_npc_identity.py
+--- a/tests/test_npc_identity.py
++++ b/tests/test_npc_identity.py
+@@ -2,10 +2,12 @@
+ import unittest
+ 
+ from engine.world import (
++    entry_roles,
+     merge_entities,
+     names_match,
+     npc_title_and_name,
+     role_from_word,
++    role_near_name,
+ )
+ 
+ SCENE = {'location': 'Двор заставы'}
+@@ -167,3 +169,84 @@
+     def test_different_people_stay_different(self):
+         self.assertFalse(names_match('Марк', 'Марта'))
+         self.assertFalse(names_match('Орен', 'Оренбург'))
++
++
++class RoleFromEvidenceTest(unittest.TestCase):
++    """Роль тёзки берём из цитаты: модель часто не присылает поле role.
++    """
++
++    def test_role_before_the_name(self):
++        for evidence in ('Стражник Орен окликает тебя от ворот.',
++                         'Кузнец Орен гремит молотом.',
++                         'Стражник Орена окликает.',
++                         'Кузнецу Орену не до тебя.'):
++            with self.subTest(evidence=evidence):
++                self.assertTrue(role_near_name('Орен', evidence))
++
++    def test_role_attached_after_the_name(self):
++        for evidence, role in (('Орен-стражник у ворот.', 'страж'),
++                               ('Орен, стражник заставы, молчит.', 'страж'),
++                               ('Орен (торговец) кивает.', 'торговец')):
++            with self.subTest(evidence=evidence):
++                self.assertEqual(role_near_name('Орен', evidence), role)
++
++    def test_a_mentioned_profession_is_not_a_role(self):
++        # Иначе каждое упоминание ремесла рядом с именем рождало бы нового тёзку.
++        for evidence in ('Орен торговцев не любит.',
++                         'Ты спрашиваешь Орена о торговце.',
++                         'Оренбург далеко.'):
++            with self.subTest(evidence=evidence):
++                self.assertIsNone(role_near_name('Орен', evidence))
++
++
++class NamesakeRegistrationTest(unittest.TestCase):
++    """Второй Орен регистрируется отдельно, а не стирает первого.
++    """
++
++    def merchant(self):
++        return {'id': 'merchant', 'kind': 'npc', 'name': 'Орен', 'role': 'торговец',
++                'location': SCENE['location'], 'description': 'Торговец у прилавка.'}
++
++    def guard(self):
++        return {'id': 'guard', 'kind': 'npc', 'name': 'Орен', 'role': 'страж',
++                'location': SCENE['location'], 'description': 'Стражник у ворот.'}
++
++    def test_second_namesake_is_registered_without_role_field(self):
++        reply = 'Стражник Орен окликает тебя от ворот.'
++        entities = merge([self.merchant()],
++                         [patch('Орен', reply, description='Стражник у ворот.')], reply)
++        self.assertEqual(len(entities), 2)
++        self.assertEqual([entry.get('role') for entry in entities], ['торговец', 'страж'])
++
++    def test_the_first_namesake_keeps_his_own_biography(self):
++        reply = 'Стражник Орен окликает тебя от ворот.'
++        entities = merge([self.merchant()],
++                         [patch('Орен', reply, description='Стражник у ворот.')], reply)
++        self.assertEqual(entities[0]['description'], 'Торговец у прилавка.')
++
++    def test_the_same_person_is_updated_not_duplicated(self):
++        reply = 'Торговец Орен кивает и называет цену.'
++        entities = merge([self.merchant()],
++                         [patch('Орен', reply, description='Торгует тканями.')], reply)
++        self.assertEqual(len(entities), 1)
++        self.assertEqual(entities[0]['description'], 'Торгует тканями.')
++
++    def test_third_namesake_registers_too(self):
++        reply = 'Кузнец Орен гремит молотом.'
++        entities = merge([self.merchant(), self.guard()],
++                         [patch('Орен', reply, description='Кузнец.')], reply)
++        self.assertEqual(len(entities), 3)
++        self.assertEqual(entities[2]['role'], 'кузнец')
++
++    def test_unknown_role_still_does_not_mint_a_copy(self):
++        # Роли нигде нет — различить нельзя, а копия на каждом ходу хуже пропуска.
++        reply = 'Орен молча смотрит на тебя.'
++        entities = merge([self.merchant(), self.guard()], [patch('Орен', reply)], reply)
++        self.assertEqual(len(entities), 2)
++
++    def test_namesakes_keep_distinguishable_roles(self):
++        reply = 'Стражник Орен окликает тебя от ворот.'
++        entities = merge([self.merchant()], [patch('Орен', reply)], reply)
++        roles = [entry_roles(entry) for entry in entities]
++        self.assertNotEqual(roles[0], roles[1])
++        self.assertEqual(len({entry['id'] for entry in entities}), 2)

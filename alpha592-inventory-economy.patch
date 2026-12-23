@@ -1,0 +1,587 @@
+diff --git a/engine/economy.py b/engine/economy.py
+--- a/engine/economy.py
++++ b/engine/economy.py
+@@ -96,14 +96,75 @@
+                                          item_words(evidence)) for word in words)
+ 
+ 
++RECEIVE = re.compile(
++    r"\b(?:\u043f\u043e\u043b\u0443\u0447\u0430\w+|\u0431\u0435\u0440[\u0435\u0451]\u0448\u044c|\u0431\u0435\u0440\u0443\b|\u0437\u0430\u0431\u0438\u0440\u0430\w+|\u043d\u0430\u0445\u043e\u0434\u0438\u0448\u044c|\u043d\u0430\u0445\u043e\u0434\u0438\u0442|"
++    r"\u043d\u0430\u0433\u0440\u0430\u0436\u0434\u0430\w+|\u043d\u0430\u0433\u0440\u0430\u0434\u0430|\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u044e|\u043b[\u0430\u0438]?)|\u0432\u0440\u0443\u0447\u0430\w+|"
++    r"\u043f\u0440\u043e\u0442\u044f\u0433\u0438\u0432\u0430\w+|\u043f\u043e\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u043b|\u0440\u0438\u043b\w*)|\u043f\u0435\u0440\u0435\u0434\u0430(?:\u0451\u0442|\u0435\u0442|\u043b[\u0430\u0438]?)|"
++    r"\u043e\u0442\u0441\u0447\u0438\u0442\u044b\u0432\u0430\w+|\u0432\u044b\u0441\u044b\u043f\u0430\w+|\u043f\u043b\u0430\u0442\u0438\u0442|\u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\w+|"
++    r"\u043f\u0440\u0435\u043f\u043e\u0434\u043d\u043e\u0441\w+|\u0432\u0440\u0443\u0447\u0438\u043b\w+)\b", re.I)
++POSSESSION = re.compile(
++    r"\b(?:\u0443 \u0442\u0435\u0431\u044f|\u0443 \u0432\u0430\u0441|\u0432 \u0442\u0432\u043e\u0438\u0445 \u0440\u0443\u043a\u0430\u0445|\u0432 \u0442\u0432\u043e\u0435\u0439 \u0440\u0443\u043a\u0435|"
++    r"\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0439|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u044f|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0451|\u0442\u0435\u043f\u0435\u0440\u044c \u0442\u0432\u043e\u0438)\b", re.I)
++
++
++def clauses(value):
++    return [part for part in re.split(r"(?<=[.!?;:])\s+|\n+", value or "") if part.strip()]
++
++
++def item_handoff(name, reply, evidence=None):
++    """Предмет вручён, получен или оказался у героя по тексту.
++
++    Прежде движок требовал от модели отдельное поле resource_events с цитатой.
++    Если оно не приходило, награда и подарок молча терялись: в прозе
++    предмет есть, а в инвентаре нет. Теперь правило читается по самой реплике,
++    но требование остаётся: имя и передача должны быть в тексте.
++    """
++    if isinstance(evidence, str) and grounded({"evidence": evidence}, reply):
++        return True
++    if not mentions_item(name, reply):
++        return False
++    return any(mentions_item(name, clause) and (RECEIVE.search(clause) or POSSESSION.search(clause))
++               for clause in clauses(reply))
++
++
++def coin_change_grounded(coin, before, after, reply, evidence=None):
++    """Кошелёк меняется только на сумму, которая названа в тексте.
++
++    Списание принимается по упоминанию суммы: «берёт пять серебряных».
++    Поступление — только с глаголом получения: иначе «цена — пять
++    серебряных» зачисляло бы деньги на счёт героя.
++    """
++    if coin not in COINS or type(after) is not int or after < 0:
++        return False
++    if isinstance(evidence, str) and grounded({"evidence": evidence}, reply):
++        return True
++    if type(before) is not int:
++        return False
++    delta = after - before
++    if not delta:
++        return True
++    paid = abs(delta)
++    for clause in clauses(reply):
++        if (coin, paid) not in coin_mentions(clause):
++            continue
++        if delta < 0 or RECEIVE.search(clause):
++            return True
++    return False
++
++
+ def trade_evidence(proposal, reply, *, quantity=1):
+     if not grounded(proposal, reply): return False
+     evidence=proposal['evidence'].casefold().replace('ё','е')
+     if not mentions_item(proposal.get('item'), evidence): return False
+-    if not any(c==proposal.get('currency') and n==proposal.get('price') for c,n in coin_mentions(evidence)): return False
++    price = proposal.get('price')
++    stated = {n for coin, n in coin_mentions(evidence) if coin == proposal.get('currency')}
++    # Цена может быть названа за штуку, а в прозе стоять общие деньги:
++    # «берёт десять серебряных» при цене 5 за два кинжала.
++    if price not in stated and not (quantity > 1 and price * quantity in stated): return False
+     if not re.search(r'сто[ия]|цен|прода|куп|отда|покуп|предлага|вручает|протягивает|принимает|получаешь|(?:за|по)\s|[—–:]', evidence): return False
+     if re.search(r'\b(?:не прода|не куп|не отда|отказ|если|може[тш])\w*',evidence): return False
+-    if quantity>1 and stated_stock(evidence) != quantity: return False
++    if quantity > 1 and quantity not in {stated_stock(evidence),
++                                         stated_item_count(evidence, proposal.get('item'))}: return False
+     return True
+ 
+ 
+@@ -184,6 +245,29 @@
+ ASK_PRICE = re.compile(r'\b(?:спрашива\w*|уточня\w*|узна\w*|покажи\w*)\b[^.?!]{0,80}\b(?:цен\w*|стоит)\b', re.I)
+ 
+ 
++def stated_item_count(value, item):
++    """Количество, названное через сам предмет: «два кинжала», «три пайка».
++
++    stated_stock() знает только «2 штуки» и «три предмета».
++    Живая проза так не говорит, поэтому покупка двух
++    предметов упиралась в проверку склада и отклонялась целиком.
++    """
++    words = [word for word in item_key(item).split() if len(word) >= 3]
++    if not words or not isinstance(value, str):
++        return None
++    stem = re.escape(words[-1][:max(3, len(words[-1]) - 2)])
++    # Беглое е/ё/й в корне гуляет: «паёк» в прозе становится «пайком».
++    stem = stem.replace('е', '[еёй]')
++    match = re.search(rf'(?:^|[^\w])({COUNT})\s+(?:[\u0430-\u044f\u0451-]+\s+){{0,2}}?' + stem,
++                      item_words(value), re.I)
++    if not match:
++        return None
++    count = match[1].casefold()
++    if count in ('оба', 'обе'):
++        return 2
++    return int(count) if count.isdigit() else WORDS.get(count)
++
++
+ def stated_stock(value):
+     value = proof_text(value)
+     match = EXPLICIT_STOCK.search(value) or STOCK.search(value)
+@@ -327,7 +411,8 @@
+     if not isinstance(proposal, dict) or PURCHASE_CANCELLED.search(reply):
+         return None
+     quantity = proposal.get('quantity', 1)
+-    quantity = quantity if type(quantity) is int else 1
++    # Отсутствующее количество — это одна штука, а не повод отклонить сделку.
++    quantity = quantity if type(quantity) is int and 0 < quantity <= 99 else 1
+     chunks = re.split(r'(?<=[.!?])\s+|\n+', reply)
+     windows = [*chunks, *(' '.join(chunks[i:i + 2]) for i in range(len(chunks) - 1))]
+     for evidence in [proposal.get('evidence'), *windows]:
+@@ -337,7 +422,7 @@
+         # deal. Keep them together, without accepting an unrelated transaction.
+         if not PURCHASE_COMPLETE.search(evidence):
+             continue
+-        candidate = {**proposal, 'evidence': evidence}
++        candidate = {**proposal, 'quantity': quantity, 'evidence': evidence}
+         if trade_evidence(candidate, reply, quantity=quantity):
+             return candidate
+     return None
+diff --git a/engine/state.py b/engine/state.py
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -29,9 +29,9 @@
+     unrecorded_weapon_receipt,
+ )
+ from engine.economy import (
+-    COINS, PURCHASE_CANCELLED, TRADE_PROMPT, apply_exchange, apply_purchase, confirmed_purchase,
+-    current_offers, exchange_from_story, grounded as trade_grounded, merge_offers, same_item,
+-    settle_offer, trade_key,
++    COINS, PURCHASE_CANCELLED, TRADE_PROMPT, apply_exchange, apply_purchase, coin_change_grounded,
++    confirmed_purchase, current_offers, exchange_from_story, grounded as trade_grounded,
++    item_handoff, mentions_item, merge_offers, same_item, settle_offer, trade_key,
+ )
+ from engine.effects import (
+     EFFECT_PROMPT, STATS, check_bonus, complete_hero_damage, control_restriction, descriptive_damage,
+@@ -372,6 +372,32 @@
+     return items, owners
+ 
+ 
++def narrated_receipts(inventory, entities, reply, location):
++    """Предметы, вручённые герою по тексту и уже записанные в энциклопедию.
++
++    Модель часто рассказывает о подарке и забывает поле inventory: в энциклопедии
++    предмет есть, в инвентаре — нет. Здесь источник истины — запись мира,
++    поэтому подарить выдуманный предмет нельзя: его просто нет в списке.
++    """
++    if not isinstance(entities, list) or not isinstance(reply, str):
++        return []
++    owned = {_item_name(item) for item in inventory or []}
++    place = " ".join(str(location or "").casefold().split())
++    granted = []
++    for entity in entities:
++        if not isinstance(entity, dict) or entity.get("kind") != "item":
++            continue
++        name = entity.get("name")
++        if not isinstance(name, str) or _item_name(entity) in owned:
++            continue
++        saved = " ".join(str(entity.get("location") or "").casefold().split())
++        if saved and place and saved != place:
++            continue
++        if item_handoff(name, reply):
++            granted.append(name)
++    return granted
++
++
+ def _remove_inventory_items(items, removals):
+     if not isinstance(removals, list):
+         return items
+@@ -851,7 +877,10 @@
+     if resolved_ammo or (shot_weapon and not next_check and not ROLL_COMMAND.search(latest) and SHOT_EVENT.search(latest)
+                          and not re.search(r"\bне\s+(?:стреляешь|выпускаешь|выстреливаешь)\b", latest, re.I)):
+         ammo_log.append(consume_ammo(current, owned_ammo))
+-    if owned_ammo:
++    if owned_ammo and ammo_log:
++        # Движок уже списал патрон — правку модели выбрасываем, иначе выстрел съест два.
++        # Если движок НЕ списывал (выстрел без готовой проверки), правка модели остаётся:
++        # иначе проза говорит «стрела ушла», а в инвентаре всё ещё пять.
+         for field in ("inventory", "inventory_remove"):
+             if isinstance(new_state.get(field), list):
+                 new_state[field] = [item for item in new_state[field] if ammo_kind(item) != owned_ammo]
+@@ -916,9 +945,15 @@
+                     seller=next((e for e in entities if e['id']==quote['seller_id']),None)
+                     if not seller or trade_key(seller['name']) not in trade_key(purchase['evidence']):
+                         raise ValueError("Покупка не привязана к продавцу.")
+-                if quote and (type(purchase.get("quantity")) is not int or purchase.get("currency") != quote["currency"]
+-                              or purchase.get("price") != quote["price"] * purchase["quantity"]):
+-                    raise ValueError("Цена покупки не совпадает с подтверждённой ценой продавца.")
++                if quote:
++                    quantity = purchase.get("quantity")
++                    quantity = quantity if type(quantity) is int and quantity > 0 else 1
++                    if purchase.get("price") == quote["price"] and quantity > 1:
++                        # Модель назвала цену за штуку — считаем по прайсу продавца.
++                        purchase = {**purchase, "price": quote["price"] * quantity}
++                    if (purchase.get("currency") != quote["currency"]
++                            or purchase.get("price") != quote["price"] * quantity):
++                        raise ValueError("Цена покупки не совпадает с подтверждённой ценой продавца.")
+                 trade_log.append(settle_offer(current,quote,purchase["quantity"]) if quote else apply_purchase(current,purchase))
+             except ValueError as exc:
+                 # A failed settlement must not replace the matching offer with a
+@@ -932,16 +967,43 @@
+     resources = new_state.pop("resource_events", {})
+     resources = resources if isinstance(resources, dict) else {}
+     if not new_character:
+-        for group, fields in (
+-            ("inventory", ("inventory", "inventory_remove")),
+-            ("wallet", ("gold", "silver", "copper")),
+-        ):
+-            evidence = resources.get(group)
+-            cancelled = PURCHASE_CANCELLED.search(latest) and isinstance(evidence, str) and re.search(
+-                r"покуп|прод|па[её]к|серебрян|золот|медн|цен|плат", evidence, re.I)
+-            if cancelled or not grounded_event(evidence, latest):
+-                for field in fields:
+-                    new_state.pop(field, None)
++        inventory_evidence = resources.get("inventory")
++        wallet_evidence = resources.get("wallet")
++        cancelled = PURCHASE_CANCELLED.search(latest) and any(
++            isinstance(value, str) and re.search(r"покуп|прод|па[её]к|серебрян|золот|медн|цен|плат", value, re.I)
++            for value in (inventory_evidence, wallet_evidence))
++        if cancelled:
++            for field in ("inventory", "inventory_remove", *COINS):
++                new_state.pop(field, None)
++        else:
++            # Поле resource_events больше не обязательно и больше не решает всё за нас.
++            # Раньше его отсутствие стирало ЛЮБЫЕ изменения инвентаря и кошелька — вместе
++            # с патронами, израсходованными движком, и с наградой, которую проза уже
++            # объявила. Теперь правило читает саму реплику: новый предмет принимается,
++            # только если он назван и передан герою, а списание — если предмет упомянут.
++            proposed = new_state.get("inventory")
++            if isinstance(proposed, list):
++                owned = {_item_name(item) for item in current.get("inventory") or []}
++                kept = [item for item in proposed
++                        if _item_name(item) and (_item_name(item) in owned
++                                                 or item_handoff(_item_name(item), latest, inventory_evidence))]
++                if kept:
++                    new_state["inventory"] = kept
++                else:
++                    new_state.pop("inventory", None)
++            removals = new_state.get("inventory_remove")
++            if isinstance(removals, list):
++                kept = [item for item in removals
++                        if _item_name(item) and (mentions_item(_item_name(item), latest)
++                                                 or grounded_event(inventory_evidence, latest))]
++                if kept:
++                    new_state["inventory_remove"] = kept
++                else:
++                    new_state.pop("inventory_remove", None)
++            for coin in COINS:
++                if coin in new_state and not coin_change_grounded(
++                        coin, current.get(coin, 0), new_state[coin], latest, wallet_evidence):
++                    new_state.pop(coin, None)
+     inventory = current.get("inventory")
+     if isinstance(inventory, list):
+         removals = new_state.get("inventory_remove")
+@@ -1031,6 +1093,10 @@
+                     updated_items.append(item)
+                 new_items = updated_items
+             merged[f] = list(new_items) + [item for item in old if ident(item) not in seen]
++    if not new_character and isinstance(merged.get("inventory"), list):
++        for name in narrated_receipts(merged["inventory"], entities, latest,
++                                      (campaign_scene or {}).get("location")):
++            merged["inventory"].extend(_inventory_with_ids([name]))
+     quest_notes = []
+     if not letter_rejected:
+         quest_notes = apply_quest_events(merged, quest_inventory, quest_events, action, latest, result, npc_outcome,
+diff --git a/engine/rewards.py b/engine/rewards.py
+--- a/engine/rewards.py
++++ b/engine/rewards.py
+@@ -1,6 +1,7 @@
+ """Server XP for verified noncombat achievements."""
+ import re
+ from hashlib import sha256
++from uuid import uuid4
+ 
+ from engine.combat import award_victory, hostile
+ from engine.economy import COINS, coin_mentions, wallet
+@@ -153,14 +154,42 @@
+                 found_coins.extend(coin_mentions(clause))
+     for currency, balance in wallet(current).items():
+         proposed = merged.get(currency)
++        proposed = proposed if type(proposed) is int else balance
+         award = quest_awards.get(currency, 0)
+         if new_character:
+             continue
+-        grounded_find = type(proposed) is int and (currency, proposed - balance) in found_coins
++        grounded_find = (currency, proposed - balance) in found_coins
+         if letter_rejected or controls_wallet or newly_completed or award:
+-            merged[currency] = balance + award
+-        elif type(proposed) is int and proposed > balance and not grounded_find:
++            # Прибавку движок не подтверждает: награду объявляет контракт квеста, а не проза.
++            # Но списание сохраняем — иначе оплата на ходу завершения квеста возвращалась
++            # игроку, и «передал деньги за товар» снова расходилось с кошельком.
++            merged[currency] = min(proposed, balance) + award
++        elif proposed > balance and not grounded_find:
+             merged[currency] = balance
++        else:
++            merged[currency] = proposed
++    # Предметная награда: список названий в rewards. Раньше он только показывался в
++    # контексте мастера, а в инвентарь попадал лишь по милости модели.
++    item_rewards = []
++    for quest in newly_completed.values():
++        condition = quest.get("reward_condition")
++        if condition and quest.get("reward_status") != "paid":
++            continue
++        reward = quest.get("rewards")
++        names = reward if isinstance(reward, list) else (
++            reward.get("items") if isinstance(reward, dict) else None)
++        for name in names if isinstance(names, list) else []:
++            if isinstance(name, str) and name.strip():
++                item_rewards.append(" ".join(name.split())[:90])
++    if item_rewards and isinstance(merged.get("inventory"), list):
++        owned = {" ".join(str(item.get("name") if isinstance(item, dict) else item).casefold().split())
++                 for item in merged["inventory"]}
++        for name in item_rewards:
++            key = " ".join(name.casefold().split())
++            if key in owned:
++                continue
++            merged["inventory"].append({"id": uuid4().hex, "name": name, "quantity": 1})
++            owned.add(key)
+     merged["quest_xp_awards"] = sorted(paid)
+     merged["quest_xp_paid_ids"] = sorted(paid_ids)
+ 
+diff --git a/templates/index.html b/templates/index.html
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -1681,6 +1681,14 @@
+   const entities = Array.isArray(state?.world_entities) ? state.world_entities.filter(e=>e && typeof e.name==='string') : [];
+   const kind = e => Object.hasOwn(singular,e.kind) ? e.kind : 'other';
+   const normalize = v => String(v??'').toLocaleLowerCase('ru').replace(/ё/g,'е');
++  // Что герой несёт на самом деле — источник истины для пометки «В инвентаре героя».
++  const carried = new Map();
++  (Array.isArray(state?.inventory) ? state.inventory : []).forEach(item => {
++    const name = normalize(typeof item === 'string' ? item : item?.name);
++    if (!name) return;
++    const quantity = Number.isInteger(item?.quantity) && item.quantity > 0 ? item.quantity : 1;
++    carried.set(name, (carried.get(name) || 0) + quantity);
++  });
+   const status = e => {
+     const access = e.access || (kind(e)==='location' && /(?:проход|вход|въезд)\s+закрыт|перекрыт\w*\s+цепью/iu.test(e.description || '') ? 'closed' : '');
+     const value = access || (e.life_state && e.life_state!=='alive' ? e.life_state : e.status || e.life_state);
+@@ -1696,6 +1704,7 @@
+   const tabs=modalContent.querySelector('#world-tabs'), more=modalContent.querySelector('#world-more');
+   tabs.innerHTML=categories.map(([id,title])=>'<button type="button" class="btn" data-category="'+id+'" aria-pressed="'+(id==='all')+'">'+esc(title)+'<span class="world-count">'+(id==='all'?entities.length:entities.filter(e=>kind(e)===id).length)+'</span></button>').join('');
+   function card(e) {
++    const load = kind(e)==='item' ? carried.get(normalize(e.name)) || 0 : 0;
+     const twins = entities.filter(other=>other!==e&&kind(other)===kind(e)&&normalize(other.name)===normalize(e.name));
+     const role = typeof e.role==='string' ? e.role.trim() : '';
+     // Тёзки отличаются не именем, а делом: без роли две карточки читаются как близнецы,
+@@ -1704,8 +1713,11 @@
+     const twinship = twins.length
+       ? '<p class="world-meta">Запись '+esc((e.id||'').slice(0,6))+' · тёзок с этим именем: '+(twins.length+1)+'</p>'
+       : '';
++    // Энциклопедия и инвентарь должны говорить одно и то же: если предмет уже у героя,
++    // карточка не делает вид, что он всё ещё лежит у торговца.
++    const carriedNote = load ? '<span class="world-meta">В инвентаре героя'+(load>1?' ×'+load:'')+'</span>' : '';
+     return '<article class="world-entry"><strong>'+esc(e.name)+'</strong><span class="world-meta">'+meta+'</span>'
+-      +twinship
++      +carriedNote+twinship
+       +(e.aliases?.length?'<p>Также известен как: '+esc(e.aliases.join(', '))+'</p>':'')
+       +(e.location?'<p>📍 '+esc(e.location)+'</p>':'')+(e.description?'<p>'+esc(e.description)+'</p>':'')
+       +(e.traits?'<p>'+esc(e.traits)+'</p>':'')+(e.form?'<p>Форма: '+esc(e.form)+'</p>':'')
+diff --git a/tests/test_alpha592_inventory_economy.py b/tests/test_alpha592_inventory_economy.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha592_inventory_economy.py
+@@ -0,0 +1,211 @@
++"""Предмет из рук НПС и деньги за товар должны доходить до листа героя.
++
++Раньше всё это зависело от одного поля resource_events. Модель его забывала —
++и подарок, награда, патроны и оплата молча исчезали, хотя в прозе уже произошли.
++"""
++import unittest
++from copy import deepcopy
++
++from engine.economy import (coin_change_grounded, item_handoff, stated_item_count,
++                            trade_evidence)
++from engine.state import DEFAULT_STATE, apply_state
++
++SCENE = {'location': 'Двор заставы', 'participants': ['Гаррик'], 'goal': '', 'situation': ''}
++
++
++def hero(**kw):
++    state = deepcopy(DEFAULT_STATE)
++    state.update(name='Лис', race='Эльф')
++    state['class'] = 'Маг'
++    state['background'] = 'Скиталец'
++    state['character_setup_pending'] = False
++    state['scene'] = dict(SCENE)
++    state['inventory'] = [{'id': 'bow', 'name': 'Лук', 'quantity': 1},
++                          {'id': 'arrows', 'name': 'Стрелы', 'quantity': 5}]
++    state['gold'], state['silver'], state['copper'] = 3, 10, 0
++    state['hp'] = state['max_hp'] = 20
++    state.update(kw)
++    return state
++
++
++def turn(state, action, reply, delta, result=None):
++    return apply_state([{'role': 'user', 'content': action},
++                        {'role': 'assistant', 'content': reply}],
++                       state, None, result, inline_delta=delta,
++                       fetch_delta=lambda *a, **k: {})
++
++
++def names(state):
++    return [item.get('name') if isinstance(item, dict) else item for item in state['inventory']]
++
++
++def count(state, name):
++    return next((item.get('quantity', 1) for item in state['inventory']
++                 if isinstance(item, dict) and item.get('name') == name), 0)
++
++
++class HandoffTest(unittest.TestCase):
++    """Вручение читается по реплике, а не по отдельному полю модели."""
++
++    def test_handed_over_by_the_narrator(self):
++        for reply in ('Гаррик протягивает тебе кинжал с чёрной рукоятью.',
++                      'Кинжал с чёрной рукоятью теперь твой.',
++                      'Староста вручает серебряный медальон.'):
++            with self.subTest(reply=reply):
++                self.assertTrue(item_handoff('кинжал с чёрной рукоятью', reply)
++                                or item_handoff('серебряный медальон', reply))
++
++    def test_lying_on_the_table_is_not_a_handoff(self):
++        # Иначе любой осмотр подвала наполнял бы инвентарь.
++        for reply in ('На столе лежит кинжал с чёрной рукоятью.',
++                      'Ты разглядываешь серебряный медальон.',
++                      'Гаррик берёт кинжал с чёрной рукоятью и уходит.'):
++            with self.subTest(reply=reply):
++                self.assertFalse(item_handoff('кинжал с чёрной рукоятью', reply))
++
++    def test_coin_payment_is_grounded_by_the_sum(self):
++        self.assertTrue(coin_change_grounded('silver', 10, 5, 'Стражник берёт пять серебряных.'))
++        self.assertFalse(coin_change_grounded('silver', 10, 4, 'Стражник берёт пять серебряных.'))
++
++    def test_income_needs_a_receiving_verb(self):
++        self.assertTrue(coin_change_grounded('silver', 10, 20,
++                                             'Староста отсчитывает тебе десять серебряных.'))
++        # «Цена — десять серебряных» это прайс, а не зачисление.
++        self.assertFalse(coin_change_grounded('silver', 10, 20, 'Цена — десять серебряных.'))
++
++
++class ItemReceiptTest(unittest.TestCase):
++    def test_gift_without_resource_events_reaches_the_sheet(self):
++        reply = 'Гаррик кивает и протягивает тебе кинжал с чёрной рукоятью.'
++        state = turn(hero(), 'беру кинжал', reply,
++                     {'inventory': [{'name': 'Кинжал с чёрной рукоятью', 'quantity': 1}]})
++        self.assertIn('Кинжал с чёрной рукоятью', names(state))
++
++    def test_invented_item_is_rejected(self):
++        reply = 'Гаррик кивает и протягивает тебе кинжал с чёрной рукоятью.'
++        state = turn(hero(), 'беру кинжал', reply,
++                     {'inventory': [{'name': 'Посох пламени', 'quantity': 1}]})
++        self.assertNotIn('Посох пламени', names(state))
++
++    def test_item_from_the_codex_is_granted_even_if_the_model_forgot_inventory(self):
++        # Энциклопедия уже знает предмет — значит он существует, и вручение по прозе
++        # достаточно, чтобы он оказался у героя.
++        entity = {'id': 'medal', 'kind': 'item', 'name': 'Серебряный медальон',
++                  'location': SCENE['location'], 'description': 'Награда.'}
++        state = turn(hero(world_entities=[entity]), 'забираю награду',
++                     'Староста вручает тебе серебряный медальон.', {})
++        self.assertIn('Серебряный медальон', names(state))
++
++    def test_codex_item_not_mentioned_is_not_granted(self):
++        entity = {'id': 'rope', 'kind': 'item', 'name': 'Верёвка',
++                  'location': SCENE['location'], 'description': 'Пенька.'}
++        state = turn(hero(world_entities=[entity]), 'осматриваюсь',
++                     'Староста хмурится и молчит.', {})
++        self.assertNotIn('Верёвка', names(state))
++
++    def test_quest_item_reward_arrives(self):
++        quest = {'id': 'q1', 'name': 'Пропавшая овца', 'status': 'active', 'current_stage': 1,
++                 'stages': [{'id': 's1', 'text': 'Найти овцу', 'done': True,
++                             'condition': {'event': 'visit', 'location': 'Луг'},
++                             'event': {'type': 'visit', 'evidence': 'Овца нашлась.'}}],
++                 'rewards': ['Серебряный медальон']}
++        state = turn(hero(quests=[quest]), 'закрываю квест',
++                     'Староста кивает и вручает тебе серебряный медальон.',
++                     {'quests': [{'id': 'q1', 'name': 'Пропавшая овца', 'status': 'completed'}]})
++        self.assertIn('Серебряный медальон', names(state))
++
++    def test_ammo_is_spent_on_a_shot_without_a_roll(self):
++        # Движок не списывал патрон (нет готовой проверки), значит правка модели — единственная.
++        state = turn(hero(), 'стреляю', 'Ты натягиваешь тетиву и отпускаешь стрелу.',
++                     {'inventory_remove': [{'name': 'Стрелы', 'quantity': 1}],
++                      'pending_check': {'kind': 'attack', 'title': 'Выстрел',
++                                        'target': 'Гоблин', 'ability': 'dex'}})
++        self.assertEqual(count(state, 'Стрелы'), 4)
++
++
++class WalletTest(unittest.TestCase):
++    def test_payment_without_resource_events_is_deducted(self):
++        state = turn(hero(), 'плачу пять серебряных',
++                     'Стражник берёт пять серебряных и отступает в сторону.', {'silver': 5})
++        self.assertEqual(state['silver'], 5)
++
++    def test_payment_with_a_sum_that_is_not_in_the_text_is_ignored(self):
++        state = turn(hero(), 'плачу', 'Стражник молча смотрит на тебя.', {'silver': 5})
++        self.assertEqual(state['silver'], 10)
++
++    def test_narration_cannot_credit_money(self):
++        # Награду объявляет контракт квеста, а не проза: иначе «+500 золотых» в тексте
++        # становились бы настоящими деньгами.
++        state = turn(hero(), 'забираю награду',
++                     'Староста отсчитывает тебе десять серебряных.', {'silver': 20})
++        self.assertEqual(state['silver'], 10)
++
++
++class PurchaseTest(unittest.TestCase):
++    def shop(self):
++        return hero(shop_offers=[{'offer_id': 'o1', 'location': SCENE['location'],
++                                  'item': 'Кинжал', 'seller_id': 'npc1', 'price': 5,
++                                  'currency': 'silver', 'stock': 3, 'direction': 'buy'}],
++                    world_entities=[{'id': 'npc1', 'kind': 'npc', 'name': 'Гаррик',
++                                     'role': 'торговец', 'location': SCENE['location'],
++                                     'description': 'Торговец.', 'life_state': 'alive'}])
++
++    def buy(self, delta, reply, action='покупаю кинжал'):
++        return turn(self.shop(), action, reply, delta)
++
++    def test_two_items_named_by_word_are_paid_and_delivered(self):
++        reply = 'Гаррик берёт десять серебряных и протягивает тебе два кинжала.'
++        state = self.buy({'purchase': {'item': 'Кинжал', 'currency': 'silver', 'price': 10,
++                                       'quantity': 2, 'seller_id': 'npc1',
++                                       'evidence': 'Гаррик берёт десять серебряных и протягивает тебе два кинжала.'}},
++                         reply, 'покупаю два кинжала')
++        self.assertEqual(state['silver'], 0)
++        self.assertEqual(count(state, 'Кинжал'), 2)
++
++    def test_unit_price_is_converted_to_the_seller_price(self):
++        reply = 'Гаррик берёт десять серебряных и протягивает тебе два кинжала.'
++        state = self.buy({'purchase': {'item': 'Кинжал', 'currency': 'silver', 'price': 5,
++                                       'quantity': 2, 'seller_id': 'npc1',
++                                       'evidence': 'Гаррик берёт десять серебряных и протягивает тебе два кинжала.'}},
++                         reply, 'покупаю два кинжала')
++        self.assertEqual(state['silver'], 0)
++        self.assertEqual(count(state, 'Кинжал'), 2)
++
++    def test_missing_quantity_means_one(self):
++        reply = 'Гаррик берёт пять серебряных и протягивает тебе кинжал.'
++        state = self.buy({'purchase': {'item': 'Кинжал', 'currency': 'silver', 'price': 5,
++                                       'seller_id': 'npc1',
++                                       'evidence': 'Гаррик берёт пять серебряных и протягивает тебе кинжал.'}},
++                         reply)
++        self.assertEqual(state['silver'], 5)
++        self.assertEqual(count(state, 'Кинжал'), 1)
++
++    def test_cancelled_deal_moves_nothing(self):
++        reply = 'Покупка не состоялась. Гаррик убирает кинжал под прилавок.'
++        state = self.buy({'purchase': {'item': 'Кинжал', 'currency': 'silver', 'price': 5,
++                                       'seller_id': 'npc1',
++                                       'evidence': 'Покупка не состоялась.'}},
++                         reply)
++        self.assertEqual(state['silver'], 10)
++        self.assertNotIn('Кинжал', names(state))
++
++
++class StatedCountTest(unittest.TestCase):
++    def test_count_through_the_item_name(self):
++        for text, item, expected in (('Он протягивает два кинжала.', 'Кинжал', 2),
++                                     ('Ты получаешь три пайка.', 'Паёк', 3),
++                                     ('Он даёт пять стрел.', 'Стрелы', 5),
++                                     ('Кинжал один.', 'Кинжал', None)):
++            with self.subTest(text=text):
++                self.assertEqual(stated_item_count(text, item), expected)
++
++    def test_unit_price_quote_accepts_the_total_sum(self):
++        self.assertTrue(trade_evidence(
++            {'item': 'Кинжал', 'currency': 'silver', 'price': 5, 'quantity': 2,
++             'evidence': 'Гаррик берёт десять серебряных и протягивает тебе два кинжала.'},
++            'Гаррик берёт десять серебряных и протягивает тебе два кинжала. Ты забираешь покупку.',
++            quantity=2))
++
++
++if __name__ == "__main__":
++    unittest.main()

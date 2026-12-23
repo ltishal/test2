@@ -1,0 +1,553 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.3.3"
++APP_REVISION = "world-alpha6.3.4"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/engine/combat.py b/engine/combat.py
+--- a/engine/combat.py
++++ b/engine/combat.py
+@@ -8,6 +8,7 @@ from engine.effects import change_pool, effect_context, check_bonus, hero_incapa
+ from engine.clock import advance_action
+ from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, WEAPONS, ARMOR
+ from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, records, text, is_present, life_state
++from engine.crime import record_civilian_kill
+ 
+ ELEMENTS = {"physical", "fire", "cold", "lightning", "thunder", "poison", "arcane", "radiant", "shadow"}
+ STYLE = {"balanced", "aggressive", "defensive", "caster"}
+@@ -531,6 +532,9 @@ def award_victory(state, target):
+         xp = VICTORY_XP.get(threat if isinstance(threat, str) else "", VICTORY_XP["normal"])
+         state["xp"] = bounded_int(state.get("xp"), 0, 2_000_000_000, 0) + xp
+         target["combat_xp_paid"] = True
++        # Единая точка, где движок признаёт победу (и бой по /attack, и рассказ):
++        # если убит мирный — свидетели запоминают, репутация падает.
++        record_civilian_kill(state, target)
+ 
+ 
+ def hero_ability(state, name):
+diff --git a/engine/crime.py b/engine/crime.py
+new file mode 100644
+--- /dev/null
++++ b/engine/crime.py
+@@ -0,0 +1,88 @@
++"""Последствия убийства мирных NPC: свидетели и репутация.
++
++Убийство гражданского (класс угрозы civilian) — не только 5 опыта. Момент —
++award_victory (engine/combat.py): hp мирного дошёл до нуля от удара героя;
++побеждён он при этом или мёртв, движок платит за это VICTORY_XP['civilian'],
++и для свидетелей он убит. Кто видел расправу, тот это запоминает:
++
++  * отношение свидетеля к герою падает на WITNESS_ATTITUDE (было 0 — станет -40);
++  * при отношении WITNESS_HOSTILE_AT и ниже свидетель становится враждебен —
++    той же меткой status, по которой движок уже отличает врага (hostile()),
++    поэтому следующий бой с ним пойдёт по боевой таблице, а не по гражданской;
++  * свидетель попадает в «связи» (relationships) с пометкой, что он видел;
++  * репутация героя (state['reputation']) падает на REPUTATION_PER_WITNESS
++    за каждого свидетеля.
++
++Никто не видел — никто и не узнал: отношение и репутация не меняются.
++Считает сервер по уже подтверждённому движком событию (hp цели дошёл до нуля
++от удара героя), а не по прозе: evidence_ok здесь не нужен.
++"""
++from engine.world import is_present, key, text
++
++WITNESS_ATTITUDE = 40            # на сколько падает отношение свидетеля
++WITNESS_HOSTILE_AT = -40         # при таком отношении свидетель — враг
++REPUTATION_PER_WITNESS = 15      # дурной славы за каждого свидетеля
++REPUTATION_LIMIT = 100           # граница значения: -100..100
++HOSTILE_STATUS = "враждебен"
++RELATION_NOTE = "Видел(а), как герой убил {name}."
++
++
++def is_civilian(entity):
++    """Мирный NPC: класс угрозы civilian (его ставит default_threat, 6.3.1)."""
++    return (isinstance(entity, dict) and entity.get("kind") == "npc"
++            and entity.get("threat") == "civilian")
++
++
++def witnesses(state, victim):
++    """Живые NPC в локации жертвы, кроме неё самой, — те, кто мог видеть."""
++    entities = state.get("world_entities")
++    entities = entities if isinstance(entities, list) else []
++    scene = state.get("scene") if isinstance(state.get("scene"), dict) else {}
++    place = key(victim.get("location")) or key(scene.get("location"))
++    participants = scene.get("participants") if isinstance(scene.get("participants"), list) else []
++    in_scene = {key(name) for name in participants}
++    found = []
++    for entity in entities:
++        if (not isinstance(entity, dict) or entity.get("kind") != "npc"
++                or entity.get("id") == victim.get("id") or not is_present(entity)):
++            continue
++        here = key(entity.get("location"))
++        if (place and here == place) or (not here and key(entity.get("name")) in in_scene):
++            found.append(entity)
++    return found
++
++
++def record_civilian_kill(state, victim):
++    """Убийство мирного увидели свидетели: их отношение падает, слава — тоже.
++
++    Возвращает список свидетелей (пустой — никто не видел).
++    Идемпотентно: повторный вызов для той же жертвы ничего не меняет.
++    """
++    if not is_civilian(victim) or victim.get("civilian_kill_recorded"):
++        return []
++    victim["civilian_kill_recorded"] = True
++    seen = witnesses(state, victim)
++    if not seen:
++        return []
++    name = text(victim.get("name"), 160) or "мирного жителя"
++    relationships = state.get("relationships")
++    relationships = list(relationships) if isinstance(relationships, list) else []
++    for witness in seen:
++        before = witness.get("attitude") if type(witness.get("attitude")) is int else 0
++        after = max(-REPUTATION_LIMIT, min(REPUTATION_LIMIT, before - WITNESS_ATTITUDE))
++        witness["attitude"] = after
++        if after <= WITNESS_HOSTILE_AT:
++            witness["status"] = HOSTILE_STATUS
++        who = text(witness.get("name"), 160)
++        note = RELATION_NOTE.format(name=name)
++        entry = next((item for item in relationships if isinstance(item, dict)
++                      and key(item.get("name")) == key(who)), None)
++        if entry is None:
++            relationships.append({"name": who, "attitude": after, "note": note})
++        else:
++            entry.update({"attitude": after, "note": note})
++    state["relationships"] = relationships
++    old = state.get("reputation") if type(state.get("reputation")) is int else 0
++    state["reputation"] = max(-REPUTATION_LIMIT,
++                              min(REPUTATION_LIMIT, old - REPUTATION_PER_WITNESS * len(seen)))
++    return seen
+diff --git a/engine/rewards.py b/engine/rewards.py
+--- a/engine/rewards.py
++++ b/engine/rewards.py
+@@ -196,8 +196,18 @@ def settle_rewards(merged, current, old_quests, *, outcomes, latest, achievement
+     merged["quest_xp_paid_ids"] = sorted(paid_ids)
+ 
+ 
+-LEVEL_THRESHOLDS = {2: 100, 3: 250, 4: 500, 5: 1000, 6: 2000,
+-                   7: 3500, 8: 5500, 9: 8000, 10: 12000}
++# Кривая уровней: XP, с которого начинается уровень. Уровни 2–10 — как были
++# (контракт alpha 5.3.2). Дальше вместо ровного «+5000 за уровень» — растущая
++# ступень: 3200, 3600, ... 6800 (арифметическая прогрессия, +400 за ступень).
++# Сумма та же, что была у плоского хвоста: 50 000 XP на десять уровней, поэтому
++# 20-й уровень стоит там же — 62 000 XP, — а ступени больше не равны.
++LEVEL_THRESHOLDS = {
++    2: 100, 3: 250, 4: 500, 5: 1000, 6: 2000,
++    7: 3500, 8: 5500, 9: 8000, 10: 12000,
++    11: 15200, 12: 18800, 13: 22800, 14: 27200, 15: 32000,
++    16: 37200, 17: 42800, 18: 48800, 19: 55200, 20: 62000,
++}
++MAX_LEVEL = max(LEVEL_THRESHOLDS)
+ 
+ 
+ def level_for_xp(xp):
+@@ -205,14 +215,18 @@ def level_for_xp(xp):
+     for target, threshold in LEVEL_THRESHOLDS.items():
+         if xp >= threshold:
+             level = target
+-    if xp >= LEVEL_THRESHOLDS[10]:
+-        level = 10 + (xp - LEVEL_THRESHOLDS[10]) // 5000
+-    return min(20, level)
++    return level
+ 
+ 
+ def xp_threshold_for_level(level):
++    """XP, с которого начинается следующий уровень.
++
++    На потолке (20) следующего уровня нет: xp_next — порог самого 20-го, и
++    полоса опыта на максимуме полная. Раньше здесь жило правило «+5000»,
++    которое на 20-м уровне отдавало 67 000 — порог несуществующего 21-го.
++    """
+     if level <= 1:
+         return LEVEL_THRESHOLDS[2]
+-    if level <= 9:
++    if level < MAX_LEVEL:
+         return LEVEL_THRESHOLDS[level + 1]
+-    return 12000 + (level - 9) * 5000
++    return LEVEL_THRESHOLDS[MAX_LEVEL]
+diff --git a/engine/state.py b/engine/state.py
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -88,6 +88,9 @@ DEFAULT_STATE = {
+     "weapon_in_hand": "", "restrained": False,
+     "scene": {}, "facts": [],
+     "level_history": [], "xp_event_ids": [], "quest_xp_awards": [], "level_pending": 0,
++    # Репутация героя, -100..100. Считает сервер (engine/crime.py) по свидетелям
++    # убийств мирных NPC; модель её не пишет — поле в SERVER_OWNED.
++    "reputation": 0,
+     # Правило нуля хитов. Влияет только на переход при hp 0.
+     "death_mode": "standard"
+ }
+@@ -95,7 +98,8 @@ DEFAULT_STATE = {
+ # Основные поля листа и краткие условия текущих квестов для мастера.
+ STATE_FIELDS = ("name", "race", "class", "background", "level", "xp", "xp_next",
+                 "hp", "max_hp", "gold", "silver", "copper", "stats", "conditions", "position",
+-                "cover", "weapon_in_hand", "armor_equipped", "restrained", "mana", "max_mana")
++                "cover", "weapon_in_hand", "armor_equipped", "restrained", "mana", "max_mana",
++                "reputation")
+ STATE_NOTE = ("[ЛИСТ ПОСЛЕ ПРЕДЫДУЩЕГО ОТВЕТА МАСТЕРА. "
+               "Текущий ход игрока ещё не учтён. Используй числа отсюда.]\n")
+ 
+diff --git a/engine/turn_protocol.py b/engine/turn_protocol.py
+--- a/engine/turn_protocol.py
++++ b/engine/turn_protocol.py
+@@ -34,6 +34,8 @@ APPLICABLE_FIELDS = KNOWN_FIELDS - IGNORED
+ SERVER_OWNED = {
+     'down', 'death_mode', 'deaths', 'rewinds', 'death_choice', 'checkpoint',
+     'finished', 'fallen', 'character_setup_pending', 'last_state_event_id',
++    # Репутацию считает engine/crime.py по свидетелям; мастер её не двигает.
++    'reputation',
+ }
+ 
+ 
+diff --git a/templates/index.html b/templates/index.html
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -567,7 +567,7 @@ function resetSession() {
+ 
+ const EMPTY_STATE = {
+   name:"Пустой", race:"", class:"", background:"",
+-  level:1, xp:0, xp_next:100,
++  level:1, xp:0, xp_next:100, reputation:0,
+   hp:10, max_hp:10, gold:0, silver:0, copper:0,
+   stats:{str:10,dex:10,con:10,int:10,wis:10,cha:10},
+   proficiencies:[], skills:[], abilities:[],
+@@ -1961,6 +1961,7 @@ async function doSheet() {
+     ${state.background ? `<div class="kv"><span class="k">Предыстория</span><span class="v">${esc(state.background)}</span></div>` : ''}
+     <div class="kv"><span class="k">Уровень</span><span class="v">${state.level}${state.level_pending ? ` · повышение доступно (${state.level_pending})` : ''}</span></div>
+     <div class="kv"><span class="k">Опыт</span><span class="v">${state.xp} / ${state.xp_next}</span></div>
++    ${typeof state.reputation === 'number' && state.reputation !== 0 ? `<div class="kv"><span class="k">Репутация</span><span class="v">${state.reputation}</span></div>` : ''}
+     <div class="kv"><span class="k">Здоровье</span><span class="v">${state.hp} / ${state.max_hp}</span></div>
+     <div class="kv" style="align-items:flex-start"><span class="k">Смерть</span><span class="v" style="text-align:right">
+       <select id="deathModeSelect" onchange="setDeathMode(this.value)" style="background:var(--bg-secondary,#1a1a1a);color:inherit;border:1px solid #444;border-radius:6px;padding:4px 6px;font-size:12px">
+diff --git a/tests/test_alpha52_levels.py b/tests/test_alpha52_levels.py
+--- a/tests/test_alpha52_levels.py
++++ b/tests/test_alpha52_levels.py
+@@ -2,19 +2,28 @@
+ 
+ The numbers below are the game's balance contract, written out explicitly so that a
+ silent change to LEVEL_THRESHOLDS fails here instead of reaching players.
++
++Alpha 6.3.4 changed the curve on purpose, and the contract was moved with it:
++levels 2-10 are untouched; above 10 the flat "+5000 per level" (ten equal steps)
++became a growing step (3200, 3600, ... 6800, +400 each). The sum is the same
++50 000 XP, so level 20 is still reached at 62 000 XP. At the ceiling xp_next now
++equals the threshold of level 20 itself (62 000) instead of 67 000, the start of
++a level 21 that does not exist — the XP bar is full at level 20.
+ """
+ import unittest
+ 
+-from engine.rewards import LEVEL_THRESHOLDS, level_for_xp, xp_threshold_for_level
++from engine.rewards import MAX_LEVEL, LEVEL_THRESHOLDS, level_for_xp, xp_threshold_for_level
+ 
+ # XP at which each level begins.
+ EXPECTED_THRESHOLDS = {2: 100, 3: 250, 4: 500, 5: 1000, 6: 2000,
+-                       7: 3500, 8: 5500, 9: 8000, 10: 12000}
++                       7: 3500, 8: 5500, 9: 8000, 10: 12000,
++                       11: 15200, 12: 18800, 13: 22800, 14: 27200, 15: 32000,
++                       16: 37200, 17: 42800, 18: 48800, 19: 55200, 20: 62000}
+ 
+-# XP at which the level above begins, from 11 upward (+5000 per level).
++# XP at which the level above begins.
+ EXPECTED_NEXT = {1: 100, 2: 250, 3: 500, 4: 1000, 5: 2000, 6: 3500, 7: 5500,
+-                 8: 8000, 9: 12000, 10: 17000, 11: 22000, 12: 27000, 13: 32000,
+-                 14: 37000, 15: 42000, 16: 47000, 17: 52000, 18: 57000, 19: 62000}
++                 8: 8000, 9: 12000, 10: 15200, 11: 18800, 12: 22800, 13: 27200,
++                 14: 32000, 15: 37200, 16: 42800, 17: 48800, 18: 55200, 19: 62000}
+ 
+ 
+ class LevelCurveTest(unittest.TestCase):
+@@ -61,6 +70,31 @@ class LevelCurveTest(unittest.TestCase):
+         self.assertEqual(xp_threshold_for_level(1), 100)
+         self.assertEqual(xp_threshold_for_level(0), 100)
+ 
++    def test_steps_above_ten_grow(self):
++        """Было десять ровных ступеней по 5000; теперь каждая следующая больше."""
++        steps = [LEVEL_THRESHOLDS[level] - LEVEL_THRESHOLDS[level - 1] for level in range(11, 21)]
++        self.assertEqual(steps, [3200, 3600, 4000, 4400, 4800, 5200, 5600, 6000, 6400, 6800])
++        self.assertEqual(steps, sorted(steps))
++        self.assertEqual(len(set(steps)), len(steps), "ступени не должны быть равны")
++
++    def test_the_tail_still_sums_to_fifty_thousand(self):
++        """Потолок не уехал: 20-й уровень по-прежнему на 62 000 XP."""
++        self.assertEqual(LEVEL_THRESHOLDS[20], 62000)
++        self.assertEqual(LEVEL_THRESHOLDS[20] - LEVEL_THRESHOLDS[10], 50000)
++
++    def test_ceiling_reports_its_own_threshold(self):
++        """На 20-м уровне xp_next — порог самого 20-го, а не несуществующего 21-го."""
++        self.assertEqual(xp_threshold_for_level(MAX_LEVEL), LEVEL_THRESHOLDS[20])
++        self.assertEqual(xp_threshold_for_level(MAX_LEVEL), 62000)
++        self.assertEqual(xp_threshold_for_level(MAX_LEVEL + 5), 62000)
++
++    def test_xp_bar_is_full_at_the_ceiling(self):
++        """state['xp'] / state['xp_next'] на 20-м уровне — 100%."""
++        xp = LEVEL_THRESHOLDS[20]
++        self.assertEqual(level_for_xp(xp), MAX_LEVEL)
++        self.assertEqual(xp, xp_threshold_for_level(level_for_xp(xp)))
++        self.assertEqual(MAX_LEVEL, 20)
++
+ 
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/tests/test_alpha634_civilian_consequences.py b/tests/test_alpha634_civilian_consequences.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha634_civilian_consequences.py
+@@ -0,0 +1,250 @@
++"""Alpha 6.3.4: последствия убийства мирных NPC — свидетели и репутация.
++
++Убийство гражданского (threat='civilian') было только строкой опыта в 5 XP:
++свидетель расправы никак не реагировал, а дурная слава героя нигде не
++копилась. Теперь движок, признав победу (award_victory — одна точка и для
++/attack, и для рассказа), спрашивает engine/crime.py:
++
++  * кто видел — живые NPC в той же локации, кроме самой жертвы;
++  * у каждого свидетеля отношение к герою падает на 40 (0 → -40);
++  * на -40 и ниже свидетель становится враждебным (status, hostile());
++  * свидетель попадает в «связи» (relationships) с пометкой, что он видел;
++  * репутация героя (state['reputation']) падает на 15 за каждого свидетеля.
++
++Без свидетелей — ни отношения, ни репутация не меняются: некому рассказать.
++Существа (волки) свидетелями не считаются, мёртвые, побеждённые и сбежавшие —
++тоже. Репутация — поле сервера: рассказ её не двигает.
++"""
++import unittest
++from copy import deepcopy
++
++from campaign import roll_result
++from engine.combat import VICTORY_XP, combat_turn
++from engine.crime import (HOSTILE_STATUS, REPUTATION_PER_WITNESS, WITNESS_ATTITUDE,
++                          record_civilian_kill, witnesses)
++from engine.state import DEFAULT_STATE, apply_state
++from engine.turn_protocol import validate_delta_report
++from engine.world import hostile
++
++LOCATION = "Двор"
++NAME = "Торговец Тарек"
++WITNESS = "Кузнец Бран"
++
++
++def npc(**over):
++    """Жертва: мирный NPC, уже мёртвый от удара героя."""
++    entity = {"id": "t1", "name": NAME, "kind": "npc", "role": "торговец", "location": LOCATION,
++              "status": "погиб", "threat": "civilian", "hp": 0, "max_hp": 8, "life_state": "dead"}
++    entity.update(over)
++    return entity
++
++
++def witness(**over):
++    entity = {"id": "w1", "name": WITNESS, "kind": "npc", "role": "кузнец", "location": LOCATION,
++              "status": "стоит", "life_state": "alive"}
++    entity.update(over)
++    return entity
++
++
++def state(entities, **over):
++    base = deepcopy(DEFAULT_STATE)
++    base.update({"name": "Пук", "race": "человек", "class": "воин", "character_setup_pending": False,
++                 "scene": {"location": LOCATION, "time": "День 1, 10:00", "participants": [], "situation": ""},
++                 "world_entities": entities})
++    base.update(over)
++    return base
++
++
++def delta_apply(messages, st, result=None, **delta):
++    return apply_state(deepcopy(messages), st, None, result, inline_delta=delta,
++                       fetch_delta=lambda *a: (_ for _ in ()).throw(AssertionError("сеть")))
++
++
++def hero(entities):
++    return {"name": "Лея", "hp": 20, "max_hp": 20, "xp": 0, "gold": 10, "silver": 0, "copper": 0,
++            "scene": {"location": LOCATION}, "stats": {"dex": 14, "int": 16},
++            "reputation": 0, "relationships": [], "world_entities": entities}
++
++
++class CivilianKillConsequencesTest(unittest.TestCase):
++    """engine/crime.py: кто свидетель, насколько падает отношение и репутация."""
++
++    def test_witness_loses_attitude_and_turns_hostile(self):
++        st = state([npc(), witness()])
++        seen = record_civilian_kill(st, st["world_entities"][0])
++        self.assertEqual([item["id"] for item in seen], ["w1"])
++        brahn = st["world_entities"][1]
++        self.assertEqual(brahn["attitude"], -WITNESS_ATTITUDE)
++        self.assertEqual(brahn["status"], HOSTILE_STATUS)
++        self.assertTrue(hostile(brahn), "метка враждебности должна работать для hostile()")
++
++    def test_no_witnesses_no_consequences(self):
++        st = state([npc()])
++        self.assertEqual(record_civilian_kill(st, st["world_entities"][0]), [])
++        self.assertEqual(st["reputation"], 0)
++        self.assertEqual(st["relationships"], [])
++
++    def test_reputation_falls_per_witness(self):
++        st = state([npc(), witness(), witness(id="w2", name="Трактирщица Марта")])
++        seen = record_civilian_kill(st, st["world_entities"][0])
++        self.assertEqual(len(seen), 2)
++        self.assertEqual(st["reputation"], -2 * REPUTATION_PER_WITNESS)
++
++    def test_relationship_entry_names_witness_and_victim(self):
++        st = state([npc(), witness()])
++        record_civilian_kill(st, st["world_entities"][0])
++        entry, = st["relationships"]
++        self.assertEqual(entry["name"], WITNESS)
++        self.assertEqual(entry["attitude"], -WITNESS_ATTITUDE)
++        self.assertIn(NAME, entry["note"])
++
++    def test_existing_relationship_entry_is_updated_not_duplicated(self):
++        st = state([npc(), witness(attitude=10)],
++                   relationships=[{"name": "кузнец бран", "attitude": 10, "note": "старое"}])
++        record_civilian_kill(st, st["world_entities"][0])
++        self.assertEqual(len(st["relationships"]), 1)
++        entry = st["relationships"][0]
++        self.assertEqual(entry["attitude"], 10 - WITNESS_ATTITUDE)
++        self.assertIn(NAME, entry["note"])
++
++    def test_dead_defeated_and_escaped_npcs_are_not_witnesses(self):
++        dead = witness(id="w1", life_state="dead", hp=0, status="погиб")
++        defeated = witness(id="w2", life_state="defeated", hp=0, status="побеждён")
++        escaped = witness(id="w3", status="убежал")
++        st = state([npc(), dead, defeated, escaped])
++        self.assertEqual(witnesses(st, st["world_entities"][0]), [])
++
++    def test_npc_in_another_location_is_not_a_witness(self):
++        st = state([npc(), witness(location="Рынок")])
++        self.assertEqual(witnesses(st, st["world_entities"][0]), [])
++        self.assertEqual(record_civilian_kill(st, st["world_entities"][0]), [])
++        self.assertEqual(st["reputation"], 0)
++
++    def test_creature_is_not_a_witness(self):
++        wolf = {"id": "wolf", "name": "Волк", "kind": "creature", "location": LOCATION,
++                "status": "рычит", "life_state": "alive"}
++        st = state([npc(), wolf])
++        self.assertEqual(record_civilian_kill(st, st["world_entities"][0]), [])
++
++    def test_second_call_for_the_same_victim_is_a_noop(self):
++        st = state([npc(), witness()])
++        victim = st["world_entities"][0]
++        record_civilian_kill(st, victim)
++        first = (st["reputation"], st["world_entities"][1]["attitude"], len(st["relationships"]))
++        record_civilian_kill(st, victim)
++        second = (st["reputation"], st["world_entities"][1]["attitude"], len(st["relationships"]))
++        self.assertEqual(first, second)
++
++    def test_kill_of_a_regular_enemy_is_not_a_crime(self):
++        raider = npc(threat="normal", name="Наёмник", status="погиб")
++        st = state([raider, witness()])
++        self.assertEqual(record_civilian_kill(st, st["world_entities"][0]), [])
++        self.assertEqual(st["reputation"], 0)
++        self.assertEqual(st["world_entities"][1].get("attitude"), None)
++        self.assertEqual(st["world_entities"][1]["status"], "стоит")
++
++    def test_friendly_witness_is_not_instantly_hostile(self):
++        friend = witness(attitude=60)
++        st = state([npc(), friend])
++        record_civilian_kill(st, st["world_entities"][0])
++        self.assertEqual(friend["attitude"], 60 - WITNESS_ATTITUDE)
++        self.assertEqual(friend["status"], "стоит")
++        self.assertFalse(hostile(friend))
++
++    def test_attitude_and_reputation_stay_within_bounds(self):
++        st = state([npc(), witness(attitude=-80), witness(id="w2", name="Стражник")], reputation=-95)
++        record_civilian_kill(st, st["world_entities"][0])
++        self.assertEqual(st["world_entities"][1]["attitude"], -100)
++        self.assertEqual(st["reputation"], -100)
++
++    def test_second_witness_who_sees_another_murder_moves_further(self):
++        victim2 = npc(id="t2", name="Пекарь")
++        st = state([npc(), witness(), victim2])
++        record_civilian_kill(st, st["world_entities"][0])
++        record_civilian_kill(st, st["world_entities"][2])
++        self.assertEqual(st["world_entities"][1]["attitude"], -2 * WITNESS_ATTITUDE)
++        self.assertEqual(st["reputation"], -2 * REPUTATION_PER_WITNESS)
++
++
++class NarrativeKillConsequencesTest(unittest.TestCase):
++    """Рассказ: подтверждённый удар добивает гражданского — свидетель и репутация в итоге хода."""
++
++    REPLY = "Пук рубит торговца. Торговец Тарек падает навзничь и затихает."
++
++    def strike(self, entities, victim_id="t1"):
++        check = {"id": "c1", "kind": "damage", "title": "Удар", "target": NAME, "dc": None,
++                 "expr": "1d8+3", "effect": "", "ability": "str", "world_target_id": victim_id}
++        st = state(entities)
++        st["pending_check"] = check
++        result = roll_result(check, {"expr": "1d8+3", "rolls": [8], "check_id": "c1"})
++        return delta_apply([{"role": "user", "content": "[[БРОСОК]] 1d8+3 = 11."},
++                            {"role": "assistant", "content": self.REPLY}], st, result)
++
++    def test_witness_sees_the_kill_and_reputation_falls(self):
++        victim = npc(hp=1, max_hp=8, life_state="alive", status="стоит")
++        out = self.strike([victim, witness()])
++        after = {entity["id"]: entity for entity in out["world_entities"]}
++        self.assertEqual(after["t1"]["hp"], 0)
++        self.assertIn(after["t1"]["life_state"], ("defeated", "dead"),
++                      "движок записал победу над мирным — для свидетелей это расправа")
++        self.assertEqual(after["w1"]["attitude"], -WITNESS_ATTITUDE)
++        self.assertEqual(after["w1"]["status"], HOSTILE_STATUS)
++        self.assertEqual(out["reputation"], -REPUTATION_PER_WITNESS)
++        self.assertEqual(out["relationships"][-1]["name"], WITNESS)
++        self.assertEqual(out["xp"], VICTORY_XP["civilian"], "опыт за мирного не изменился")
++
++    def test_unseen_kill_leaves_reputation_alone(self):
++        victim = npc(hp=1, max_hp=8, life_state="alive", status="стоит")
++        out = self.strike([victim])
++        self.assertEqual(out["world_entities"][0]["hp"], 0)
++        self.assertEqual(out["reputation"], 0)
++        self.assertEqual(out["relationships"], [])
++        self.assertEqual(out["xp"], VICTORY_XP["civilian"])
++
++
++class AttackCommandConsequencesTest(unittest.TestCase):
++    """Приказ /attack: та же точка award_victory, те же последствия."""
++
++    def test_attack_kill_with_a_witness_costs_reputation(self):
++        victim = npc(hp=1, max_hp=1, life_state="alive", status="стоит")
++        out, _ = combat_turn(hero([victim, witness()]), "/attack", NAME, roller=lambda low, high: high)
++        after = {entity["id"]: entity for entity in out["world_entities"]}
++        self.assertEqual(after["t1"]["hp"], 0)
++        self.assertEqual(after["w1"]["attitude"], -WITNESS_ATTITUDE)
++        self.assertEqual(after["w1"]["status"], HOSTILE_STATUS)
++        self.assertEqual(out["reputation"], -REPUTATION_PER_WITNESS)
++        self.assertEqual(out["xp"], VICTORY_XP["civilian"])
++
++    def test_attack_kill_without_witnesses_leaves_reputation_alone(self):
++        victim = npc(hp=1, max_hp=1, life_state="alive", status="стоит")
++        out, _ = combat_turn(hero([victim]), "/attack", NAME, roller=lambda low, high: high)
++        self.assertEqual(out["reputation"], 0)
++        self.assertEqual(out["relationships"], [])
++
++
++class ReputationIsServerOwnedTest(unittest.TestCase):
++    """Репутацию двигает только движок: мастеру это поле не по рукам."""
++
++    def test_delta_with_reputation_is_refused_by_name(self):
++        delta, rejected = validate_delta_report({"hp_delta": -3, "hp_event": "удар", "reputation": 50})
++        self.assertEqual(delta, {"hp_delta": -3, "hp_event": "удар"})
++        self.assertIn("поле сервера", rejected[0])
++
++    def test_model_supplied_reputation_does_not_land(self):
++        st = state([npc(), witness()])
++        out = apply_state([{"role": "user", "content": "стою"},
++                           {"role": "assistant", "content": "На улице тихо."}],
++                          st, None, None, inline_delta=None,
++                          fetch_delta=lambda *a, **k: {"reputation": 50})
++        self.assertEqual(out["reputation"], 0)
++
++    def test_reputation_is_on_the_character_sheet_for_the_narrator(self):
++        from engine.state import STATE_FIELDS
++        self.assertIn("reputation", STATE_FIELDS)
++
++    def test_default_state_has_reputation(self):
++        self.assertEqual(DEFAULT_STATE["reputation"], 0)
++
++
++if __name__ == "__main__":
++    unittest.main()

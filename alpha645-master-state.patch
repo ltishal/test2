@@ -1,0 +1,534 @@
+diff --git a/README.txt b/README.txt
+index 2f94040..3d12499 100644
+--- a/README.txt
++++ b/README.txt
+@@ -2,11 +2,16 @@
+ ================================================================================
+ 
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+-2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3 и 6.4.4 (APP_REVISION = "world-alpha6.4.4").
++2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4 и 6.4.5 (APP_REVISION = "world-alpha6.4.5").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+-к старым и приведены дословно. Код, тесты, патчи, манифесты и прошлые архивы —
+-рядом, в полном архиве проекта.
++к старым и приведены дословно. Код, тесты и патчи — рядом, в полном архиве проекта;
++манифест в архиве один — текущего выпуска, манифесты прошлых выпусков убраны (см. 6.4.5).
++
++Релиз 6.4.5 — мастеру актуальное состояние: лист состояния (hp, деньги, инвентарь, бой, квесты)
++приходит последним сообщением перед действием игрока, а не вторым после системного промпта, и не
++растворяется в системном блоке при пересборке контекста; формулировка листа — «единственные верные».
++Подробности — в разделе Alpha 6.4.5 ниже и в alpha645-master-state.patch.
+ 
+ Релиз 6.4.4 — варианты редкости и зачарования для доспехов и щитов: бонус редкости и зачарования
+ поднимает КБ доспеха (не выше 20) и прибавку щита к КБ (не выше 4), вариант собирается конструктором
+@@ -48,6 +53,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 6.4.5 — мастеру актуальное состояние: лист последним перед действием игрока
+   Alpha 6.4.4 — варианты редкости и зачарования для доспехов и щитов: КБ доспеха, бонус щита, конструктор и проза
+   Alpha 6.4.3 — баланс мелких существ (крыса — minor, 8 HP против 14 HP у героя) и длинная партия: 40 ходов через HTTP и SQLite
+   Alpha 6.4.2 — инвентарь/энциклопедия/NPC: списание использованного, локация и владелец, обратный выкуп, топор и щит; база оружия
+@@ -81,6 +87,97 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 6.4.5 — мастеру актуальное состояние: лист последним перед действием игрока
++================================================================================
++
++Собрано 2026-12-20 из рабочего дерева (APP_REVISION = "world-alpha6.4.5").
++
++Что было
++--------
++
++1. Лист состояния (state_context) приходил мастеру вторым сообщением — сразу после
++   системного промпта. Дальше шёл собственный прошлый рассказ мастера, и модель
++   продолжала числа из него, даже если движок их не принял: отклонённые поля дельты,
++   серверные команды, смерть, левелап.
++2. В _messages_with_memory (app.py) лист растворялся в системном блоке — то есть даже
++   в тех путях, где он стоял в конце, он всё равно уезжал наверх, к промпту.
++
++Что добавлено и изменено
++------------------------
++
++engine/state.py:
++
++  * STATE_NOTE — «[ЛИСТ ПЕРЕД ХОДОМ ИГРОКА. Это состояние движка после предыдущего
++    ответа мастера; текущий ход ещё не учтён. Числа, предметы и статусы отсюда —
++    единственные верные; свой прошлый рассказ сверяй с листом.]».
++
++engine/turns.py (prepare_narration):
++
++  * лист состояния ставится последним сообщением перед действием игрока:
++    messages[:-1] + [лист] + messages[-1:], а не вторым после системного промпта;
++  * остальной порядок не изменился: системный промпт, история переписки, лист,
++    действие игрока.
++
++app.py (_messages_with_memory, _with_state_note):
++
++  * лист состояния больше не растворяется в системном блоке: он остаётся последним
++    сообщением перед действием игрока и после пересборки контекста с резюме;
++  * старые сохранения и первый ход (character_setup) — то же место листа.
++
++Стоимость: лист теперь едет в хвосте контекста каждый ход, а не в общем системном
++блоке, — это чуть дороже по префиксу, зато мастер читает актуальные числа прямо перед
++ответом.
++
++tests/test_alpha645_master_state.py — новый файл, 18 тестов:
++
++  SheetPositionTest (8): лист — предпоследний, действие — последнее; лист больше не
++    второй; лист ровно один; порядок ролей system,user,assistant,system,user; без
++    системного промпта; solo-путь; первый ход (STATE_NOTE_SETUP); в системном промпте
++    листа нет.
++  SheetContentTest (7): числа из состояния; изменённое состояние важнее старого;
++    инвентарь и надетое; roll_result/rule_effect в листе; формулировка STATE_NOTE;
++    числа из прозы мастера в лист не попадают.
++  MemoryOrderTest (4): _messages_with_memory оставляет лист перед действием; листа нет
++    в системном блоке; лист переживает свёртку памяти; первый ход — тоже.
++
++Проверка: 1063 passed (было 1045, +18); eval scripted — протокол и применение 16/16.
++
++Что осталось из списка «что дальше»
++------------------------------------
++
++  список «что дальше» закрыт: всё выпущено в 6.3.0–6.3.7 и 6.4.0–6.4.5.
++
++Как поставить
++-------------
++
++Заменить содержимое репозитория целиком (сохранив свои saves/ и .env) или поверх 6.4.4:
++
++    patch -p1 < alpha645-master-state.patch
++    python3 -m pytest -q
++
++После деплоя в логах Railway: `[boot] app_revision=world-alpha6.4.5`.
++
++Состав архива
++-------------
++
++Убрано 20 файлов, архив — 141 запись вместо 161 (было ~1,03 МБ, стало ~0,89 МБ):
++
++  * 18 манифестов прошлых выпусков (manifest-alpha600 … manifest-alpha644 и
++    manifest-alpha600-full-update) — описывали архивы, которых в архиве нет, и никем не
++    читались: манифест нужен один, текущего выпуска;
++  * agent-report.json — образец вывода агента-ревьюера; workflow создаёт его заново;
++  * eval/REPORT-alpha53.md — отчёт 5.3.3, заменён eval/report-scripted.md.
++
++Оставлено осознанно: патчи прошлых выпусков (на них ссылаются разделы «Как поставить»),
++eval/report-scripted.{json,md} (на них смотрит tests/test_alpha632_eval_truncated.py),
++CHANGELOG_ALPHA_5_3_0.md, REPORT-alpha54.md и TEST_RESULTS.txt — единственная запись
++истории до 5.9.0, README.txt начинается с 5.9.0.
++
++Патч alpha645-master-state.patch этих 20 файлов не трогает: он несёт только код, тесты и
++README. Если ставите патчем поверх 6.4.4 — удалите их вручную или возьмите полный архив.
++
++
+ ================================================================================
+ Alpha 6.4.4 — варианты редкости и зачарования для доспехов и щитов: КБ доспеха, бонус щита, конструктор и проза
+ ================================================================================
+diff --git a/app.py b/app.py
+index 3c4460a..247f44d 100644
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.4.4"
++APP_REVISION = "world-alpha6.4.5"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+@@ -609,6 +609,18 @@ def _recent_dialogue(dialogue):
+     return list(reversed(tail))
+ 
+ 
++def _with_state_note(tail, state_notes):
++    """Лист состояния — последним перед действием игрока.
++
++    Тот же порядок, что и в engine.turns.prepare_narration: мастер читает актуальные
++    числа непосредственно перед ответом, а не в системном блоке наверху.
++    """
++    if not state_notes:
++        return tail
++    note = {"role": "system", "content": "\n\n".join(state_notes)}
++    return tail[:-1] + [note] + tail[-1:] if tail else [note]
++
++
+ def _messages_with_memory(messages, session_id, *, character_setup=False, party_id=None):
+     summary = PARTIES.summary(party_id) if party_id else _summary_get(session_id)
+     dialogue = _dialogue_messages(messages)
+@@ -618,15 +630,17 @@ def _messages_with_memory(messages, session_id, *, character_setup=False, party_
+                  ("[РЕЗЮМЕ ПРОШЛОГО]", STATE_NOTE, STATE_NOTE_SETUP))]
+     if summary["text"]:
+         parts.append(f"[РЕЗЮМЕ ПРОШЛОГО]\n{summary['text']}")
+-    parts.extend(message["content"] for message in messages
+-                 if message.get("role") == "system"
+-                 and message["content"].startswith((STATE_NOTE, STATE_NOTE_SETUP)))
++    # Лист состояния не растворяется в системном блоке: он остаётся последним сообщением
++    # перед действием игрока — см. _with_state_note.
++    state_notes = [message["content"] for message in messages
++                   if message.get("role") == "system"
++                   and message["content"].startswith((STATE_NOTE, STATE_NOTE_SETUP))]
+     system = [{"role": "system", "content": "\n\n".join(parts)}] if parts else []
+     if character_setup:
+-        return system + dialogue[-1:]
++        return system + _with_state_note(dialogue[-1:], state_notes)
+     # Даже для старого сохранения без резюме ближайшая проверка остаётся целиком.
+     tail = _recent_dialogue(dialogue[max(0, min(summary["folded"], len(dialogue) - 3)):])
+-    return system + tail
++    return system + _with_state_note(tail, state_notes)
+ 
+ 
+ def _store_summary(party_id, session_id, text, folded):
+diff --git a/engine/state.py b/engine/state.py
+index d2a0cf6..769e3ea 100644
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -102,8 +102,12 @@ STATE_FIELDS = ("name", "race", "class", "background", "level", "xp", "xp_next",
+                 "hp", "max_hp", "gold", "silver", "copper", "stats", "conditions", "position",
+                 "cover", "weapon_in_hand", "armor_equipped", "shield_equipped", "restrained", "mana", "max_mana",
+                 "reputation")
+-STATE_NOTE = ("[ЛИСТ ПОСЛЕ ПРЕДЫДУЩЕГО ОТВЕТА МАСТЕРА. "
+-              "Текущий ход игрока ещё не учтён. Используй числа отсюда.]\n")
++# Лист состояния идёт мастеру последним сообщением перед действием игрока (см.
++# engine.turns.prepare_narration): модель читает актуальные числа непосредственно перед
++# ответом, а не в начале контекста, где их перекрывает её собственный прошлый рассказ.
++STATE_NOTE = ("[ЛИСТ ПЕРЕД ХОДОМ ИГРОКА. Это состояние движка после предыдущего ответа мастера; "
++              "текущий ход ещё не учтён. Числа, предметы и статусы отсюда — единственные верные; "
++              "свой прошлый рассказ сверяй с листом.]\n")
+ 
+ # На первом ходу лист ещё пуст: числа в state_context — заготовка DEFAULT_STATE,
+ # и подсказка «используй числа отсюда» заставляла модель скопировать десятки.
+diff --git a/engine/turns.py b/engine/turns.py
+index 5deb1e8..605396a 100644
+--- a/engine/turns.py
++++ b/engine/turns.py
+@@ -539,10 +539,14 @@ def prepare_narration(messages, game_state, action, check, result, *,
+                  "а подтверждение фактической выплаты оставь серверу. Начисление XP и монет по любому квесту показывает сервер.")
+     length_note = "" if setup_turn else "\n\n" + turn_rule + "\n\n" + LENGTH_NOTE
+     state_note = STATE_NOTE_SETUP if setup_turn else STATE_NOTE
+-    messages = messages[:1] + [{
++    # Лист состояния — последним перед действием игрока. Раньше он стоял вторым сообщением,
++    # сразу после системного промпта: дальше шёл собственный прошлый рассказ мастера, и модель
++    # продолжала числа из него, даже если движок их не принял. Теперь актуальные числа — то,
++    # что мастер читает непосредственно перед ответом.
++    messages = messages[:-1] + [{
+         "role": "system",
+         "content": (state_note + json.dumps(state_context, ensure_ascii=False) + length_note),
+-    }] + messages[1:]
++    }] + messages[-1:]
+     inline_enabled = bool(party and not setup_turn and next_upgrade_level is None and inline_state_enabled)
+     messages[0]["content"] += NPC_CONTINUITY_PROMPT
+     if inline_enabled:
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index 65ff019..cc40172 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -1,7 +1,7 @@
+ """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
+ 
+-С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (31 раздел,
+-от 6.4.4 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
++С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (32 раздела,
++от 6.4.5 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+ README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
+ правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
+ это документация подпапки агента, на неё ссылается workflow.
+@@ -35,7 +35,7 @@ class ReadmeSingleFile(unittest.TestCase):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+         self.assertGreaterEqual(len(heads), 30)
+-        self.assertTrue(heads[0].startswith("Alpha 6.4.4"))
++        self.assertTrue(heads[0].startswith("Alpha 6.4.5"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):
+diff --git a/tests/test_alpha645_master_state.py b/tests/test_alpha645_master_state.py
+new file mode 100644
+index 0000000..4bde9f4
+--- /dev/null
++++ b/tests/test_alpha645_master_state.py
+@@ -0,0 +1,280 @@
++"""Alpha 6.4.5: мастеру — актуальное состояние перед ответом.
++
++До 6.4.5 лист состояния стоял вторым сообщением контекста, сразу после системного
++промпта: дальше шёл собственный прошлый рассказ мастера, и модель продолжала числа
++из него, даже если движок их не принял. Теперь лист — последнее сообщение перед
++действием игрока (engine.turns.prepare_narration, app._messages_with_memory), а
++_messages_with_memory не растворяет его в системном блоке.
++
++Здесь проверяется само место листа в контексте, его содержимое (числа из состояния,
++а не из прозы), и то, что лист остаётся один и тот же после применения хода.
++"""
++import importlib.util
++import json
++import logging
++import os
++import sys
++import tempfile
++import types
++import unittest
++from contextlib import ExitStack
++from copy import deepcopy
++from pathlib import Path
++from unittest.mock import patch
++
++from engine.state import DEFAULT_STATE, STATE_NOTE, STATE_NOTE_SETUP
++from engine.turns import prepare_narration
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def _state(**changes):
++    state = deepcopy(DEFAULT_STATE)
++    state.update({"name": "Лис", "race": "Эльф", "class": "Маг", "background": "Скиталец",
++                  "hp": 9, "max_hp": 14, "gold": 3, "silver": 2, "copper": 0})
++    state.update(changes)
++    return state
++
++
++def _sheet(messages):
++    """Лист состояния: системное сообщение, которое стоит перед действием игрока."""
++    sheets = [m for m in messages
++              if m.get("role") == "system"
++              and isinstance(m.get("content"), str)
++              and m["content"].startswith((STATE_NOTE, STATE_NOTE_SETUP))]
++    return sheets
++
++
++def _sheet_json(messages):
++    sheet, = _sheet(messages)
++    body = sheet["content"]
++    body = body[body.index("{"):]
++    end = body.rindex("}") + 1
++    return json.loads(body[:end])
++
++
++class SheetPositionTest(unittest.TestCase):
++    """Лист состояния — последним перед действием игрока."""
++
++    def build(self, state=None, action="Осматриваю лес.", **kwargs):
++        state = state or _state()
++        messages = kwargs.pop("messages", None) or [
++            {"role": "system", "content": "Ты мастер."},
++            {"role": "user", "content": "Вхожу в лес."},
++            {"role": "assistant", "content": "Лес встречает тишиной."},
++            {"role": "user", "content": action},
++        ]
++        return prepare_narration(
++            messages, state, {"content": action}, kwargs.pop("check", None), kwargs.pop("result", None),
++            setup_turn=kwargs.pop("setup_turn", False), party=kwargs.pop("party", {"id": "p", "revision": 1}),
++            inline_state_enabled=kwargs.pop("inline_state_enabled", True),
++        )[0]
++
++    def test_sheet_is_second_to_last_and_action_is_last(self):
++        messages = self.build()
++        self.assertEqual(messages[-1]["role"], "user")
++        self.assertEqual(messages[-1]["content"], "Осматриваю лес.")
++        self.assertEqual(messages[-2]["role"], "system")
++        self.assertTrue(messages[-2]["content"].startswith(STATE_NOTE))
++
++    def test_sheet_is_not_the_second_message_anymore(self):
++        messages = self.build()
++        self.assertFalse(messages[1]["content"].startswith(STATE_NOTE))
++        self.assertEqual(messages[0]["role"], "system")
++
++    def test_sheet_is_the_only_state_message(self):
++        self.assertEqual(len(_sheet(self.build())), 1)
++
++    def test_sheet_comes_after_the_dialogue_not_before_it(self):
++        messages = self.build()
++        roles = [m["role"] for m in messages]
++        self.assertEqual(roles, ["system", "user", "assistant", "system", "user"])
++
++    def test_sheet_is_placed_even_without_a_system_prompt(self):
++        messages = self.build(messages=[{"role": "user", "content": "Осматриваю лес."}])
++        self.assertEqual([m["role"] for m in messages], ["system", "system", "user"])
++        self.assertTrue(messages[1]["content"].startswith(STATE_NOTE))
++
++    def test_solo_path_without_party_keeps_the_same_order(self):
++        messages = self.build(party=None, inline_state_enabled=False)
++        self.assertTrue(messages[-2]["content"].startswith(STATE_NOTE))
++        self.assertEqual(messages[-1]["content"], "Осматриваю лес.")
++
++    def test_setup_turn_uses_setup_note_and_still_comes_last(self):
++        state = _state()
++        state.pop("race")
++        state.pop("class")
++        messages = self.build(state=state, setup_turn=True)
++        self.assertTrue(messages[-2]["content"].startswith(STATE_NOTE_SETUP))
++        self.assertEqual(messages[-1]["content"], "Осматриваю лес.")
++
++    def test_inline_protocol_prompt_does_not_contain_the_sheet(self):
++        messages = self.build()
++        self.assertNotIn("ЛИСТ ПЕРЕД ХОДОМ ИГРОКА", messages[0]["content"])
++        self.assertIn("[[STATE_DELTA]]", messages[0]["content"])
++
++
++class SheetContentTest(unittest.TestCase):
++    """Лист несёт актуальные числа движка, а не прошлую прозу мастера."""
++
++    def build(self, state=None, **kwargs):
++        state = state or _state()
++        return prepare_narration(
++            [{"role": "system", "content": "Ты мастер."},
++             {"role": "user", "content": "Беру у торговца фонарь."}],
++            state, {"content": "Беру у торговца фонарь."}, None, None,
++            setup_turn=False, party={"id": "p", "revision": 1}, inline_state_enabled=True,
++        )[0]
++
++    def test_sheet_has_the_numbers_from_the_state(self):
++        sheet = _sheet_json(self.build())
++        self.assertEqual(sheet["hp"], 9)
++        self.assertEqual(sheet["max_hp"], 14)
++        self.assertEqual(sheet["gold"], 3)
++        self.assertEqual(sheet["silver"], 2)
++        self.assertEqual(sheet["name"], "Лис")
++
++    def test_sheet_shows_the_committed_change_not_the_old_number(self):
++        state = _state(hp=4, gold=11)
++        sheet = _sheet_json(self.build(state))
++        self.assertEqual(sheet["hp"], 4)
++        self.assertEqual(sheet["gold"], 11)
++
++    def test_sheet_carries_inventory_and_equipment(self):
++        state = _state(inventory=[{"id": "i1", "name": "Фонарь", "quantity": 1}],
++                       weapon_in_hand="Топор", armor_equipped="Кожаная броня",
++                       shield_equipped="Щит")
++        sheet = _sheet_json(self.build(state))
++        self.assertEqual([item["name"] for item in sheet["inventory"]], ["Фонарь"])
++        self.assertEqual(sheet["weapon_in_hand"], "Топор")
++        self.assertEqual(sheet["armor_equipped"], "Кожаная броня")
++        self.assertEqual(sheet["shield_equipped"], "Щит")
++
++    def test_sheet_carries_turn_results(self):
++        result = {"expr": "1d20", "total": 14, "success": True,
++                  "check": {"kind": "check", "title": "Заметить следы"}}
++        messages = prepare_narration(
++            [{"role": "system", "content": "Ты мастер."},
++             {"role": "user", "content": "Иду по следам."}],
++            _state(), {"content": "Иду по следам."}, result["check"], result,
++            setup_turn=False, party={"id": "p", "revision": 1}, inline_state_enabled=True,
++        )[0]
++        sheet = _sheet_json(messages)
++        self.assertEqual(sheet["roll_result"]["total"], 14)
++        self.assertIn("rule_effect", sheet)
++
++    def test_state_note_wording_says_the_sheet_is_the_only_truth(self):
++        self.assertIn("ЛИСТ ПЕРЕД ХОДОМ ИГРОКА", STATE_NOTE)
++        self.assertIn("единственные верные", STATE_NOTE)
++        self.assertIn("свой прошлый рассказ сверяй с листом", STATE_NOTE)
++
++    def test_sheet_does_not_take_numbers_from_the_masters_prose(self):
++        state = _state(hp=9, gold=3)
++        messages = prepare_narration(
++            [{"role": "system", "content": "Ты мастер."},
++             {"role": "user", "content": "Пью зелье."},
++             {"role": "assistant", "content": "Ты восстанавливаешь 50 HP и получаешь 999 золота."},
++             {"role": "user", "content": "Иду дальше."}],
++            state, {"content": "Иду дальше."}, None, None,
++            setup_turn=False, party={"id": "p", "revision": 1}, inline_state_enabled=True,
++        )[0]
++        sheet = _sheet_json(messages)
++        self.assertEqual(sheet["hp"], 9)
++        self.assertEqual(sheet["gold"], 3)
++        self.assertNotIn("999", messages[-2]["content"])
++
++
++class MemoryOrderTest(unittest.TestCase):
++    """_messages_with_memory не растворяет лист в системном блоке."""
++
++    @classmethod
++    def setUpClass(cls):
++        cls.temp = tempfile.TemporaryDirectory()
++        cls.stack = ExitStack()
++        cls.stack.enter_context(patch.dict(os.environ, {
++            "OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "", "SAVES_DIR": cls.temp.name,
++            "INLINE_STATE_ENABLED": "1", "OPENAI_BASE_URL": "http://invalid.invalid"}))
++        modules = {}
++        if importlib.util.find_spec("flask") is None:
++            fake = types.ModuleType("flask")
++
++            class Flask:
++                logger = logging.getLogger("rpg-test")
++
++                def __init__(self, *a): pass
++
++                def add_url_rule(self, *a, **kw): pass
++
++                def route(self, *a, **kw): return lambda f: f
++
++                def errorhandler(self, *a, **kw): return lambda f: f
++
++                def before_request(self, f): return f
++
++            fake.Flask = Flask
++            for name in ("request", "jsonify", "Response", "render_template",
++                         "stream_with_context", "current_app"):
++                setattr(fake, name, object())
++            modules["flask"] = fake
++        if importlib.util.find_spec("openai") is None:
++            fake = types.ModuleType("openai")
++            fake.OpenAI = lambda **kwargs: object()
++            modules["openai"] = fake
++        with patch.dict(sys.modules, modules):
++            spec = importlib.util.spec_from_file_location("rpg_test_app_state", ROOT / "app.py")
++            mod = importlib.util.module_from_spec(spec)
++            sys.modules[spec.name] = mod
++            spec.loader.exec_module(mod)
++        cls.m = mod
++
++    @classmethod
++    def tearDownClass(cls):
++        cls.m._SUMMARY_EXECUTOR.shutdown(wait=True)
++        cls.stack.close()
++        cls.temp.cleanup()
++
++    def messages(self):
++        state = _state()
++        narration = prepare_narration(
++            [{"role": "system", "content": "Ты мастер."},
++             {"role": "user", "content": "Вхожу в лес."},
++             {"role": "assistant", "content": "Лес встречает тишиной."},
++             {"role": "user", "content": "Осматриваю лес."}],
++            state, {"content": "Осматриваю лес."}, None, None,
++            setup_turn=False, party={"id": "p", "revision": 1}, inline_state_enabled=True,
++        )[0]
++        return narration
++
++    def test_sheet_stays_before_the_action(self):
++        built = self.m._messages_with_memory(self.messages(), "sid-645")
++        self.assertEqual(built[-1]["role"], "user")
++        self.assertEqual(built[-1]["content"], "Осматриваю лес.")
++        self.assertTrue(built[-2]["content"].startswith(STATE_NOTE))
++
++    def test_sheet_is_not_in_the_system_block(self):
++        built = self.m._messages_with_memory(self.messages(), "sid-645")
++        self.assertEqual(built[0]["role"], "system")
++        self.assertNotIn("ЛИСТ ПЕРЕД ХОДОМ ИГРОКА", built[0]["content"])
++
++    def test_sheet_survives_when_memory_is_folded(self):
++        built = self.m._messages_with_memory(self.messages(), "sid-645")
++        self.assertEqual(len(_sheet(built)), 1)
++        self.assertEqual([m["role"] for m in built], ["system", "user", "assistant", "system", "user"])
++
++    def test_setup_turn_keeps_the_sheet_before_the_action(self):
++        state = _state()
++        state.pop("race")
++        state.pop("class")
++        narration = prepare_narration(
++            [{"role": "system", "content": "Ты мастер."},
++             {"role": "user", "content": "Создаю героя."}],
++            state, {"content": "Создаю героя."}, None, None,
++            setup_turn=True, party={"id": "p", "revision": 1}, inline_state_enabled=True,
++        )[0]
++        built = self.m._messages_with_memory(narration, "sid-645", character_setup=True)
++        self.assertEqual(built[-1]["role"], "user")
++        self.assertTrue(built[-2]["content"].startswith(STATE_NOTE_SETUP))
++
++
++if __name__ == "__main__":
++    unittest.main()

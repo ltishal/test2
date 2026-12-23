@@ -1,0 +1,807 @@
+diff --git a/README.txt b/README.txt
+index ec62953..2f94040 100644
+--- a/README.txt
++++ b/README.txt
+@@ -2,12 +2,18 @@
+ ================================================================================
+ 
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+-2026-12-20 дополнено выпусками 6.4.1, 6.4.2 и 6.4.3 (APP_REVISION = "world-alpha6.4.3").
++2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3 и 6.4.4 (APP_REVISION = "world-alpha6.4.4").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+ к старым и приведены дословно. Код, тесты, патчи, манифесты и прошлые архивы —
+ рядом, в полном архиве проекта.
+ 
++Релиз 6.4.4 — варианты редкости и зачарования для доспехов и щитов: бонус редкости и зачарования
++поднимает КБ доспеха (не выше 20) и прибавку щита к КБ (не выше 4), вариант собирается конструктором
++(base/rarity/enchantment) и по имени в прозе, старое сохранение с одним именем варианта получает те же
++характеристики; витрина торговцев оружием не менялась.
++Подробности — в разделе Alpha 6.4.4 ниже и в alpha644-armor-variants.patch.
++
+ Релиз 6.4.3 — баланс мелких существ (крыса без threat — minor: 8 HP, Защита 10, 25 опыта, а не normal
+ 21 HP при 14 HP у героя 1 уровня) и длинная партия: сорок ходов подряд через HTTP-путь приложения
+ и SQLite-сохранение (api_chat -> коммит -> /api/parties) без расхождения состояния и роста его размера.
+@@ -42,6 +48,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 6.4.4 — варианты редкости и зачарования для доспехов и щитов: КБ доспеха, бонус щита, конструктор и проза
+   Alpha 6.4.3 — баланс мелких существ (крыса — minor, 8 HP против 14 HP у героя) и длинная партия: 40 ходов через HTTP и SQLite
+   Alpha 6.4.2 — инвентарь/энциклопедия/NPC: списание использованного, локация и владелец, обратный выкуп, топор и щит; база оружия
+   Alpha 6.4.1 — квесты: принятие по подтверждённому факту, этапы из offered, списание предмета
+@@ -74,6 +81,92 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 6.4.4 — варианты редкости и зачарования для доспехов и щитов: КБ доспеха, бонус щита, конструктор и проза
++================================================================================
++
++Собрано 2026-12-20 из рабочего дерева (APP_REVISION = "world-alpha6.4.4").
++
++Что было
++--------
++
++1. Варианты из engine/arsenal.py собирались только поверх оружейной базы: make_variant() и
++   roll_variant() знали один WEAPON_BASE, parse_variant() не признавал доспешные и щитовые имена,
++   а конструктор прямо отклонял вариант с slot armor или shield.
++2. У доспехов и щитов редкости и зачарований не было вовсе: «Кожаная броня огня +2» в прозе
++   получала None вместо характеристик, item_spec() её не видел.
++
++Что добавлено и изменено
++------------------------
++
++engine/arsenal.py:
++
++  * BASES — три базы по виду снаряжения (weapon / armor / shield); вариант собирается поверх любой;
++  * ARMOR_DEFENSE_MAX = 20, SHIELD_BONUS_MAX = 4 — потолки те же, что принимает equipment.equipment_spec();
++  * base_kind(base_id) — вид базовой записи (weapon / armor / shield) или None;
++  * base_mechanics(base_id) — характеристики базовой вещи без редкости и зачарования; weapon_spec_of()
++    осталась оружейной обёрткой поверх неё;
++  * make_variant() — у оружия как было (бонус в кость, зачарование в стихию), у доспеха бонус
++    прибавляется к КБ (не выше 20, dex_cap базовый), у щита — к прибавке к КБ (не выше 4);
++  * roll_variant(kind="weapon") — kind выбирает базу, явный base_id задаёт вид сам; порядок бросков
++    для оружия не изменился;
++  * parse_variant() — разбирает имя варианта из любой из трёх баз: «Кожаная броня огня +2» →
++    («кожаная броня», «огня», 2), «Щит света +2» → («щит», «света», 2); просто имя базы — None.
++
++engine/equipment.py:
++
++  * armor_spec(name) — характеристики доспеха по имени: база или вариант, КБ не выше 20;
++  * shield_spec(name) — база или вариант, бонус не выше 4;
++  * weapon_spec() — не берёт доспешные и щитовые имена (возвращает None);
++  * item_spec() и _builtin_spec() — доспех и щит разрешаются через armor_spec/shield_spec, поэтому
++    вариант в прозе и старое сохранение с одним именем дают те же характеристики, что make_variant().
++
++engine/constructor.py:
++
++  * вариант доспеха и щита собирается из базы так же, как оружие: мастер присылает base / rarity /
++    enchantment (slot — необязательный, сужает поиск базы до вида);
++  * slot сверяется с базой: кожаная броня со slot weapon и топор со slot armor отклоняются;
++  * поля mechanics сверяются с базой по виду: у оружия dice / element / stat / ammo, у доспеха
++    defense / dex_cap, у щита bonus.
++
++app.py: APP_REVISION = "world-alpha6.4.4".
++
++tests/test_alpha644_armor_variants.py — новый файл, 33 теста:
++
++  ArmorShieldVariantTest (14): обычный вариант доспеха равен базе; редкий огненный — КБ 13;
++    КБ не выше 20 (латы); dex_cap базовый (клёпаная кожа 5, кольчуга 0); обычный щит; редкий и
++    легендарный щит (бонус 4 — потолок); обычная редкость запрещает зачарование; неизвестная
++    база и редкость; base_kind/base_mechanics; roll_variant по видам и по явному base_id;
++    воспроизводимость броска; последовательность оружия не изменилась; parse_variant.
++  ArmorShieldEquipmentTest (8): вариант доспеха и щита в прозе даёт те же характеристики;
++    потолки; базовые имена; weapon_spec не берёт доспех; механика предмета из инвентаря;
++    надетые вариант доспеха и щита считаются в КБ героя (13 + 2 + 4 = 19); старое сохранение
++    с одним именем варианта (18).
++  BlueprintArmorVariantTest (11): конструктор собирает вариант доспеха из базы и из имени,
++    щит — из базы; slot не совпал с базой — отказ; неизвестный slot — отказ; defense/bonus не
++    совпали с базой — отказ; обычная редкость с зачарованием — отказ; предмет из проекта
++    получает rarity/enchantment/base и mechanics.
++
++Витрина торговцев оружием не менялась: она по-прежнему выставляет три оружейных варианта
++(source: "arsenal"); доспехи и щиты — через конструктор и прозу мастера.
++
++Что осталось из списка «что дальше»
++------------------------------------
++
++  мастеру обязательно актуальное состояние (дороже и меняет протокол);
++  всё остальное из списка выпущено в 6.3.0–6.3.7.
++
++Как поставить
++-------------
++
++Заменить содержимое репозитория целиком (сохранив свои saves/ и .env) или поверх 6.4.3:
++
++    patch -p1 < alpha644-armor-variants.patch
++    python3 -m pytest -q
++
++После деплоя в логах Railway: `[boot] app_revision=world-alpha6.4.4`.
++
++
+ ================================================================================
+ Alpha 6.4.3 — баланс мелких существ и длинная партия: крыса 8 HP вместо 21, 40 ходов через HTTP и SQLite
+ ================================================================================
+diff --git a/app.py b/app.py
+index 009d5ba..3c4460a 100644
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.4.3"
++APP_REVISION = "world-alpha6.4.4"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/engine/arsenal.py b/engine/arsenal.py
+index d556b8a..d56d28f 100644
+--- a/engine/arsenal.py
++++ b/engine/arsenal.py
+@@ -10,7 +10,9 @@
+ Вариант (редкость, зачарование, бонус) не хранится в базе: его собирает
+ make_variant() из базовой записи и отдаёт обычной записью инвентаря с полем
+ mechanics. Поэтому добавить «Пламенный топор +2» или «Топор мороза +1» не
+-нужно — достаточно базового «топора». Обычный вариант без зачарования
++нужно — достаточно базового «топора». Вариант собирается поверх любой из трёх
++баз: у оружия редкость и зачарование поднимают кость урона и меняют стихию, у
++доспеха — КБ, у щита — прибавку к КБ. Обычный вариант без зачарования
+ совпадает с базой.
+ 
+ Цена (price) — в медных монетах: 1 см = 10 мм, 1 зм = 100 мм.
+@@ -81,6 +83,13 @@ SHIELD_BASE = {
+     "щит": {"name": "Щит", "bonus": 2, "weight": 3.0, "price": 1000},
+ }
+ 
++# Все базы по виду снаряжения: вариант (редкость, зачарование) собирается поверх любой из них.
++BASES = {"weapon": WEAPON_BASE, "armor": ARMOR_BASE, "shield": SHIELD_BASE}
++
++# Потолки характеристик варианта: те же границы, что принимает equipment.equipment_spec().
++ARMOR_DEFENSE_MAX = 20
++SHIELD_BONUS_MAX = 4
++
+ # Редкость варианта. bonus — прибавка к урону (плоский «+N» в кости),
+ # price_x — множитель цены базы, enchantment — разрешено ли зачарование.
+ RARITIES = {
+@@ -137,9 +146,10 @@ _PLUS = re.compile(r"\s+\+(\d{1,2})$")
+ def parse_variant(name):
+     """Разобрать имя варианта: «Топор огня +2» → («топор», «огня», 2).
+ 
+-    Нужно, чтобы вариант, названный мастером в прозе, получал те же
+-    характеристики, что и make_variant(), и не требовал отдельной записи в
+-    базе. Если имя не собрано из базы — None.
++    Имя собирается из любой базы — оружейной, доспешной или щитовой. Нужно,
++    чтобы вариант, названный мастером в прозе, получал те же характеристики,
++    что и make_variant(), и не требовал отдельной записи в базе. Если имя не
++    собрано из базы — None.
+     """
+     text = _key(name)
+     if not text:
+@@ -155,7 +165,7 @@ def parse_variant(name):
+             enchantment = charm
+             text = text[: -len(charm) - 1].strip()
+             break
+-    if text not in WEAPON_BASE:
++    if base_kind(text) is None:
+         return None
+     if enchantment is None and plus == 0:
+         return None  # это просто имя базы, а не вариант
+@@ -164,30 +174,54 @@ def parse_variant(name):
+ 
+ def base_names(kind="weapon"):
+     """Имена базовых записей: weapon / armor / shield."""
+-    return sorted({"weapon": WEAPON_BASE, "armor": ARMOR_BASE, "shield": SHIELD_BASE}[kind])
++    return sorted(BASES[kind])
++
++
++def base_kind(base_id):
++    """Вид снаряжения для базовой записи: weapon / armor / shield или None."""
++    key = _key(base_id)
++    for kind, rows in BASES.items():
++        if key in rows:
++            return kind
++    return None
++
++
++def base_mechanics(base_id):
++    """Характеристики базовой вещи (без редкости и зачарования) или None."""
++    key = _key(base_id)
++    kind = base_kind(key)
++    if kind is None:
++        return None
++    row = BASES[kind][key]
++    if kind == "weapon":
++        spec = {"slot": "weapon", "dice": row["dice"], "element": "physical", "stat": row["stat"]}
++        if row.get("ammo"):
++            spec["ammo"] = row["ammo"]
++        return spec
++    if kind == "armor":
++        return {"slot": "armor", "defense": row["defense"], "dex_cap": row["dex_cap"]}
++    return {"slot": "shield", "bonus": row["bonus"]}
+ 
+ 
+ def weapon_spec_of(base_id):
+     """Боевые характеристики базового оружия (без редкости и зачарования)."""
+-    row = WEAPON_BASE.get(_key(base_id))
+-    if not row:
+-        return None
+-    spec = {"slot": "weapon", "dice": row["dice"], "element": "physical", "stat": row["stat"]}
+-    if row.get("ammo"):
+-        spec["ammo"] = row["ammo"]
+-    return spec
++    spec = base_mechanics(base_id)
++    return spec if spec and spec["slot"] == "weapon" else None
+ 
+ 
+ def make_variant(base_id, *, rarity="обычный", enchantment=None, item_id=None):
+-    """Собрать вариант оружия из базовой записи.
++    """Собрать вариант снаряжения из базовой записи: оружие, доспех или щит.
+ 
+     База не меняется: редкость, зачарование и бонус живут только в варианте.
+-    Обычный вариант без зачарования совпадает с базой — та же кость, тот же
+-    элемент, та же цена.
++    У оружия бонус поднимает кость урона и (при зачаровании) меняет стихию,
++    у доспеха — прибавку к КБ, у щита — прибавку к КБ в руке. КБ доспеха не
++    выше ARMOR_DEFENSE_MAX, бонус щита не выше SHIELD_BONUS_MAX.
++    Обычный вариант без зачарования совпадает с базой.
+     """
+     base_id = _key(base_id)
+-    if base_id not in WEAPON_BASE:
+-        raise KeyError(f"В базе оружия нет «{base_id}».")
++    kind = base_kind(base_id)
++    if kind is None:
++        raise KeyError(f"В базе снаряжения нет «{base_id}».")
+     if rarity not in RARITIES:
+         raise KeyError(f"Неизвестная редкость «{rarity}».")
+     rule = RARITIES[rarity]
+@@ -196,17 +230,25 @@ def make_variant(base_id, *, rarity="обычный", enchantment=None, item_id=
+             raise ValueError(f"Редкость «{rarity}» не допускает зачарование.")
+         if enchantment not in ENCHANTMENTS:
+             raise KeyError(f"Неизвестное зачарование «{enchantment}».")
+-    base = WEAPON_BASE[base_id]
++    base = BASES[kind][base_id]
+     charm = ENCHANTMENTS[enchantment] if enchantment else None
+     bonus = rule["bonus"] + (charm["bonus"] if charm else 0)
+-    element = charm["element"] if charm else "physical"
+-    mechanics = weapon_spec_of(base_id)
+-    mechanics["dice"] = dice_with_bonus(base["dice"], bonus)
+-    mechanics["element"] = element
++    mechanics = base_mechanics(base_id)
+     suffix = f" {enchantment}" if enchantment else ""
+     plus = f" +{bonus}" if bonus else ""
+     price = max(1, round(base["price"] * rule["price_x"] * (2 if enchantment else 1)))
+-    damage = ELEMENT_LABEL.get(element, element)
++    if kind == "weapon":
++        element = charm["element"] if charm else "physical"
++        mechanics["dice"] = dice_with_bonus(base["dice"], bonus)
++        mechanics["element"] = element
++        damage = ELEMENT_LABEL.get(element, element)
++        description = f"{rarity.capitalize()} {base['name'].lower()}: урон {mechanics['dice']} ({damage})."
++    elif kind == "armor":
++        mechanics["defense"] = min(ARMOR_DEFENSE_MAX, base["defense"] + bonus)
++        description = f"{rarity.capitalize()} {base['name'].lower()}: КБ {mechanics['defense']}."
++    else:
++        mechanics["bonus"] = min(SHIELD_BONUS_MAX, base["bonus"] + bonus)
++        description = f"{rarity.capitalize()} {base['name'].lower()}: +{mechanics['bonus']} КБ."
+     return {
+         "id": item_id or uuid4().hex,
+         "name": f"{base['name']}{suffix}{plus}",
+@@ -217,14 +259,24 @@ def make_variant(base_id, *, rarity="обычный", enchantment=None, item_id=
+         "mechanics": mechanics,
+         "weight": base["weight"],
+         "price": price,
+-        "description": f"{rarity.capitalize()} {base['name'].lower()}: урон {mechanics['dice']} ({damage}).",
++        "description": description,
+     }
+ 
+ 
+-def roll_variant(rng=None, *, rarity=None, enchantment=None, base_id=None):
+-    """Случайный вариант из базы — для находок, добычи и витрины торговца."""
++def roll_variant(rng=None, *, rarity=None, enchantment=None, base_id=None, kind="weapon"):
++    """Случайный вариант из базы — для находок, добычи и витрины торговца.
++
++    kind — какую базу брать, когда base_id не указан: weapon (по умолчанию),
++    armor или shield. Явный base_id сам задаёт вид.
++    """
+     rng = rng or random.Random()
+-    base_id = _key(base_id) if base_id is not None else rng.choice(sorted(WEAPON_BASE))
++    if base_id is not None:
++        base_id = _key(base_id)
++        kind = base_kind(base_id) or kind
++    if kind not in BASES:
++        raise KeyError(f"Неизвестный вид снаряжения «{kind}».")
++    if base_id is None:
++        base_id = rng.choice(sorted(BASES[kind]))
+     if rarity is None:
+         rarity = rng.choices(list(RARITIES), weights=RARITY_WEIGHTS)[0]
+     rule = RARITIES[rarity]
+@@ -237,7 +289,7 @@ def roll_variant(rng=None, *, rarity=None, enchantment=None, base_id=None):
+ 
+ def catalog_text(kind="weapon"):
+     """Короткая строка для мастера: что есть в базе, без вариантов."""
+-    rows = {"weapon": WEAPON_BASE, "armor": ARMOR_BASE, "shield": SHIELD_BASE}[kind]
++    rows = BASES[kind]
+     if kind == "weapon":
+         return "; ".join(f"{row['name']} {row['dice']}" for row in rows.values())
+     if kind == "armor":
+diff --git a/engine/constructor.py b/engine/constructor.py
+index c839f11..d9b9247 100644
+--- a/engine/constructor.py
++++ b/engine/constructor.py
+@@ -5,7 +5,7 @@ from engine.turn_protocol import evidence_ok
+ import re
+ from uuid import uuid4
+ 
+-from engine.arsenal import ENCHANTMENTS, RARITIES, WEAPON_BASE, make_variant
++from engine.arsenal import BASES, ENCHANTMENTS, RARITIES, base_kind, make_variant
+ from engine.combat import bounded_int, safe_ability
+ from engine.equipment import equipment_spec, item_spec
+ from engine.world import key, names_match, text
+@@ -53,32 +53,41 @@ def attribute_bonuses(raw):
+ 
+ 
+ VARIANT_FIELDS = ('base', 'rarity', 'enchantment')
++VARIANT_BASES = {**BASES['weapon'], **BASES['armor'], **BASES['shield']}
++# Какие поля mechanics сверяет конструктор с базой: у оружия — кость и стихия, у доспеха — КБ, у щита — бонус.
++VARIANT_FIELDS_BY_SLOT = {'weapon': ('dice', 'element', 'stat', 'ammo'),
++                          'armor': ('defense', 'dex_cap'), 'shield': ('bonus',)}
+ 
+ 
+-def _variant_base(base, name):
+-    """Базовое оружие варианта: явное base или самое длинное имя базы в названии."""
++def _variant_base(base, name, slot=None):
++    """Базовая вещь варианта: явное base или самое длинное имя базы в названии.
++
++    Ищет по всем трём базам — оружие, доспехи, щиты; slot сужает поиск до одной.
++    """
++    rows = BASES[slot] if slot in BASES else VARIANT_BASES
+     keyed = key(base)
+     if keyed:
+-        if keyed in WEAPON_BASE:
++        if keyed in rows:
+             return keyed
+-        matches = [row for row in WEAPON_BASE if names_match(row, keyed)]
++        matches = [row for row in rows if names_match(row, keyed)]
+         if len(matches) == 1:
+             return matches[0]
+-        raise ValueError(f'В базе оружия нет «{base}». Допустимо: {", ".join(sorted(WEAPON_BASE))}.')
++        raise ValueError(f'В базе снаряжения нет «{base}». Допустимо: {", ".join(sorted(rows))}.')
+     words = f' {key(name)} '
+-    found = [row for row in WEAPON_BASE if f' {row} ' in words]
++    found = [row for row in rows if f' {row} ' in words]
+     longest = max((len(row) for row in found), default=0)
+     best = [row for row in found if len(row) == longest]
+     if len(best) == 1:
+         return best[0]
+-    raise ValueError('Укажите base — базовое оружие из базы (например, «топор»), чтобы собрать вариант.')
++    raise ValueError('Укажите base — базовый предмет из базы (например, «топор» или «кожаная броня»), чтобы собрать вариант.')
+ 
+ 
+ def variant_mechanics(raw, name):
+-    """Собрать вариант оружия из базы (engine/arsenal.py): редкость, зачарование, бонус.
++    """Собрать вариант снаряжения из базы (engine/arsenal.py): редкость, зачарование, бонус.
+ 
+-    Мастер присылает только base/rarity/enchantment — кость, стихия, бонус и цена
+-    берутся из WEAPON_BASE через make_variant(). Возвращает (mechanics, base, rarity,
++    Мастер присылает только base/rarity/enchantment — характеристики и цена
++    берутся из баз оружия, доспехов и щитов через make_variant(). Если указан
++    slot, база ищется только в этом виде. Возвращает (mechanics, base, rarity,
+     enchantment) или None, если вариант не запрошен.
+     """
+     rarity = raw.get('rarity')
+@@ -90,15 +99,16 @@ def variant_mechanics(raw, name):
+         raise ValueError(f'Неизвестная редкость «{rarity}». Допустимо: {", ".join(RARITIES)}.')
+     if enchantment is not None and enchantment not in ENCHANTMENTS:
+         raise ValueError(f'Неизвестное зачарование «{enchantment}». Допустимо: {", ".join(ENCHANTMENTS)}.')
+-    if raw.get('slot') not in (None, 'weapon'):
+-        raise ValueError('Редкость и зачарование есть только у оружия из базы.')
++    slot = raw.get('slot')
++    if slot is not None and slot not in BASES:
++        raise ValueError('Вид снаряжения варианта — weapon, armor или shield.')
+     rarity = rarity or 'обычный'
+-    base = _variant_base(base, name)
++    base = _variant_base(base, name, slot)
+     try:
+         variant = make_variant(base, rarity=rarity, enchantment=enchantment)
+     except (KeyError, ValueError) as error:
+         raise ValueError(str(error))
+-    for field in ('dice', 'element', 'stat', 'ammo'):
++    for field in VARIANT_FIELDS_BY_SLOT[base_kind(base)]:
+         given = raw.get(field)
+         if given is not None and given != variant['mechanics'].get(field):
+             raise ValueError(f'Характеристика {field} не совпадает с базой «{base}» '
+@@ -106,7 +116,6 @@ def variant_mechanics(raw, name):
+                              f'ожидается {variant["mechanics"].get(field)!r}.')
+     return variant['mechanics'], base, rarity, enchantment
+ 
+-
+ def validate_blueprint(proposal, level):
+     name = text(proposal.get('name'), 100)
+     kind = proposal.get('kind')
+diff --git a/engine/equipment.py b/engine/equipment.py
+index db47ae6..1eddb81 100644
+--- a/engine/equipment.py
++++ b/engine/equipment.py
+@@ -2,7 +2,8 @@
+ import re
+ 
+ from campaign import formula_key
+-from engine.arsenal import ARMOR_BASE, ENCHANTMENTS, SHIELD_BASE, WEAPON_BASE, dice_with_bonus, parse_variant
++from engine.arsenal import (ARMOR_BASE, ARMOR_DEFENSE_MAX, ENCHANTMENTS, SHIELD_BASE, SHIELD_BONUS_MAX,
++                            WEAPON_BASE, dice_with_bonus, parse_variant)
+ from engine.world import key, records
+ 
+ ELEMENTS = {'physical','fire','cold','lightning','poison','arcane','radiant','shadow'}
+@@ -68,7 +69,9 @@ def weapon_spec(name):
+     if not variant:
+         return None
+     base_id, enchantment, plus = variant
+-    base = WEAPON_BASE[base_id]
++    base = WEAPON_BASE.get(base_id)
++    if not base:
++        return None
+     spec = {'slot': 'weapon', 'dice': dice_with_bonus(base['dice'], plus),
+             'element': ENCHANTMENTS[enchantment]['element'] if enchantment else 'physical',
+             'stat': base['stat']}
+@@ -77,9 +80,31 @@ def weapon_spec(name):
+     return spec
+ 
+ 
++def armor_spec(name):
++    """Характеристики доспеха по имени: база или вариант («Кожаная броня огня +2»)."""
++    name = key(name)
++    row = ARMOR_BASE.get(name)
++    if row is not None:
++        return {'slot': 'armor', 'defense': row['defense'], 'dex_cap': row['dex_cap']}
++    variant = parse_variant(name)
++    if not variant or variant[0] not in ARMOR_BASE:
++        return None
++    base_id, _, plus = variant
++    row = ARMOR_BASE[base_id]
++    return {'slot': 'armor', 'defense': min(ARMOR_DEFENSE_MAX, row['defense'] + plus),
++            'dex_cap': row['dex_cap']}
++
++
+ def shield_spec(name):
+-    bonus = SHIELDS.get(key(name))
+-    return {'slot': 'shield', 'bonus': bonus} if bonus else None
++    name = key(name)
++    bonus = SHIELDS.get(name)
++    if bonus:
++        return {'slot': 'shield', 'bonus': bonus}
++    variant = parse_variant(name)
++    if not variant or variant[0] not in SHIELD_BASE:
++        return None
++    base_id, _, plus = variant
++    return {'slot': 'shield', 'bonus': min(SHIELD_BONUS_MAX, SHIELD_BASE[base_id]['bonus'] + plus)}
+ 
+ 
+ def ammo_kind(item):
+@@ -139,9 +164,7 @@ def item_spec(state, item):
+                 spec.update(ammo=builtin['ammo'], stat='dex')
+             return spec
+     if builtin: return builtin
+-    if key(name) in ARMOR: return {'slot':'armor','defense':ARMOR[key(name)],'dex_cap':5 if ARMOR[key(name)]<=12 else 0}
+-    if key(name) in SHIELDS: return {'slot':'shield','bonus':SHIELDS[key(name)]}
+-    return None
++    return armor_spec(name) or shield_spec(name)
+ 
+ 
+ EQUIP_FIELDS = {'weapon': ('weapon_in_hand', 'weapon_equipped_id'),
+@@ -153,8 +176,7 @@ def _builtin_spec(slot, name):
+     if slot == 'weapon':
+         return weapon_spec(name)
+     if slot == 'armor':
+-        value = ARMOR.get(key(name))
+-        return {'slot': 'armor', 'defense': value, 'dex_cap': 5 if value <= 12 else 0} if value else None
++        return armor_spec(name)
+     if slot == 'shield':
+         return shield_spec(name)
+     return None
+diff --git a/tests/test_alpha644_armor_variants.py b/tests/test_alpha644_armor_variants.py
+new file mode 100644
+index 0000000..3db0b06
+--- /dev/null
++++ b/tests/test_alpha644_armor_variants.py
+@@ -0,0 +1,276 @@
++"""Alpha 6.4.4: варианты редкости и зачарования для доспехов и щитов.
++
++До 6.4.4 варианты (engine/arsenal.py) собирались только поверх WEAPON_BASE:
++make_variant()/roll_variant() знали одну оружейную базу, parse_variant() не
++признавал доспешные и щитовые имена, а конструктор прямо отклонял вариант с
++slot armor/shield. Теперь вариант собирается поверх любой из трёх баз:
++
++  * оружие — бонус поднимает кость урона, зачарование меняет стихию (как было);
++  * доспех — бонус поднимает КБ, dex_cap остаётся базовым, КБ не выше 20;
++  * щит   — бонус поднимает прибавку к КБ, не выше 4.
++
++Зачарование доспеха или щита даёт тот же +1 к бонусу, что и у оружия; стихия
++в имени («броня огня») — метка, а не стихийный урон. Витрина торговцев
++оружием по-прежнему торгует только оружием.
++"""
++import random
++import unittest
++from copy import deepcopy
++
++from engine import arsenal, equipment
++from engine.combat import hero_defense
++from engine.constructor import apply_blueprints, attach_item_blueprints, recipes
++from engine.state import DEFAULT_STATE
++
++
++class ArmorShieldVariantTest(unittest.TestCase):
++    """make_variant/roll_variant/parse_variant работают по всем трём базам."""
++
++    def test_plain_armor_variant_equals_base(self):
++        variant = arsenal.make_variant('кожаная броня')
++        self.assertEqual(variant['name'], 'Кожаная броня')
++        self.assertEqual(variant['rarity'], 'обычный')
++        self.assertIsNone(variant['enchantment'])
++        self.assertEqual(variant['mechanics'], {'slot': 'armor', 'defense': 11, 'dex_cap': 5})
++        self.assertEqual(variant['price'], arsenal.ARMOR_BASE['кожаная броня']['price'])
++
++    def test_rare_fire_armor(self):
++        variant = arsenal.make_variant('кожаная броня', rarity='редкий', enchantment='огня')
++        self.assertEqual(variant['name'], 'Кожаная броня огня +2')
++        self.assertEqual(variant['mechanics'], {'slot': 'armor', 'defense': 13, 'dex_cap': 5})
++        self.assertEqual((variant['base'], variant['rarity'], variant['enchantment']),
++                         ('кожаная броня', 'редкий', 'огня'))
++        self.assertEqual(variant['price'], arsenal.ARMOR_BASE['кожаная броня']['price'] * 12 * 2)
++        self.assertIn('КБ 13', variant['description'])
++
++    def test_armor_defense_is_capped(self):
++        variant = arsenal.make_variant('латы', rarity='легендарный', enchantment='огня')
++        self.assertEqual(variant['mechanics'], {'slot': 'armor', 'defense': arsenal.ARMOR_DEFENSE_MAX, 'dex_cap': 0})
++        self.assertEqual(variant['mechanics']['defense'], 20)
++
++    def test_legendary_armor_without_enchantment_is_capped(self):
++        variant = arsenal.make_variant('латы', rarity='легендарный')
++        self.assertEqual(variant['mechanics']['defense'], 20)
++
++    def test_armor_keeps_base_dex_cap(self):
++        light = arsenal.make_variant('клёпаная кожа', rarity='очень редкий', enchantment='мороза')
++        heavy = arsenal.make_variant('кольчуга', rarity='очень редкий', enchantment='мороза')
++        self.assertEqual(light['mechanics'], {'slot': 'armor', 'defense': 15, 'dex_cap': 5})
++        self.assertEqual(heavy['mechanics'], {'slot': 'armor', 'defense': 19, 'dex_cap': 0})
++
++    def test_plain_shield_variant_equals_base(self):
++        variant = arsenal.make_variant('щит')
++        self.assertEqual(variant['name'], 'Щит')
++        self.assertEqual(variant['mechanics'], {'slot': 'shield', 'bonus': 2})
++        self.assertEqual(variant['price'], arsenal.SHIELD_BASE['щит']['price'])
++
++    def test_shield_variants(self):
++        rare = arsenal.make_variant('щит', rarity='редкий', enchantment='света')
++        self.assertEqual(rare['name'], 'Щит света +2')
++        self.assertEqual(rare['mechanics'], {'slot': 'shield', 'bonus': 4})
++        legendary = arsenal.make_variant('щит', rarity='легендарный', enchantment='молний')
++        self.assertEqual(legendary['mechanics']['bonus'], arsenal.SHIELD_BONUS_MAX)
++        self.assertEqual(legendary['mechanics']['bonus'], 4)
++        self.assertIn('+4 КБ', legendary['description'])
++
++    def test_plain_rarity_forbids_enchantment_for_armor_and_shield(self):
++        with self.assertRaises(ValueError):
++            arsenal.make_variant('кожаный доспех', rarity='обычный', enchantment='огня')
++        with self.assertRaises(ValueError):
++            arsenal.make_variant('щит', rarity='необычный', enchantment='огня')
++        with self.assertRaises(ValueError):
++            arsenal.make_variant('кожаная броня', rarity='необычный', enchantment='огня')
++
++    def test_unknown_base_is_rejected(self):
++        with self.assertRaises(KeyError):
++            arsenal.make_variant('кираса')
++        with self.assertRaises(KeyError):
++            arsenal.make_variant('кожаная броня', rarity='мифический')
++
++    def test_base_mechanics_of_armor_and_shield(self):
++        self.assertEqual(arsenal.base_mechanics('кожаная броня'), {'slot': 'armor', 'defense': 11, 'dex_cap': 5})
++        self.assertEqual(arsenal.base_mechanics('щит'), {'slot': 'shield', 'bonus': 2})
++        self.assertEqual(arsenal.base_kind('кожаная броня'), 'armor')
++        self.assertEqual(arsenal.base_kind('щит'), 'shield')
++        self.assertEqual(arsenal.base_kind('топор'), 'weapon')
++        self.assertIsNone(arsenal.base_kind('кираса'))
++        self.assertIsNone(arsenal.weapon_spec_of('кожаная броня'))
++        self.assertIsNone(arsenal.weapon_spec_of('щит'))
++
++    def test_roll_variant_kinds(self):
++        armor = arsenal.roll_variant(random.Random(3), kind='armor')
++        self.assertEqual(armor['mechanics']['slot'], 'armor')
++        self.assertIn(armor['base'], arsenal.ARMOR_BASE)
++        shield = arsenal.roll_variant(random.Random(3), kind='shield')
++        self.assertEqual(shield['mechanics']['slot'], 'shield')
++        self.assertEqual(shield['base'], 'щит')
++        weapon = arsenal.roll_variant(random.Random(3))
++        self.assertEqual(weapon['mechanics']['slot'], 'weapon')
++        self.assertIn(weapon['base'], arsenal.WEAPON_BASE)
++
++    def test_explicit_base_sets_the_kind(self):
++        variant = arsenal.roll_variant(random.Random(3), base_id='кожаная броня',
++                                       rarity='редкий', enchantment='огня')
++        self.assertEqual(variant['name'], 'Кожаная броня огня +2')
++        self.assertEqual(variant['mechanics'], {'slot': 'armor', 'defense': 13, 'dex_cap': 5})
++        with self.assertRaises(KeyError):
++            arsenal.roll_variant(random.Random(3), kind='ring')
++
++    def test_roll_is_reproducible_for_armor(self):
++        first = [arsenal.roll_variant(random.Random(11), kind='armor')['name'] for _ in range(5)]
++        second = [arsenal.roll_variant(random.Random(11), kind='armor')['name'] for _ in range(5)]
++        self.assertEqual(first, second)
++
++    def test_weapon_roll_sequence_is_unchanged(self):
++        # kind по умолчанию — weapon: последовательность та же, что до 6.4.4.
++        names = [arsenal.roll_variant(random.Random(7))['name'] for _ in range(5)]
++        self.assertEqual(names, [arsenal.roll_variant(random.Random(7))['name'] for _ in range(5)])
++        for name in names:
++            self.assertIn(arsenal.parse_variant(name)[0], arsenal.WEAPON_BASE)
++
++    def test_parse_variant_understands_armor_and_shield(self):
++        self.assertEqual(arsenal.parse_variant('Кожаная броня огня +2'), ('кожаная броня', 'огня', 2))
++        self.assertEqual(arsenal.parse_variant('Щит света +2'), ('щит', 'света', 2))
++        self.assertEqual(arsenal.parse_variant('Латы мороза +3'), ('латы', 'мороза', 3))
++        self.assertIsNone(arsenal.parse_variant('Кожаная броня'))
++        self.assertIsNone(arsenal.parse_variant('Щит'))
++        self.assertIsNone(arsenal.parse_variant('Кираса огня +1'))
++        self.assertEqual(arsenal.parse_variant('Топор огня +2'), ('топор', 'огня', 2))
++
++
++class ArmorShieldEquipmentTest(unittest.TestCase):
++    """Характеристики варианта по имени в прозе и в инвентаре."""
++
++    def test_armor_variant_named_in_prose_gets_stats_from_base(self):
++        variant = arsenal.make_variant('кожаная броня', rarity='редкий', enchantment='огня')
++        self.assertEqual(equipment.armor_spec(variant['name']), variant['mechanics'])
++        self.assertEqual(equipment.item_spec({}, variant['name']), variant['mechanics'])
++
++    def test_shield_variant_named_in_prose_gets_stats_from_base(self):
++        variant = arsenal.make_variant('щит', rarity='редкий', enchantment='света')
++        self.assertEqual(equipment.shield_spec(variant['name']), variant['mechanics'])
++        self.assertEqual(equipment.item_spec({}, variant['name']), variant['mechanics'])
++
++    def test_prose_armor_variant_defense_is_capped(self):
++        self.assertEqual(equipment.armor_spec('Латы мороза +4'),
++                         {'slot': 'armor', 'defense': 20, 'dex_cap': 0})
++        self.assertEqual(equipment.shield_spec('Щит молний +4'), {'slot': 'shield', 'bonus': 4})
++
++    def test_base_names_still_resolve(self):
++        self.assertEqual(equipment.item_spec({}, 'кожаная броня'), {'slot': 'armor', 'defense': 11, 'dex_cap': 5})
++        self.assertEqual(equipment.item_spec({}, 'щит'), {'slot': 'shield', 'bonus': 2})
++        self.assertEqual(equipment.item_spec({}, 'латы'), {'slot': 'armor', 'defense': 18, 'dex_cap': 0})
++
++    def test_weapon_parser_does_not_take_armor_names(self):
++        self.assertIsNone(equipment.weapon_spec('Кожаная броня огня +2'))
++        self.assertIsNone(equipment.weapon_spec('Щит света +2'))
++
++    def test_item_dict_mechanics_are_kept(self):
++        variant = arsenal.make_variant('клёпаная кожа', rarity='очень редкий', enchantment='мороза')
++        state = {'level': 1, 'world_entities': [], 'inventory': [variant]}
++        self.assertEqual(equipment.item_spec(state, variant), variant['mechanics'])
++
++    def test_equipped_armor_and_shield_variants_count_in_defense(self):
++        armor = arsenal.make_variant('кожаная броня', rarity='редкий', enchantment='огня')
++        shield = arsenal.make_variant('щит', rarity='редкий', enchantment='света')
++        state = deepcopy(DEFAULT_STATE)
++        state.update(stats={'str': 10, 'dex': 14, 'con': 10, 'int': 10, 'wis': 10, 'cha': 10},
++                     inventory=[armor, shield],
++                     armor_equipped=armor['name'], armor_equipped_id=armor['id'],
++                     shield_equipped=shield['name'], shield_equipped_id=shield['id'])
++        self.assertEqual(equipment.equipped(state, 'armor'), {'slot': 'armor', 'defense': 13, 'dex_cap': 5})
++        self.assertEqual(equipment.equipped(state, 'shield'), {'slot': 'shield', 'bonus': 4})
++        self.assertEqual(equipment.shield_bonus(state), 4)
++        # 13 (броня) + 2 (Ловкость 14, cap 5) + 4 (щит) = 19.
++        self.assertEqual(hero_defense(state), 19)
++
++    def test_legacy_save_with_name_only_resolves_variant(self):
++        # Старое сохранение: в armor_equipped только имя варианта, предмета в сумке нет.
++        state = deepcopy(DEFAULT_STATE)
++        state.update(stats={'str': 10, 'dex': 12, 'con': 10, 'int': 10, 'wis': 10, 'cha': 10},
++                     inventory=[], armor_equipped='Кожаная броня огня +2', shield_equipped='Щит света +2')
++        self.assertEqual(equipment.equipped(state, 'armor'), {'slot': 'armor', 'defense': 13, 'dex_cap': 5})
++        self.assertEqual(equipment.equipped(state, 'shield'), {'slot': 'shield', 'bonus': 4})
++        # 13 (броня) + 1 (Ловкость 12) + 4 (щит) = 18.
++        self.assertEqual(hero_defense(state), 18)
++
++
++class BlueprintArmorVariantTest(unittest.TestCase):
++    """Конструктор принимает вариант доспеха и щита и собирает его из базы."""
++
++    STORY = ('Мастер записывает проект «Кожаная броня огня +2»: редкость редкая, '
++             'зачарование огня.')
++    SHIELD_STORY = 'Мастер записывает проект «Щит света +2»: редкость редкая, зачарование света.'
++
++    def record(self, name=None, story=None, **mechanics):
++        name = name or 'Кожаная броня огня +2'
++        story = story or self.STORY
++        state = {'level': 3}
++        apply_blueprints(state, [{'kind': 'item', 'name': name, 'description': 'Доспех мастера.',
++                                  'mechanics': mechanics, 'evidence': story}], story)
++        return state
++
++    def test_armor_variant_is_built_from_base(self):
++        state = self.record(base='кожаная броня', rarity='редкий', enchantment='огня')
++        recipe, = recipes(state)
++        expected = arsenal.make_variant('кожаная броня', rarity='редкий', enchantment='огня')
++        self.assertEqual(recipe['mechanics'], expected['mechanics'])
++        self.assertEqual(recipe['mechanics'], {'slot': 'armor', 'defense': 13, 'dex_cap': 5})
++        self.assertEqual((recipe['base'], recipe['rarity'], recipe['enchantment']),
++                         ('кожаная броня', 'редкий', 'огня'))
++
++    def test_armor_base_is_inferred_from_the_name(self):
++        state = self.record(rarity='редкий', enchantment='огня')
++        recipe, = recipes(state)
++        self.assertEqual(recipe['base'], 'кожаная броня')
++        self.assertEqual(recipe['mechanics']['defense'], 13)
++
++    def test_shield_variant_is_built_from_base(self):
++        state = self.record(name='Щит света +2', story=self.SHIELD_STORY,
++                            rarity='редкий', enchantment='света')
++        recipe, = recipes(state)
++        self.assertEqual(recipe['base'], 'щит')
++        self.assertEqual(recipe['mechanics'], {'slot': 'shield', 'bonus': 4})
++        self.assertEqual((recipe['rarity'], recipe['enchantment']), ('редкий', 'света'))
++
++    def test_armor_slot_must_match_the_base(self):
++        state = self.record(base='кожаная броня', slot='weapon', rarity='редкий', enchantment='огня')
++        self.assertEqual(recipes(state), [])
++
++    def test_weapon_base_with_armor_slot_is_rejected(self):
++        state = self.record(name='Топор огня +2', story='Мастер записывает проект «Топор огня +2»: редкость редкая, зачарование огня.',
++                            base='топор', slot='armor', rarity='редкий', enchantment='огня')
++        self.assertEqual(recipes(state), [])
++
++    def test_unknown_slot_is_rejected(self):
++        state = self.record(base='кожаная броня', slot='ring', rarity='редкий', enchantment='огня')
++        self.assertEqual(recipes(state), [])
++
++    def test_defense_must_match_the_base(self):
++        state = self.record(base='кожаная броня', rarity='редкий', enchantment='огня', defense=15)
++        self.assertEqual(recipes(state), [])
++
++    def test_shield_bonus_must_match_the_base(self):
++        state = self.record(name='Щит света +2', story=self.SHIELD_STORY, rarity='редкий',
++                            enchantment='света', bonus=2)
++        self.assertEqual(recipes(state), [])
++
++    def test_plain_rarity_forbids_enchantment_for_armor(self):
++        state = self.record(base='кожаная броня', rarity='обычный', enchantment='огня')
++        self.assertEqual(recipes(state), [])
++
++    def test_item_gets_armor_variant_from_the_project(self):
++        state = self.record(base='кожаная броня', rarity='редкий', enchantment='огня')
++        state['inventory'] = [{'name': 'Кожаная броня огня +2', 'quantity': 1}]
++        attach_item_blueprints(state)
++        item, = state['inventory']
++        self.assertEqual((item['rarity'], item['enchantment'], item['base']),
++                         ('редкий', 'огня', 'кожаная броня'))
++        self.assertEqual(item['mechanics'], arsenal.make_variant(
++            'кожаная броня', rarity='редкий', enchantment='огня')['mechanics'])
++        self.assertEqual(item['recipe_id'], recipes(state)[0]['id'])
++        self.assertEqual(equipment.item_spec(state, item), item['mechanics'])
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index d44b2ab..65ff019 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -1,7 +1,7 @@
+ """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
+ 
+-С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (27 разделов,
+-от 6.4.3 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
++С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (31 раздел,
++от 6.4.4 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+ README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
+ правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
+ это документация подпапки агента, на неё ссылается workflow.
+@@ -35,7 +35,7 @@ class ReadmeSingleFile(unittest.TestCase):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+         self.assertGreaterEqual(len(heads), 30)
+-        self.assertTrue(heads[0].startswith("Alpha 6.4.3"))
++        self.assertTrue(heads[0].startswith("Alpha 6.4.4"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):

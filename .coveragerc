@@ -1,0 +1,16 @@
+[run]
+branch = True
+source =
+    engine
+    app
+    campaign
+    party_store
+    journal_admin
+    token_usage
+    tools
+    eval
+
+[report]
+# Ниже 80% не опускаемся: замер на 6.4.6 — 81%. Порог — страховка от новых
+# веток без тестов, а не самоцель.
+fail_under = 80

@@ -1,0 +1,170 @@
+--- a/engine/death.py
++++ b/engine/death.py
+@@ -37,6 +37,24 @@
+ STABLE = "stable"
+ DEAD = "dead"
+ 
++# Нулевое состояние есть не только у героя. Существа приходят к нулю хитов по тем же
++# правилам, и переход там так же односторонний. Словарь живёт рядом с правилами героя:
++# иначе карточка спасброска и карточка существа однажды разойдутся в том, что считать
++# смертью, — а расхождение игрок увидит как ожившего покойника.
++TERMINAL_LIFE = ("dead", "destroyed")
++ENTITY_DOWN_TEXT = "побеждён (0 HP)"
++ENTITY_DEAD_TEXT = "погиб"
++
++
++def entity_terminal(entity):
++    """Существо уже мертво. Этот переход не отменяется описанием сцены."""
++    return isinstance(entity, dict) and entity.get("life_state") in TERMINAL_LIFE
++
++
++def entity_zero_text(entity):
++    """Что писать в status, когда хиты существа дошли до нуля."""
++    return ENTITY_DEAD_TEXT if entity_terminal(entity) else ENTITY_DOWN_TEXT
++
+ DEATH_MODES = {
+     SOFT: {
+         "label": "Мягкий",
+--- a/engine/world.py
++++ b/engine/world.py
+@@ -5,6 +5,7 @@
+ from uuid import uuid4
+ 
+ from engine.turn_protocol import evidence_ok
++from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE, entity_terminal
+ 
+ KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
+ # Relative power within the world's fiction, not scaled to the player's level.
+@@ -144,6 +145,17 @@
+     )
+ 
+ 
++def name_of_the_dead(entities, name):
++    """Имя принадлежит погибшему. Живой NPC с тем же именем — отдельная запись.
++
++    Не путать с remote_name_claim: там имя звучит из чужого места, здесь — из прошлого.
++    """
++    return bool(name) and any(
++        entry.get('kind') in ('npc', 'creature') and entity_terminal(entry)
++        and any(key(alias) == key(name) for alias in entity_names(entry))
++        for entry in entities)
++
++
+ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=None):
+     """Apply small evidence-grounded patches; identity and combat HP belong to the server."""
+     result = deepcopy(records(state))
+@@ -194,6 +206,13 @@
+         else:
+             if not name or not isinstance(kind,str) or kind not in KINDS: continue
+             matches = [e for e in result if e.get('kind')==kind and any(key(alias) == key(name) for alias in entity_names(e))]
++            # Патч о живом человеке не переписывает запись погибшего: иначе биография
++            # покойника переезжает на нового NPC, а карточка в энциклопедии остаётся одна.
++            if kind in ('npc','creature') and any(entity_terminal(e) for e in matches):
++                living = [e for e in matches if not entity_terminal(e)]
++                if not living and name_of_the_dead(result, name):
++                    continue
++                matches = living
+             location = key(patch.get('location'))
+             if role_matches:
+                 matches = role_matches
+@@ -907,6 +926,12 @@
+     for e in ranked:
+         if len(selected) >= limit:
+             break
++        # Погибшего показываем только тем, кто о нём спросил. Иначе он стоит в контексте
++        # рядом с похожим живым NPC, описания совпадают, и рассказ сшивает их в одного:
++        # так убитый Йорен вернулся именем случайного путника с фонарём.
++        if (e.get('kind') in ('npc','creature') and life_state(e) in TERMINAL_LIFE
++                and not any(mentions(alias, explicit) for alias in entity_names(e))):
++            continue
+         entry = {k: text(e.get(k), n) for k,n in {'id':80,'name':160,'kind':30,'description':260,
+                  'location':180,'role':40,'traits':160,'status':120,'threat':30,'form':120,'environment':160,
+                  'access':24,'arrival_evidence':180}.items() if isinstance(e.get(k),str)}
+@@ -949,11 +974,21 @@
+         check['world_target_id']=target['id']
+ 
+ 
+-def apply_npc_damage(entities, outcome):
++def apply_npc_damage(entities, outcome, *, lethal=False):
++    """Обнуление хитов: единственное место, где существо переходит в ноль.
++
++    Смерть необратима. Раньше здесь безусловно писалось «побеждён», и это затирало
++    «погиб», объявленный на этом же ходу: мастер убивал противника, движок возвращал
++    его в «побеждён», и на следующем ходу рассказ достраивал живого из покойника.
++    """
+     for e in entities:
+         if outcome and e['id']==outcome['id']:
+             e['hp']=outcome['hp_after']
+-            if e['hp']==0: e['status']='побеждён (0 HP)'; e['life_state']='defeated'
++            if e['hp']==0:
++                if lethal or entity_terminal(e):
++                    e['life_state']='dead'; e['status']=ENTITY_DEAD_TEXT
++                else:
++                    e['life_state']='defeated'; e['status']=ENTITY_DOWN_TEXT
+     return entities
+ 
+ 
+--- a/engine/effects.py
++++ b/engine/effects.py
+@@ -6,6 +6,7 @@
+ import re
+ from uuid import uuid4
+ from engine.world import records, merge_entities, key, text, KINDS, life_state
++from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, entity_terminal
+ 
+ STATS = {'str','dex','con','int','wis','cha'}
+ CONTROLS = {'sleep','paralysis','hypnosis','fear','restrained','stun','silence','other'}
+@@ -70,8 +71,12 @@
+     need(not (resource=='hp' and (before==0 or life_state(obj)!='alive') and delta>0), 'Обычное лечение не воскрешает')
+     after=max(0,min(maximum,before+delta)); obj[resource]=after
+     if resource=='hp' and after==0 and obj.get('kind') in ('npc','creature'):
+-        obj['status']='побеждён (0 HP)'
+-        if life_state(obj) not in ('dead','destroyed'): obj['life_state']='defeated'
++        # Тот же односторонний переход, что и в apply_npc_damage: погибший остаётся
++        # погибшим, побеждённый — побеждённым.
++        if entity_terminal(obj):
++            obj['life_state']='dead'; obj['status']=ENTITY_DEAD_TEXT
++        else:
++            obj['status']=ENTITY_DOWN_TEXT; obj['life_state']='defeated'
+     return after-before
+ 
+ def active(state):
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -44,7 +44,7 @@
+ from engine.turn_protocol import (KNOWN_FIELDS, SERVER_OWNED, evidence_ok,
+                                   grounded_event, validate_delta)
+ from engine.world import (
+-    NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
++    DEAD_STATES, NPC_CONTINUITY_PROMPT, WORLD_PROMPT, apply_npc_damage, bind_damage_target, combat_ready,
+     entity_names, entry_roles, is_present, key as world_key, life_state, merge_entities, npc_damage,
+     restore_scene_people, sync_life, world_context,
+ )
+@@ -803,7 +803,14 @@
+                 protected_target.pop("status", None)
+             if type(existing_target.get("hp")) is int:
+                 protected_target["hp"] = existing_target["hp"]
+-    new_state["world_entities"] = apply_npc_damage(entities, npc_outcome)
++    # Мастер вправе объявить смерть описанием. Если он это сделал про того же, кому
++    # сейчас обнулили хиты, обнуление обязано записать смерть, а не «побеждён».
++    lethal = bool(npc_outcome) and any(
++        isinstance(patch, dict) and world_key(patch.get("status")) in DEAD_STATES
++        and (patch.get("id") == npc_outcome["id"]
++             or world_key(patch.get("name")) == world_key(npc_outcome.get("name")))
++        for patch in (world_patches or []))
++    new_state["world_entities"] = apply_npc_damage(entities, npc_outcome, lethal=lethal)
+     if next_check and next_check is not previous_check:
+         bind_damage_target({"world_entities": entities}, next_check, proposed)
+         if last_event_id:
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -59,7 +59,7 @@
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha5.9.9"
++APP_REVISION = "world-alpha6.0.0"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200

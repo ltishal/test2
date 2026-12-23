@@ -1,0 +1,968 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.3.2"
++APP_REVISION = "world-alpha6.3.3"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+@@ -381,6 +381,29 @@ PRESENCE_COOKIE = "rpg_visitor"
+ OWNER_COOKIE = "rpg_party_owner"
+ PRESENCE_LIMIT = max(1, int(os.getenv("PRESENCE_LIMIT", "10")))
+ PRESENCE_TIMEOUT = 90
++# ── Закрытый контур доступа ─────────────────────────────────────────────────────
++# Коды приглашения: ACCESS_CODES="код1,код2". Пусто — контур открыт (как раньше).
++# Код приносится ссылкой /?code=..., сервер отвечает подписанной cookie и убирает
++# код из адреса. Cookie — хеш кода: смена списка кодов отзывает все прежние.
++ACCESS_CODES = frozenset(code.strip() for code in os.getenv("ACCESS_CODES", "").split(",") if code.strip())
++ACCESS_COOKIE = "rpg_access"
++ACCESS_OPEN_PATHS = ("/robots.txt", "/api/health")
++MAX_PARTIES_PER_OWNER = max(1, int(os.getenv("MAX_PARTIES_PER_OWNER", "6")))
++MAX_SAVES_PER_OWNER = max(1, int(os.getenv("MAX_SAVES_PER_OWNER", "20")))
++
++
++def _access_token(code):
++    return hashlib.sha256(("rpg-access:" + code).encode("utf-8")).hexdigest()
++
++
++def _access_granted():
++    if not ACCESS_CODES:
++        return True
++    token = request.cookies.get(ACCESS_COOKIE, "")
++    return bool(token) and any(secrets.compare_digest(token, _access_token(code))
++                               for code in ACCESS_CODES)
++
++
+ CONVERSATION_WINDOW = 180
+ _GAME_ENDPOINTS = {
+     "api_chat", "api_state", "api_roll", "api_saves_list", "api_save",
+@@ -468,6 +491,40 @@ def _presence_response(body, visitor_id, status=200):
+     return response
+ 
+ 
++@app.before_request
++def _require_access():
++    """Закрытый контур: без кода приглашения не отдаём ни игру, ни её API."""
++    if _access_granted():
++        return None
++    if request.path in ACCESS_OPEN_PATHS or request.path.startswith("/admin/") or request.path == "/api/diag":
++        return None                      # у административных маршрутов своя проверка
++    supplied = (request.args.get("code") or "").strip()
++    if request.method == "GET" and supplied and any(
++            secrets.compare_digest(supplied, code) for code in ACCESS_CODES):
++        response = Response(status=302)
++        response.headers["Location"] = request.path or "/"
++        response.headers["Cache-Control"] = "no-store"
++        response.set_cookie(ACCESS_COOKIE, _access_token(supplied),
++                            max_age=365 * 24 * 60 * 60, httponly=True, samesite="Lax",
++                            secure=request.is_secure or request.headers.get("X-Forwarded-Proto") == "https")
++        return response
++    if request.path.startswith("/api/"):
++        return jsonify({"error": "Нужен код приглашения. Откройте ссылку с кодом ещё раз."}), 403
++    return Response(render_template("access.html"), 403, {"Content-Type": "text/html; charset=utf-8"})
++
++
++@app.after_request
++def _no_index(response):
++    """Служебная игра не для поисковиков — даже если контур открыт."""
++    response.headers.setdefault("X-Robots-Tag", "noindex, nofollow, noarchive")
++    return response
++
++
++@app.route("/robots.txt")
++def robots_txt():
++    return Response("User-agent: *\nDisallow: /\n", mimetype="text/plain")
++
++
+ @app.before_request
+ def _require_game_presence():
+     if request.endpoint not in _GAME_ENDPOINTS:
+@@ -917,6 +974,9 @@ def api_health():
+         "inline_state_enabled": INLINE_STATE_ENABLED,
+         "inline_state_extra_tokens": INLINE_STATE_EXTRA_TOKENS,
+         "presence_limit": PRESENCE_LIMIT,
++        "access_required": bool(ACCESS_CODES),
++        "max_parties_per_owner": MAX_PARTIES_PER_OWNER,
++        "max_saves_per_owner": MAX_SAVES_PER_OWNER,
+         "narration_setup_tokens": NARRATION_SETUP_TOKENS,
+         "narration_retry_tokens": NARRATION_RETRY_TOKENS,
+         "recent_history_chars": RECENT_HISTORY_CHARS,
+@@ -1065,7 +1125,12 @@ def api_parties():
+                        or not isinstance(m.get("content"), str) for m in history)):
+             raise ValueError("Сохранение содержит недопустимые данные.")
+         token = _owner_token() or secrets.token_urlsafe(32)
+-        response = _snapshot_response(PARTIES.create(_owner(token), party_id, state, history, source.get("memory")))
++        owner = _owner(token)
++        known = {item["id"] for item in PARTIES.list(owner)}
++        if party_id not in known and len(known) >= MAX_PARTIES_PER_OWNER:
++            return jsonify({"error": f"У этого аккаунта уже {MAX_PARTIES_PER_OWNER} партий — "
++                                     f"это предел. Удалите ненужную и повторите."}), 409
++        response = _snapshot_response(PARTIES.create(owner, party_id, state, history, source.get("memory")))
+         if not _owner_token():
+             _set_owner_cookie(response, token)
+         return response
+@@ -1389,7 +1454,11 @@ def api_save():
+                 raise PartyConflict("Партия изменилась или ждёт сохранения хода. Откройте её снова.")
+         except ValueError as exc:
+             return jsonify({"error": str(exc)}), 400
+-    path = _save_path(_owner() or _client_id(), name)
++    scope = _owner() or _client_id()
++    path = _save_path(scope, name)
++    if not path.exists() and len(_collect_saves(scope, shared_saves=False)) >= MAX_SAVES_PER_OWNER:
++        return jsonify({"error": f"Достигнут предел сохранений ({MAX_SAVES_PER_OWNER}). "
++                                 f"Удалите ненужное и повторите."}), 409
+     payload = {"schema_version": 3, "messages": data.get("messages") or [],
+                "state": data.get("state") or DEFAULT_STATE}
+     if party:
+diff --git a/engine/death.py b/engine/death.py
+--- a/engine/death.py
++++ b/engine/death.py
+@@ -55,6 +55,36 @@ def entity_zero_text(entity):
+     """Что писать в status, когда хиты существа дошли до нуля."""
+     return ENTITY_DEAD_TEXT if entity_terminal(entity) else ENTITY_DOWN_TEXT
+ 
++
++def write_zero_state(entity, *, lethal=False, status=None, life=None):
++    """Единственное место, где существо переходит в нулевое состояние хитов.
++
++    Раньше правило было записано в четырёх местах — apply_npc_damage, change_pool,
++    merge_entities и sync_life, — и фаззинг переходов показал, чем это кончается:
++    уничтоженное существо (life_state='destroyed') после следующего удара молча
++    становилось 'dead' — терминальность сохранялась, а её вид терялся. Теперь
++    переход один на всех, и терминальное состояние не понижается.
++
++      lethal=True            — смерть по правилам: dead (или уже записанное
++                               destroyed) и «погиб»;
++      иначе                  — defeated + «побеждён (0 HP)», кроме life=unconscious;
++      status='...'           — сохранить формулировку мастера вместо текста по умолчанию;
++      life='unconscious'     — существо без сознания, а не побеждено.
++
++    Возвращает тот же объект.
++    """
++    if type(entity.get("hp")) is int:
++        entity["hp"] = 0
++    terminal = entity_terminal(entity) or lethal or life in TERMINAL_LIFE
++    if terminal:
++        saved = entity.get("life_state") if entity.get("life_state") in TERMINAL_LIFE else life
++        entity["life_state"] = saved if saved in TERMINAL_LIFE else "dead"
++        entity["status"] = status or ENTITY_DEAD_TEXT
++    else:
++        entity["life_state"] = life if life in ("defeated", "unconscious") else "defeated"
++        entity["status"] = status or ENTITY_DOWN_TEXT
++    return entity
++
+ DEATH_MODES = {
+     SOFT: {
+         "label": "Мягкий",
+diff --git a/engine/effects.py b/engine/effects.py
+--- a/engine/effects.py
++++ b/engine/effects.py
+@@ -6,7 +6,7 @@ from copy import deepcopy
+ import re
+ from uuid import uuid4
+ from engine.world import records, merge_entities, key, text, KINDS, life_state
+-from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, entity_terminal
++from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, entity_terminal, write_zero_state
+ 
+ STATS = {'str','dex','con','int','wis','cha'}
+ CONTROLS = {'sleep','paralysis','hypnosis','fear','restrained','stun','silence','other'}
+@@ -71,12 +71,10 @@ def change_pool(obj, resource, delta):
+     need(not (resource=='hp' and (before==0 or life_state(obj)!='alive') and delta>0), 'Обычное лечение не воскрешает')
+     after=max(0,min(maximum,before+delta)); obj[resource]=after
+     if resource=='hp' and after==0 and obj.get('kind') in ('npc','creature'):
+-        # Тот же односторонний переход, что и в apply_npc_damage: погибший остаётся
+-        # погибшим, побеждённый — побеждённым.
+-        if entity_terminal(obj):
+-            obj['life_state']='dead'; obj['status']=ENTITY_DEAD_TEXT
+-        else:
+-            obj['status']=ENTITY_DOWN_TEXT; obj['life_state']='defeated'
++        # Тот же односторонний переход, что и в apply_npc_damage, и один и тот же
++        # писатель: погибший остаётся погибшим (уничтоженный — уничтоженным),
++        # побеждённый — побеждённым.
++        write_zero_state(obj)
+     return after-before
+ 
+ def active(state):
+diff --git a/engine/world.py b/engine/world.py
+--- a/engine/world.py
++++ b/engine/world.py
+@@ -5,7 +5,8 @@ from copy import deepcopy
+ from uuid import uuid4
+ 
+ from engine.turn_protocol import evidence_ok
+-from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE, entity_terminal
++from engine.death import (ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE,
++                          entity_terminal, write_zero_state)
+ 
+ KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
+ # Relative power within the world's fiction, not scaled to the player's level.
+@@ -77,9 +78,14 @@ def is_present(entity):
+ 
+ 
+ def sync_life(entity):
++    """Привести запись к нулевому состоянию через единого писателя."""
+     if entity.get('kind') in ('npc','creature'):
+-        entity['life_state']=life_state(entity)
+-        if entity['life_state']!='alive' and type(entity.get('hp')) is int: entity['hp']=0
++        state = life_state(entity)
++        if state == 'alive':
++            entity['life_state'] = state
++        else:
++            write_zero_state(entity, lethal=state in TERMINAL_LIFE, life=state,
++                             status=entity.get('status') or None)
+     return entity
+ 
+ def combat_ready(entity, threat):
+@@ -300,8 +306,10 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
+                 # это решает урон числом. Иначе «больше не поднимается» убивает цель с 1 HP,
+                 # а на следующем ходу мастер сам себе противоречит — «лежит, ещё жив».
+                 if not hp_alive:
+-                    entity['status'] = text(patch.get('status'),120)
+-                    sync_life(entity)
++                    declared = text(patch.get('status'),120)
++                    write_zero_state(entity, lethal=key(declared) in DEAD_STATES,
++                                     life=life_state({**entity, 'status': declared}),
++                                     status=declared)
+             elif prior != 'alive': entity['life_state']=prior
+         combat_ready(entity, patch.get('threat'))
+         if (isinstance(patch.get('combat_profile'), dict) and type(entity.get('hp')) is int
+@@ -1012,12 +1020,18 @@ def apply_npc_damage(entities, outcome, *, lethal=False):
+     """
+     for e in entities:
+         if outcome and e['id']==outcome['id']:
+-            e['hp']=outcome['hp_after']
++            hp_after = outcome.get('hp_after')
++            if type(hp_after) is not int or hp_after < 0:
++                hp_after = 0
++            if type(e.get('max_hp')) is int:
++                hp_after = min(hp_after, e['max_hp'])
++            # Смерть необратима: терминальному существу хиты не возвращаются,
++            # сколько бы ни говорил outcome. Найдено фаззингом: труп с destroyed получал 36 хитов.
++            if entity_terminal(e):
++                hp_after = 0
++            e['hp']=hp_after
+             if e['hp']==0:
+-                if lethal or entity_terminal(e):
+-                    e['life_state']='dead'; e['status']=ENTITY_DEAD_TEXT
+-                else:
+-                    e['life_state']='defeated'; e['status']=ENTITY_DOWN_TEXT
++                write_zero_state(e, lethal=lethal or entity_terminal(e))
+     return entities
+ 
+ 
+diff --git a/templates/access.html b/templates/access.html
+new file mode 100644
+--- /dev/null
++++ b/templates/access.html
+@@ -0,0 +1,35 @@
++<!doctype html>
++<html lang="ru">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<meta name="robots" content="noindex, nofollow, noarchive">
++<title>Нужен код приглашения · RPG ИИ-Мастер</title>
++<style>
++  :root { color-scheme: dark; }
++  body { margin: 0; padding: 1.5rem; min-height: 100svh; box-sizing: border-box; display: grid;
++         place-items: center; background: radial-gradient(ellipse at 50% 0%, #2a2420, #0f0d0c 70%);
++         color: #e8e0d5; font-family: system-ui, sans-serif; }
++  main { max-width: 30rem; padding: 2rem; background: #1a1614; border: 1px solid #3a342f; border-radius: 12px; }
++  h1 { margin: 0 0 1rem; color: #c9a227; font: 1.6rem Georgia, serif; }
++  p { margin: .75rem 0; line-height: 1.55; }
++  form { display: flex; gap: .5rem; margin-top: 1.25rem; }
++  input { flex: 1; min-width: 0; padding: .55rem .7rem; border-radius: 8px; border: 1px solid #3a342f;
++          background: #0f0d0c; color: #e8e0d5; font-size: 1rem; }
++  button { padding: .55rem 1rem; border-radius: 8px; border: 1px solid #c9a227; background: #2a2420;
++           color: #e7c760; font-size: 1rem; cursor: pointer; }
++  small { color: #a89f94; }
++</style>
++</head>
++<body>
++  <main>
++    <h1>Закрытая игра</h1>
++    <p>Игра открыта по приглашению. Введите код из ссылки, которую вы получили.</p>
++    <form method="get" action="/">
++      <input name="code" type="password" autocomplete="off" autofocus placeholder="Код приглашения">
++      <button type="submit">Войти</button>
++    </form>
++    <p><small>Код сохраняется в этом браузере на год. Если он перестал подходить — попросите новый.</small></p>
++  </main>
++</body>
++</html>
+diff --git a/templates/index.html b/templates/index.html
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -1,6 +1,7 @@
+ <!DOCTYPE html>
+ <html lang="ru">
+ <head>
++<meta name="robots" content="noindex, nofollow, noarchive">
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+ <meta name="theme-color" content="#1a1614">
+diff --git a/templates/token_usage.html b/templates/token_usage.html
+--- a/templates/token_usage.html
++++ b/templates/token_usage.html
+@@ -1,6 +1,7 @@
+ <!doctype html>
+ <html lang="ru">
+ <head>
++<meta name="robots" content="noindex, nofollow, noarchive">
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Расход токенов · RPG ИИ-Мастер</title>
+diff --git a/templates/waiting.html b/templates/waiting.html
+--- a/templates/waiting.html
++++ b/templates/waiting.html
+@@ -1,6 +1,7 @@
+ <!doctype html>
+ <html lang="ru">
+ <head>
++<meta name="robots" content="noindex, nofollow, noarchive">
+   <meta charset="utf-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1">
+   <meta http-equiv="refresh" content="10; url=/">
+diff --git a/tests/test_agent_tools.py b/tests/test_agent_tools.py
+--- a/tests/test_agent_tools.py
++++ b/tests/test_agent_tools.py
+@@ -97,6 +97,29 @@ class MutateTest(unittest.TestCase):
+         self.assertIn("from engine.death import entity_terminal", mutated)
+         self.assertIn("lambda *_a, **_k: False", mutated)
+ 
++    def test_candidates_find_evidence_ok_for_inv6(self):
++        diff = ("--- a/engine/constructor.py\n+++ b/engine/constructor.py\n@@ -1,3 +1,3 @@\n"
++                "+        if not evidence_ok(evidence, reply):\n"
++                "+            continue\n")
++        self.assertEqual(mutate.candidates(diff), [("engine/constructor.py", "evidence_ok")])
++        self.assertEqual(mutate.invariant_tokens("INV-6"), ("evidence_ok",))
++
++    def test_evidence_ok_is_mutated_to_always_true(self):
++        source = ("def apply_blueprints(state, proposals, reply):\n"
++                  "    if not evidence_ok(evidence, reply):\n"
++                  "        continue\n")
++        mutated, count = mutate.mutate_source(source, "evidence_ok")
++        self.assertEqual(count, 1)
++        self.assertIn("if not (lambda *_a, **_k: True)(evidence, reply):", mutated)
++        self.assertIn("def apply_blueprints", mutated)
++
++    def test_definition_of_evidence_ok_is_not_mutated(self):
++        source = ("def evidence_ok(evidence, source, *, min_words=3):\n"
++                  "    return evidence in source\n")
++        mutated, count = mutate.mutate_source(source, "evidence_ok")
++        self.assertEqual(count, 0)
++        self.assertEqual(mutated, source)
++
+     def test_terminal_life_definition_is_kept(self):
+         source = ('TERMINAL_LIFE = ("dead", "destroyed")\n'
+                   "def f(e):\n"
+diff --git a/tests/test_alpha633_access.py b/tests/test_alpha633_access.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha633_access.py
+@@ -0,0 +1,161 @@
++"""Alpha 6.3.3: закрытый контур доступа — коды приглашения, robots/noindex, лимиты аккаунта.
++
++Игра не для поисковиков и не для случайных прохожих: без кода приглашения не
++отдаётся ни страница, ни API; индексация запрещена и заголовком, и robots.txt,
++и meta; у одного аккаунта (cookie владельца) ограничено число партий и сохранений.
++По умолчанию (ACCESS_CODES пуст) контур открыт, как раньше.
++"""
++import importlib
++import os
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++from uuid import uuid4
++
++ROOT = Path(__file__).resolve().parent.parent
++
++
++def _app():
++    if "app" in sys.modules:
++        return sys.modules["app"]
++    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++                                 "OPENAI_BASE_URL": "http://invalid.invalid",
++                                 "SAVES_DIR": tempfile.mkdtemp(prefix="alpha633-")}):
++        return importlib.import_module("app")
++
++
++ADMITTED = {"admitted": True, "online": 1, "limit": 10, "playing": 1}
++
++
++class RobotsTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.m = _app()
++
++    def test_robots_txt_disallows_everything(self):
++        with self.m.app.test_client() as http:
++            response = http.get("/robots.txt")
++        self.assertEqual(response.status_code, 200)
++        self.assertIn("User-agent: *", response.get_data(as_text=True))
++        self.assertIn("Disallow: /", response.get_data(as_text=True))
++
++    def test_every_response_carries_noindex_header(self):
++        with self.m.app.test_client() as http:
++            for path in ("/robots.txt", "/api/health"):
++                response = http.get(path)
++                self.assertIn("noindex", response.headers.get("X-Robots-Tag", ""), path)
++
++    def test_pages_carry_the_robots_meta(self):
++        for name in ("index.html", "waiting.html", "token_usage.html", "access.html"):
++            text = (ROOT / "templates" / name).read_text(encoding="utf-8")
++            self.assertIn('<meta name="robots" content="noindex, nofollow, noarchive">', text, name)
++
++
++class InviteCodeGateTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.m = _app()
++
++    def test_without_a_code_the_page_is_closed(self):
++        with patch.object(self.m, "ACCESS_CODES", frozenset({"k1"})), \
++                self.m.app.test_client() as http:
++            response = http.get("/")
++        self.assertEqual(response.status_code, 403)
++        self.assertIn("код приглашения", response.get_data(as_text=True).lower())
++
++    def test_without_a_code_the_api_is_closed(self):
++        with patch.object(self.m, "ACCESS_CODES", frozenset({"k1"})), \
++                self.m.app.test_client() as http:
++            response = http.get("/api/parties")
++        self.assertEqual(response.status_code, 403)
++        self.assertIn("error", response.get_json())
++
++    def test_robots_and_health_stay_open(self):
++        with patch.object(self.m, "ACCESS_CODES", frozenset({"k1"})), \
++                self.m.app.test_client() as http:
++            self.assertEqual(http.get("/robots.txt").status_code, 200)
++            self.assertEqual(http.get("/api/health").status_code, 200)
++
++    def test_code_in_the_link_opens_the_door_and_leaves_the_address(self):
++        with patch.object(self.m, "ACCESS_CODES", frozenset({"k1"})), \
++                patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            opened = http.get("/?code=k1")
++            self.assertEqual(opened.status_code, 302)
++            self.assertEqual(opened.headers["Location"], "/", "код должен уходить из адреса")
++            self.assertIn("rpg_access=", opened.headers.get("Set-Cookie", ""))
++            page = http.get("/")
++        self.assertEqual(page.status_code, 200)
++
++    def test_wrong_code_does_not_open(self):
++        with patch.object(self.m, "ACCESS_CODES", frozenset({"k1"})), \
++                self.m.app.test_client() as http:
++            response = http.get("/?code=not-the-code")
++            self.assertEqual(response.status_code, 403)
++            self.assertNotIn("rpg_access=", response.headers.get("Set-Cookie", ""))
++            self.assertEqual(http.get("/api/parties").status_code, 403)
++
++    def test_changing_the_code_revokes_old_cookies(self):
++        with patch.object(self.m, "ACCESS_CODES", frozenset({"old"})), \
++                self.m.app.test_client() as http:
++            http.get("/?code=old")
++            with patch.object(self.m, "ACCESS_CODES", frozenset({"new"})):
++                self.assertEqual(http.get("/api/parties").status_code, 403)
++
++    def test_open_by_default(self):
++        with patch.object(self.m, "ACCESS_CODES", frozenset()), \
++                patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            self.assertEqual(http.get("/api/parties").status_code, 200)
++
++
++class AccountLimitsTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.m = _app()
++        from party_store import PartyStore
++        cls.PartyStore = PartyStore
++
++    def parties_request(self, http, party_id):
++        return http.post("/api/parties", json={
++            "id": party_id, "snapshot": {"state": {"name": "Тест"}, "messages": []}})
++
++    def test_parties_per_owner_are_limited(self):
++        store = self.PartyStore(Path(tempfile.mkdtemp(prefix="alpha633-")) / "parties.sqlite3")
++        store.initialize()
++        token = "B" * 43
++        ids = [uuid4().hex for _ in range(3)]
++        with patch.object(self.m, "PARTIES", store), \
++                patch.object(self.m, "MAX_PARTIES_PER_OWNER", 2), \
++                patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, token)
++            self.assertEqual(self.parties_request(http, ids[0]).status_code, 200)
++            self.assertEqual(self.parties_request(http, ids[1]).status_code, 200)
++            over = self.parties_request(http, ids[2])
++            self.assertEqual(over.status_code, 409)
++            self.assertIn("предел", over.get_json()["error"])
++            # Пересохранение уже существующей партии при заполненном лимите разрешено.
++            self.assertEqual(self.parties_request(http, ids[0]).status_code, 200)
++        self.assertEqual(len(store.list(self.m._owner(token))), 2)
++
++    def test_saves_per_owner_are_limited(self):
++        token = "C" * 43
++        with patch.object(self.m, "SAVES_DIR", Path(tempfile.mkdtemp(prefix="alpha633-"))), \
++                patch.object(self.m, "MAX_SAVES_PER_OWNER", 2), \
++                patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, token)
++            body = {"messages": [], "state": {"name": "Тест"}}
++            self.assertEqual(http.post("/api/save", json={**body, "name": "a"}).status_code, 200)
++            self.assertEqual(http.post("/api/save", json={**body, "name": "b"}).status_code, 200)
++            over = http.post("/api/save", json={**body, "name": "c"})
++            self.assertEqual(over.status_code, 409)
++            self.assertIn("предел", over.get_json()["error"])
++            self.assertEqual(http.post("/api/save", json={**body, "name": "a"}).status_code, 200)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_alpha633_inv6_guards.py b/tests/test_alpha633_inv6_guards.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha633_inv6_guards.py
+@@ -0,0 +1,76 @@
++"""Alpha 6.3.3: охранные проверки INV-6 («патч без цитаты не применяется») под тестом.
++
++Мутатор (`tools.agent.mutate`) учился ломать только INV-1/INV-2 — нулевое состояние.
++Расширили его на INV-6 (`evidence_ok` -> всегда True) и увидели: в engine/world.py
++мутант убит тестами, а в engine/constructor.py и engine/state.py — выжил. Значит,
++там охранная строка стоит, но ни один тест не отличает её от ``return True``.
++Эти два теста и есть недостающая разница.
++"""
++import unittest
++from copy import deepcopy
++
++from engine.constructor import apply_blueprints, recipes
++from engine.state import DEFAULT_STATE, apply_state
++
++REPLY = "Стрела впивается в плечо, кровь проступает сквозь кожу."
++QUOTE = "Стрела впивается в плечо"
++
++
++def hero(hp=12, max_hp=12):
++    state = deepcopy(DEFAULT_STATE)
++    state.update({"name": "Пук пук", "race": "человек", "class": "воин",
++                  "hp": hp, "max_hp": max_hp, "character_setup_pending": False,
++                  "scene": {"id": "s1", "location": "Дорога", "time": "День 1, 10:01",
++                            "goal": "идти", "participants": ["Пук пук"], "situation": "дорога"},
++                  "world_entities": [], "pending_check": None})
++    return state
++
++
++def no_network(*args):
++    raise AssertionError("сеть в тестах не нужна")
++
++
++class BlueprintEvidenceGuardTest(unittest.TestCase):
++    """engine/constructor.py: apply_blueprints — без цитаты проект не записывается."""
++
++    PROPOSAL = {"kind": "spell", "name": "Искра зари",
++                "mechanics": {"dice": "1d4", "element": "fire", "cost": 1}}
++
++    def test_invented_evidence_does_not_enter_the_recipe_book(self):
++        state = {"level": 1}
++        story = "Ты отдыхаешь у костра и слушаешь ветер."
++        apply_blueprints(state, [{**self.PROPOSAL, "evidence": "Искра зари вспыхивает в его руке."}], story)
++        self.assertEqual(recipes(state), [], "проект без цитаты из реплики всё-таки записан")
++
++    def test_real_evidence_still_records_the_project(self):
++        state = {"level": 1}
++        story = "Ты отдыхаешь у костра. Искра зари вспыхивает в его руке."
++        reports = apply_blueprints(state, [{**self.PROPOSAL, "evidence": "Искра зари вспыхивает в его руке."}], story)
++        self.assertEqual(len(reports), 1, reports)
++        self.assertEqual(len(recipes(state)), 1)
++
++
++class OldReplyDoesNotBlockNewDamageTest(unittest.TestCase):
++    """engine/state.py: чужая старая реплика не отменяет новый урон со своей цитатой."""
++
++    def test_previous_reply_without_the_quote_does_not_block(self):
++        history = [{"role": "assistant", "content": "Ты идёшь по дороге и слышишь песню."},
++                   {"role": "user", "content": "иду дальше"}]
++        messages = history + [{"role": "user", "content": "стреляю в ответ"},
++                              {"role": "assistant", "content": REPLY}]
++        out = apply_state(messages, hero(12), None, None,
++                          inline_delta={"hp_delta": -4, "hp_event": QUOTE}, fetch_delta=no_network)
++        self.assertEqual(out["hp"], 8, "урон не применён из-за старой реплики без этой цитаты")
++
++    def test_same_quote_in_previous_reply_still_blocks(self):
++        history = [{"role": "assistant", "content": REPLY},
++                   {"role": "user", "content": "иду дальше"}]
++        messages = history + [{"role": "user", "content": "стреляю в ответ"},
++                              {"role": "assistant", "content": REPLY}]
++        out = apply_state(messages, hero(8), None, None,
++                          inline_delta={"hp_delta": -4, "hp_event": QUOTE}, fetch_delta=no_network)
++        self.assertEqual(out["hp"], 8, "повторная цитата из прошлой реплики снова сняла хиты")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_alpha633_state_fuzz.py b/tests/test_alpha633_state_fuzz.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha633_state_fuzz.py
+@@ -0,0 +1,237 @@
++"""Alpha 6.3.3: фаззинг переходов состояния — hp, life_state, инвентарь.
++
++Тот класс бага, что был в change_pool: правило соблюдается в трёх местах и нарушено
++в четвёртом. Перебор руками ловит только те пути, о которых подумал автор теста;
++здесь стохастика с фиксированным зерном гоняет тысячи переходов через те же
++функции, что вызывает бой, и проверяет инварианты после каждого шага.
++
++Нашёл он ровно одно: уничтоженное существо (life_state='destroyed') после
++следующего удара становилось 'dead' — вид терминального состояния терялся.
++Исправлено единым писателем в engine/death.py (write_zero_state), он же
++проверяется здесь на прочность.
++"""
++import random
++import unittest
++from copy import deepcopy
++
++from engine.death import (DEAD, TERMINAL_LIFE, entity_terminal, is_dead, down_state,
++                          settle_zero, sync, tick, write_zero_state)
++from engine.economy import COINS, apply_exchange, apply_purchase
++from engine.effects import change_pool
++from engine.equipment import ammo_available, consume_ammo
++from engine.world import (DEAD_STATES, DOWN_STATES, apply_npc_damage, life_state,
++                          merge_entities, sync_life)
++
++DEAD_WORDS = ["погиб", "убит", "мёртв", "уничтожен", "dead"]
++DOWN_WORDS = ["побеждён", "без сознания", "defeated", "unconscious"]
++ALIVE_WORDS = ["жив", "в бою", "убегает", "смотрит"]
++REPLY = "Гоблин падает и замирает. Потом он встаёт и говорит, что жив. Гоблин побеждён и лежит."
++EVIDENCE = "Гоблин падает и замирает."
++SEEDS = (20261218, 7, 11, 13, 42)
++STEPS = 1500
++
++
++def npc(rnd, life=None):
++    maximum = rnd.randint(1, 40)
++    return {"id": "e1", "name": "Гоблин", "kind": rnd.choice(["npc", "creature"]),
++            "hp": rnd.randint(0, maximum), "max_hp": maximum,
++            "life_state": life or rnd.choice(["alive", "alive", "defeated", "dead", "destroyed"]),
++            "status": rnd.choice(["в бою", "побеждён (0 HP)", "погиб", "уничтожен", "жив"]),
++            "location": "лес", "role": "разбойник"}
++
++
++def check_entity(test, entity, before_terminal, context):
++    """Инварианты существа после любого перехода."""
++    test.assertTrue(0 <= entity["hp"] <= entity["max_hp"], f"{context}: hp {entity['hp']}/{entity['max_hp']}")
++    test.assertIn(type(entity["hp"]), (int,), context)
++    if before_terminal:
++        test.assertTrue(entity_terminal(entity), f"{context}: смерть отменилась ({entity.get('life_state')})")
++        test.assertEqual(entity["life_state"], before_terminal,
++                         f"{context}: вид терминального состояния понижен")
++    if entity["hp"] == 0:
++        test.assertNotEqual(life_state(entity), "alive", f"{context}: hp=0, а существо живо")
++    if life_state(entity) in TERMINAL_LIFE:
++        test.assertEqual(entity["hp"], 0, f"{context}: терминальное состояние с хитами")
++    test.assertIn(entity["life_state"], {"alive", "defeated", "unconscious", *TERMINAL_LIFE}, context)
++
++
++class NpcTransitionFuzzTest(unittest.TestCase):
++    """change_pool, apply_npc_damage, merge_entities и sync_life на одном существе."""
++
++    def test_random_transitions_keep_the_invariants(self):
++        for seed in SEEDS:
++            rnd = random.Random(seed)
++            for step in range(STEPS):
++                # Движок нормализует запись при слиянии (sync_life) — стартуем с того же.
++                entity = sync_life(npc(rnd))
++                before_terminal = entity["life_state"] if entity_terminal(entity) else None
++                op = rnd.choice(["pool", "pool", "damage", "damage", "merge", "merge", "sync"])
++                context = f"seed={seed} step={step} op={op} before={before_terminal}"
++                try:
++                    if op == "pool":
++                        delta = rnd.randint(-60, 20)
++                        change_pool(entity, "hp", delta)
++                    elif op == "damage":
++                        outcome = {"id": "e1", "hp_after": rnd.choice([0, 0, rnd.randint(0, entity["max_hp"])]),
++                                   "hp_before": entity["hp"], "max_hp": entity["max_hp"]}
++                        apply_npc_damage([entity], outcome, lethal=rnd.choice([True, False]))
++                    elif op == "merge":
++                        patch = {"id": "e1", "name": "Гоблин", "kind": "npc",
++                                 "status": rnd.choice(DEAD_WORDS + DOWN_WORDS + ALIVE_WORDS),
++                                 "evidence": EVIDENCE}
++                        merged = merge_entities(
++                            {"scene": {"location": "лес", "participants": []}, "world_entities": [entity]},
++                            [patch], REPLY)
++                        entity = merged[0]
++                    else:
++                        sync_life(entity)
++                except ValueError as exc:
++                    # Единственный законный отказ: обычное лечение не поднимает с нуля.
++                    self.assertIn("Обычное лечение не воскрешает", str(exc), context)
++                    self.assertGreater(delta, 0, context)
++                    continue
++                check_entity(self, entity, before_terminal, context)
++
++    def test_fuzz_sees_every_terminal_word(self):
++        """Покрытие: если бы фаззер не задевал DEAD_STATES/DOWN_STATES, он бы молчал зря."""
++        seen = set()
++        for seed in SEEDS[:2]:
++            rnd = random.Random(seed)
++            for _ in range(400):
++                entity = npc(rnd, life="alive")
++                word = rnd.choice(DEAD_WORDS + DOWN_WORDS + ALIVE_WORDS)
++                merged = merge_entities(
++                    {"scene": {"location": "лес", "participants": []}, "world_entities": [entity]},
++                    [{"id": "e1", "name": "Гоблин", "kind": "npc", "status": word,
++                      "evidence": EVIDENCE}], REPLY)
++                seen.add(life_state(merged[0]))
++        self.assertTrue({"dead", "defeated", "alive"} <= seen, seen)
++        self.assertTrue(set(DEAD_WORDS) & DEAD_STATES)
++        self.assertTrue(set(DOWN_WORDS) & DOWN_STATES)
++
++
++class HeroTransitionFuzzTest(unittest.TestCase):
++    """death.sync, tick и settle_zero на герое во всех трёх режимах."""
++
++    def test_random_transitions_keep_the_invariants(self):
++        for seed in SEEDS:
++            rnd = random.Random(seed)
++            for step in range(STEPS // 3):
++                state = {"hp": rnd.randint(0, 20), "max_hp": 20, "world_minute": 100,
++                         "death_mode": rnd.choice(["soft", "standard", "hardcore"])}
++                was_dead = False
++                for move in range(rnd.randint(1, 12)):
++                    op = rnd.choice(["pool", "pool", "sync", "sync", "tick", "settle"])
++                    context = f"seed={seed} step={step} move={move} op={op} state={state}"
++                    try:
++                        if op == "pool":
++                            change_pool(state, "hp", rnd.randint(-25, 25))
++                        elif op == "sync":
++                            result = None
++                            roll = rnd.random()
++                            if roll < 0.3:
++                                result = {"success": rnd.choice([True, False]),
++                                          "check": rnd.choice([
++                                              {"kind": "damage", "effect": "hero_damage"},
++                                              {"kind": "attack", "target": "hero"},
++                                              {"kind": "check"}])}
++                            elif roll < 0.5:
++                                result = {"check": {"death_save": True},
++                                          "total": rnd.randint(1, 25), "rolls": [rnd.randint(1, 20)]}
++                            sync(state, result=result)
++                        elif op == "tick":
++                            state["world_minute"] += rnd.randint(0, 30)
++                            tick(state)
++                        else:
++                            settle_zero(state)
++                    except ValueError as exc:
++                        self.assertIn("Обычное лечение не воскрешает", str(exc), context)
++                        continue
++                    hp = state.get("hp")
++                    self.assertIs(type(hp), int, context)
++                    self.assertGreaterEqual(hp, 0, context)
++                    self.assertLessEqual(hp, state["max_hp"], context)
++                    down = down_state(state)
++                    if down and down["state"] == DEAD:
++                        self.assertEqual(hp, 0, context)
++                    if was_dead:
++                        self.assertTrue(is_dead(state), f"{context}: мёртвый ожил без revive()")
++                    was_dead = was_dead or is_dead(state)
++
++
++class InventoryTransitionFuzzTest(unittest.TestCase):
++    """Покупка, размен и расход боеприпасов: кошелёк и количества не уходят в минус."""
++
++    def test_random_purchases_keep_the_invariants(self):
++        for seed in SEEDS:
++            rnd = random.Random(seed)
++            for step in range(STEPS // 3):
++                state = {"gold": rnd.randint(0, 200), "silver": rnd.randint(0, 99),
++                         "copper": rnd.randint(0, 99),
++                         "inventory": [{"name": "Стрелы", "quantity": rnd.choice([1, 2, 5, 0, -1, None, "3"])}
++                                       for _ in range(rnd.randint(0, 3))]}
++                op = rnd.choice(["buy", "buy", "buy", "buy_change", "ammo", "exchange"])
++                context = f"seed={seed} step={step} op={op} state={deepcopy(state)}"
++                try:
++                    if op in ("buy", "buy_change"):
++                        apply_purchase(state, {"item": rnd.choice(["Стрелы", "Зелье", "Верёвка"]),
++                                               "quantity": rnd.choice([1, 2, 5, 99, 100, 0, -1]),
++                                               "currency": rnd.choice(list(COINS)),
++                                               "price": rnd.choice([0, 1, 3, 10, 999])},
++                                       make_change=op == "buy_change")
++                    elif op == "ammo":
++                        if ammo_available(state, "arrow"):
++                            consume_ammo(state, "arrow")
++                    else:
++                        apply_exchange(state, {"from": rnd.choice(list(COINS)),
++                                               "to": rnd.choice(list(COINS)),
++                                               "amount": rnd.choice([1, 5, 10, 100])})
++                except ValueError:
++                    continue
++                for coin in COINS:
++                    self.assertIs(type(state.get(coin, 0)), int, context)
++                    self.assertGreaterEqual(state.get(coin, 0), 0, f"{context}: {coin} в минусе")
++                for item in state["inventory"]:
++                    if isinstance(item, dict) and item.get("name") == "Зелье":
++                        self.assertIs(type(item["quantity"]), int, context)
++                        self.assertGreater(item["quantity"], 0, context)
++                self.assertGreaterEqual(ammo_available(state, "arrow"), 0, context)
++
++
++class SingleZeroWriterTest(unittest.TestCase):
++    """Правило нулевого состояния живёт в одном месте и не понижает терминальное."""
++
++    def test_destroyed_survives_damage_and_change_pool(self):
++        golem = {"id": "c1", "name": "Голем", "kind": "creature", "hp": 0, "max_hp": 20,
++                 "life_state": "destroyed", "status": "уничтожен"}
++        change_pool(golem, "hp", -1)
++        self.assertEqual(golem["life_state"], "destroyed")
++        apply_npc_damage([golem], {"id": "c1", "hp_after": 0}, lethal=False)
++        self.assertEqual(golem["life_state"], "destroyed")
++
++    def test_writer_is_one_function_for_all_paths(self):
++        import inspect
++        from engine import effects, world
++        source_world = inspect.getsource(world)
++        source_effects = inspect.getsource(effects)
++        for source in (source_world, source_effects):
++            self.assertIn("write_zero_state(", source)
++        self.assertNotIn("life_state']='dead'", source_world)
++        self.assertNotIn("life_state']='dead'", source_effects)
++        self.assertNotIn("life_state'] = 'dead'", source_world)
++
++    def test_unconscious_stays_unconscious(self):
++        entity = {"kind": "npc", "hp": 0, "max_hp": 10, "life_state": "unconscious",
++                  "status": "без сознания"}
++        sync_life(entity)
++        self.assertEqual(entity["life_state"], "unconscious")
++
++    def test_writer_refuses_to_revive_a_terminal_entity(self):
++        dead = {"kind": "npc", "hp": 0, "max_hp": 10, "life_state": "dead", "status": "погиб"}
++        write_zero_state(dead, lethal=False)
++        self.assertEqual(dead["life_state"], "dead")
++        self.assertTrue(entity_terminal(dead))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tools/agent/invariants.py b/tools/agent/invariants.py
+--- a/tools/agent/invariants.py
++++ b/tools/agent/invariants.py
+@@ -32,6 +32,7 @@ INVARIANTS = [
+         "rule": "Никто не понижает dead/destroyed до defeated. Обнуление хитов пишет "
+                 "смерть, если она уже объявлена, и победу — только если её не было.",
+         "anchor": "engine/death.py: TERMINAL_LIFE, entity_terminal(); engine/world.py: apply_npc_damage",
++        "tokens": ("entity_terminal", "TERMINAL_LIFE"),
+     },
+     {
+         "id": "INV-2",
+@@ -39,6 +40,7 @@ INVARIANTS = [
+         "rule": "life_state='dead'|'destroyed'|'defeated' выставляется только там, где рядом "
+                 "проверяется entity_terminal/TERMINAL_LIFE. Иначе это второе мнение о смерти.",
+         "anchor": "engine/death.py, engine/world.py, engine/effects.py",
++        "tokens": ("TERMINAL_LIFE", "entity_terminal"),
+     },
+     {
+         "id": "INV-3",
+@@ -46,6 +48,7 @@ INVARIANTS = [
+         "rule": "Ноль хитов сам по себе — «побеждён». Смерть приходит через DEAD_STATES "
+                 "в статусе или через lethal.",
+         "anchor": "engine/world.py: DEAD_STATES; engine/state.py: lethal",
++        "tokens": ("DEAD_STATES",),
+     },
+     {
+         "id": "INV-4",
+@@ -64,7 +67,8 @@ INVARIANTS = [
+         "id": "INV-6",
+         "title": "Патч без цитаты не применяется",
+         "rule": "evidence_ok вызывается до любого изменения сущности.",
+-        "anchor": "engine/world.py: merge_entities()",
++        "anchor": "engine/world.py: merge_entities(); engine/constructor.py: apply_blueprints()",
++        "tokens": ("evidence_ok",),
+     },
+ ]
+ 
+diff --git a/tools/agent/mutate.py b/tools/agent/mutate.py
+--- a/tools/agent/mutate.py
++++ b/tools/agent/mutate.py
+@@ -6,7 +6,8 @@
+ 
+ Что мутируем. Только то, что патч добавил: вызовы entity_terminal и упоминания
+ TERMINAL_LIFE в добавленных строках. Это не «вообще мутационный анализ», а точечная
+-проверка одного конкретного обещания патча.
++проверка конкретных обещаний патча: entity_terminal/TERMINAL_LIFE (INV-1/INV-2)
++и evidence_ok (INV-6; --invariant INV-6 — только он).
+ 
+     python -m tools.agent.mutate --diff alpha600-entity-death.patch \
+         --tests tests/test_alpha600_entity_death.py
+@@ -27,12 +28,26 @@ import sys
+ import tempfile
+ from pathlib import Path
+ 
+-from tools.agent.invariants import parse_diff
++from tools.agent.invariants import INVARIANTS, parse_diff
+ 
+-TOKENS = ("entity_terminal", "TERMINAL_LIFE")
++TOKENS = ("entity_terminal", "TERMINAL_LIFE", "evidence_ok")
+ SKIP_PREFIXES = ("from ", "import ", "def ", "async def ", "class ", "@")
+ 
+ 
++def invariant_tokens(invariant_id):
++    """Какие токены ломают инвариант — из каталога, а не из головы.
++
++    Раньше мутатор знал только про INV-1/INV-2 (нулевое состояние) и молча
++    пропускал патчи, которые трогают INV-6: `evidence_ok(...)` в условии
++    оставался единственной охранной строкой, и её снятие тесты не замечали.
++    Каталог теперь несёт это рядом с правилом.
++    """
++    for item in INVARIANTS:
++        if item["id"] == invariant_id:
++            return tuple(item.get("tokens", ()))
++    return ()
++
++
+ def _mutate_line(line, token):
+     stripped = line.lstrip()
+     if stripped.startswith(SKIP_PREFIXES):
+@@ -41,6 +56,9 @@ def _mutate_line(line, token):
+         if stripped.startswith("TERMINAL_LIFE"):        # само определение не трогаем
+             return line, False
+         new = re.sub(r"\bTERMINAL_LIFE\b", "()", line)
++    elif token == "evidence_ok":
++        # «патч без цитаты не применяется» -> «применяется всегда»
++        new = re.sub(r"\bevidence_ok\s*\(", "(lambda *_a, **_k: True)(", line)
+     else:
+         new = re.sub(r"\bentity_terminal\s*\(", "(lambda *_a, **_k: False)(", line)
+     return new, new != line
+@@ -141,11 +159,18 @@ def main(argv=None):
+     ap.add_argument("--tests", nargs="*", default=["tests"],
+                     help="какие тесты гонять на мутанте (по умолчанию весь tests/)")
+     ap.add_argument("--timeout", type=int, default=600)
++    ap.add_argument("--invariant", default="",
++                    help="мутировать только токены этого инварианта (INV-1, INV-6, ...)")
+     ap.add_argument("--json", action="store_true")
+     args = ap.parse_args(argv)
+ 
+     diff_text = Path(args.diff).read_text(encoding="utf-8")
+     found = candidates(diff_text)
++    if args.invariant:
++        allowed = invariant_tokens(args.invariant)
++        if not allowed:
++            ap.error(f"у инварианта {args.invariant} нет токенов для мутации (каталог: python -m tools.agent.invariants --list)")
++        found = [(path, token) for path, token in found if token in allowed]
+     results = []
+     for path, token in found:
+         verdict, reason = run_mutant(args.root, path, token, args.tests, args.timeout)
+@@ -155,7 +180,7 @@ def main(argv=None):
+         print(json.dumps(results, ensure_ascii=False, indent=2))
+     else:
+         if not results:
+-            print("В патче нет добавленной охраны entity_terminal/TERMINAL_LIFE — мутировать нечего.")
++            print("В патче нет добавленной охраны entity_terminal/TERMINAL_LIFE/evidence_ok — мутировать нечего.")
+         for item in results:
+             mark = {"KILLED": "✓ тест упал", "SURVIVED": "✗ ТЕСТ ПРОШЁЛ",
+                     "ИСКЛЮЧЁН": "— исключён"}[item["verdict"]]

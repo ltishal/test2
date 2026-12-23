@@ -1,0 +1,443 @@
+diff --git a/Procfile b/Procfile
+index 83acaeb..6d4991b 100644
+--- a/Procfile
++++ b/Procfile
+@@ -1 +1 @@
+-web: gunicorn app:app -w 1 --threads 8 --timeout 300 --bind 0.0.0.0:$PORT
++web: gunicorn app:app --bind 0.0.0.0:$PORT
+diff --git a/README.txt b/README.txt
+index 458b9b5..4db3cb6 100644
+--- a/README.txt
++++ b/README.txt
+@@ -2,12 +2,17 @@
+ ================================================================================
+ 
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+-2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4, 6.4.5 и 6.4.6 (APP_REVISION = "world-alpha6.4.6").
++2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4, 6.4.5, 6.4.6 и 6.4.7 (APP_REVISION = "world-alpha6.4.7").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+ к старым и приведены дословно. Код, тесты и патчи — рядом, в полном архиве проекта;
+ манифест в архиве один — текущего выпуска, манифесты прошлых выпусков убраны (см. 6.4.5).
+ 
++Релиз 6.4.7 — HTTP 500 на /api/state: gunicorn запускался sync-воркером с таймаутом 30 с
++и убивал запрос на середине вызова модели; настройки переехали в gunicorn.conf.py
++(gthread, threads 8, timeout 780), Procfile и railway.json их больше не перебивают.
++Подробности — в разделе Alpha 6.4.7 ниже.
++
+ Релиз 6.4.6 — без изменения поведения: apply_state разрезан на доменные шаги (было 775
+ строк, стало 362), покрытие измерено и держится порогом 80% в CI, шесть мёртвых функций
+ убраны, в CI добавлены линтер ruff и сверка eval-отчёта. Подробности — в разделе
+@@ -58,6 +63,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 6.4.7 — HTTP 500 на /api/state: gunicorn был sync-воркером с таймаутом 30 с
+   Alpha 6.4.6 — качество без изменения поведения: apply_state по шагам, покрытие с порогом 80%, мёртвый код, CI
+   Alpha 6.4.5 — мастеру актуальное состояние: лист последним перед действием игрока
+   Alpha 6.4.4 — варианты редкости и зачарования для доспехов и щитов: КБ доспеха, бонус щита, конструктор и проза
+@@ -93,6 +99,66 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 6.4.7 — HTTP 500 на /api/state: gunicorn был sync-воркером с таймаутом 30 с
++================================================================================
++
++Собрано 2026-12-20 из рабочего дерева (APP_REVISION = "world-alpha6.4.7").
++
++Что было
++--------
++
++1. Лог деплоя 2026-12-20 (Railway): gunicorn стартовал с «Using worker: sync», а через 30 с
++   после запроса — [CRITICAL] WORKER TIMEOUT и Error handling request POST /api/state;
++   трасса обрывалась в client.chat.completions.create(). /api/state в режиме fallback ждёт
++   второго вызова модели (извлечение листа), а sync-воркер уведомляет арбитра только между
++   запросами: ход дольше 30 секунд (дефолтный timeout gunicorn) убивал воркер на середине
++   вызова — игрок получал HTTP 500. В том же логе пять таких обрывов подряд, и повторные
++   попытки одного хода (turn=7296422d…) снова упирались в тот же таймаут.
++2. Procfile и railway.json просили «--threads 8 --timeout 300», но лог сказал
++   «Using worker: sync»: запущенная команда этих флагов не несла — start command из панели
++   Railway (или выбранный сборщиком) перебивает файлы репозитория.
++
++Что добавлено и изменено
++------------------------
++
++  * gunicorn.conf.py — в корне: gunicorn читает его из рабочего каталога при любой команде
++    без -c. threads = 8 (gthread: главный цикл уведомляет арбитра, пока потоки заняты, —
++    долгий вызов модели больше не выглядит мёртвым воркером), workers = 1 (слот LLM и
++    бюджет API живут в памяти процесса), bind из PORT, timeout = 2 * LLM_TIMEOUT +
++    LLM_QUEUE_TIMEOUT + 60 (780 с по умолчанию: ожидание слота плюс две попытки извлечения).
++  * Procfile и railway.json — команда «gunicorn app:app --bind 0.0.0.0:$PORT»: тайминги
++    задаёт один файл, флаги, которые его перебили бы, убраны.
++  * tests/test_alpha647_gunicorn_timeout.py — 7 тестов: голая команда «gunicorn app:app»
++    берёт gthread, threads 8, workers 1, timeout 780 и порт из PORT; timeout следует за
++    LLM_TIMEOUT; Procfile и railway.json не перебивают файл; живой прогон — запрос на 2 с
++    под таймаутом 1 с отвечает 200 у gthread и гибнет у sync (контроль: без фикса тест падает).
++
++Проверка: 1091 passed, 445 subtests; покрытие 81% (порог 80); eval scripted 16/16;
++ruff check . — All checks passed.
++
++Как поставить
++-------------
++
++Заменить содержимое репозитория целиком (сохранив свои saves/ и .env) или взять архив
++alpha647-full-project.zip; деплой — обычный push. Если в панели Railway (Settings -> Deploy)
++стоит свой Start Command — оставить «gunicorn app:app --bind 0.0.0.0:$PORT» или убрать совсем:
++gunicorn.conf.py подхватится сам. После деплоя в логах Railway — «Using worker: gthread»
++и «[boot] app_revision=world-alpha6.4.7».
++
++Состав архива
++-------------
++
++Архив alpha647-full-project.zip — 149 записей: 148 файлов проекта и один манифест
++manifest-alpha647-full-project.json (манифест 6.4.6 из дерева убран). Против 6.4.6
++добавились gunicorn.conf.py, tests/test_alpha647_gunicorn_timeout.py и alpha647-quality.patch;
++остальное — правки README, app.py (ревизия), Procfile, railway.json, requirements.txt,
++tests/README.md, tests/test_readme_single.py.
++
++Патч alpha647-quality.patch — 9 файлов; манифест не трогает. Если ставите патчем поверх
++6.4.6 — удалите manifest-alpha646-full-project.json вручную или возьмите полный архив.
++
++
+ ================================================================================
+ Alpha 6.4.6 — качество без изменения поведения: apply_state по шагам, покрытие с порогом, мёртвый код, CI
+ ================================================================================
+diff --git a/app.py b/app.py
+index 7e1797c..a5d119f 100644
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.4.6"
++APP_REVISION = "world-alpha6.4.7"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/gunicorn.conf.py b/gunicorn.conf.py
+new file mode 100644
+index 0000000..8a04b88
+--- /dev/null
++++ b/gunicorn.conf.py
+@@ -0,0 +1,48 @@
++"""Gunicorn settings that are read without any flag on the command line.
++
++Alpha 6.4.7. The log of the Railway deploy showed
++
++    Using worker: sync
++    [CRITICAL] WORKER TIMEOUT (pid:4)
++    [ERROR] Error handling request POST /api/state
++
++and the traceback ended in client.chat.completions.create(): /api/state in fallback mode
++waits for the extraction answer of the model, and the sync worker was killed after 30
++seconds (gunicorn's default timeout) right in the middle of the call - the player got
++HTTP 500. Procfile and railway.json both say ``--threads 8 --timeout 300``, but the
++running command did not carry them: with them gunicorn prints "Using worker: gthread",
++the log said "sync". A start command set in the Railway dashboard (or picked by the
++builder itself) wins over the repository settings, so the flags there were never seen.
++
++A ``gunicorn.conf.py`` in the working directory is read by any gunicorn command line
++that has no ``-c``, so the settings below apply even when the start command comes from
++outside the repository (the command line still wins over this file where they overlap).
++
++threads > 1 switches gunicorn to the gthread worker: its main loop notifies the arbiter
++while worker threads are busy, so a long model call no longer looks like a dead worker.
++"""
++import os
++
++
++def _seconds(name, default):
++    try:
++        return float(os.environ.get(name, default))
++    except (TypeError, ValueError):
++        return float(default)
++
++
++# app.py: LLM_TIMEOUT bounds one model call, LLM_QUEUE_TIMEOUT - waiting for a free LLM slot.
++_LLM_TIMEOUT = _seconds("LLM_TIMEOUT", 300)
++_LLM_QUEUE_TIMEOUT = _seconds("LLM_QUEUE_TIMEOUT", 120)
++
++bind = "0.0.0.0:%s" % os.environ.get("PORT", "8080")
++# One worker: the LLM slot and the API budget live in process memory, a second worker
++# would double both (app.py, LLM_MAX_CONCURRENT).
++workers = 1
++threads = 8
++worker_class = "gthread"
++# One /api/state commit in fallback mode: wait for a slot, then two extraction attempts
++# (_fetch_state_delta) - each up to LLM_TIMEOUT. 780 s by default, 60 s short of that sum.
++timeout = int(2 * _LLM_TIMEOUT + _LLM_QUEUE_TIMEOUT + 60)
++graceful_timeout = 30
++keepalive = 5
+diff --git a/railway.json b/railway.json
+index 71ace11..afd0cb5 100644
+--- a/railway.json
++++ b/railway.json
+@@ -1,8 +1,10 @@
+ {
+   "$schema": "https://railway.app/railway.schema.json",
+-  "build": { "builder": "NIXPACKS" },
++  "build": {
++    "builder": "NIXPACKS"
++  },
+   "deploy": {
+-    "startCommand": "gunicorn app:app -w 1 --threads 8 --timeout 300 --bind 0.0.0.0:$PORT",
++    "startCommand": "gunicorn app:app --bind 0.0.0.0:$PORT",
+     "healthcheckPath": "/api/health",
+     "healthcheckTimeout": 30,
+     "restartPolicyType": "ON_FAILURE",
+diff --git a/requirements.txt b/requirements.txt
+index f330d87..8d8606b 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,4 +1,4 @@
+-# Точные версии, на которых прогнаны 1084 теста (Alpha 6.4.6).
++# Точные версии, на которых прогнаны 1091 тест (Alpha 6.4.7).
+ # Без верхних границ Railway подтянет новый мажор при пересборке.
+ flask==3.1.3
+ werkzeug==3.1.9
+diff --git a/tests/README.md b/tests/README.md
+index 962176b..b4aefb8 100644
+--- a/tests/README.md
++++ b/tests/README.md
+@@ -1,7 +1,7 @@
+ # tests/ — индекс тестов
+ 
+-Всё, что проверяет проект, лежит здесь: 58 файлов `test_*.py`, на Alpha 6.4.6 —
+-1084 теста и 445 подтестов, около 7 секунд на прогон. Сеть и ключи не нужны:
++Всё, что проверяет проект, лежит здесь: 59 файлов `test_*.py`, на Alpha 6.4.7 —
++1091 тест и 445 подтестов, около 13 секунд на прогон. Сеть и ключи не нужны:
+ модель везде подменяется заглушкой, eval идёт с `--provider scripted`.
+ 
+ ## Запуск
+@@ -76,6 +76,7 @@
+ | `test_alpha644_armor_variants.py` | 33 | Alpha 6.4.4: варианты редкости и зачарования для доспехов и щитов |
+ | `test_alpha645_master_state.py` | 18 | Alpha 6.4.5: мастеру — актуальное состояние перед ответом |
+ | `test_alpha646_observability.py` | 21 | Alpha 6.4.6: покрытие — журнал токенов и служебные маршруты без модели |
++| `test_alpha647_gunicorn_timeout.py` | 7 | Alpha 6.4.7: gunicorn — gthread и таймаут длиннее хода; голая команда, порт из PORT, живой прогон 2-секундного запроса |
+ | `test_campaign.py` | 18 | campaign.py: проверки и кости, урон и лечение, отдых и траты, дыхание дракона |
+ | `test_dynamic_world.py` | 15 | протокол динамического мира: границы чанков, битый/усечённый/null-ответ, защищённые поля |
+ | `test_effects.py` | 13 | эффекты: урон и лечение без мутации, смерть не отменяется лечением, дубли и знаки hp |
+@@ -108,10 +109,14 @@
+   * eval и его защита — `test_alpha53_eval.py`, `test_alpha593_eval_baseline.py`,
+     `test_alpha632_eval_truncated.py`;
+   * инфраструктура и мета-правила — `test_agent_tools.py`, `test_readme_single.py`,
+-    `test_alpha633_inv6_guards.py`, `test_alpha636_workflows.py`.
++    `test_alpha633_inv6_guards.py`, `test_alpha636_workflows.py`, `test_alpha647_gunicorn_timeout.py`.
+ 
+ ## Как устроены отдельные файлы
+ 
++  * `test_alpha647_gunicorn_timeout.py` — новый в 6.4.7: настройки gunicorn из
++    gunicorn.conf.py (gthread, threads 8, timeout 780, порт из PORT), согласие Procfile и
++    railway.json и живой прогон: запрос на 2 с под таймаутом 1 с отвечает 200 у gthread
++    и гибнет у sync-воркера;
+   * `test_alpha646_observability.py` — новый в 6.4.6: журнал токенов, панель
+     `/admin/tokens`, каталоги режимов смерти, партии, сохранения и `CiGuardsTest`
+     (порог покрытия, шаги CI, конфиг ruff, чистота `ruff check .`);
+diff --git a/tests/test_alpha647_gunicorn_timeout.py b/tests/test_alpha647_gunicorn_timeout.py
+new file mode 100644
+index 0000000..5cdc7aa
+--- /dev/null
++++ b/tests/test_alpha647_gunicorn_timeout.py
+@@ -0,0 +1,177 @@
++"""Alpha 6.4.7: HTTP 500 на /api/state — gunicorn запускался sync-воркером с таймаутом 30 с.
++
++Лог деплоя 2026-12-20 (Railway):
++
++    [INFO] Using worker: sync
++    [inf] [state] mode=fallback turn=d73945e3...
++    [CRITICAL] WORKER TIMEOUT (pid:4)          — через 30 с после запроса
++    [ERROR] Error handling request POST /api/state
++    ... client.chat.completions.create(**options)
++
++/api/state в режиме fallback ждёт ответа модели (второй вызов: извлечение листа),
++а sync-воркер уведомляет арбитра только между запросами: ход дольше 30 секунд
++(дефолтный timeout gunicorn) убивает воркер на середине вызова, и игрок получает 500.
++Procfile и railway.json просили `--threads 8 --timeout 300`, но лог сказал
++"Using worker: sync" — запущенная команда этих флагов не несла (start command из
++панели Railway / сборщика перебивает файлы репозитория). Поэтому настройки лежат в
++gunicorn.conf.py: gunicorn читает его из рабочего каталога при любой команде без -c.
++
++Здесь — то, что должно остаться правдой: голая команда `gunicorn app:app` берёт
++gthread и таймаут длиннее одного хода, а долгий запрос действительно не убивает воркер.
++"""
++import json
++import os
++import re
++import subprocess
++import sys
++import tempfile
++import time
++import unittest
++import urllib.error
++import urllib.request
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent
++CONF = ROOT / "gunicorn.conf.py"
++PROCFILE = ROOT / "Procfile"
++RAILWAY = ROOT / "railway.json"
++
++try:
++    import gunicorn  # noqa: F401  (gunicorn есть в requirements.txt)
++    HAVE_GUNICORN = True
++except ImportError:  # pragma: no cover - локально без установленных зависимостей
++    HAVE_GUNICORN = False
++
++SLOWAPP = '''\
++import time
++
++
++def app(environ, start_response):
++    time.sleep(2)
++    start_response("200 OK", [("Content-Type", "text/plain")])
++    return [b"slow-ok"]
++'''
++
++
++def print_config(**env_extra):
++    """Что gunicorn думает о настройках при голой команде `gunicorn app:app`.
++
++    Окружение чистое: PORT, LLM_TIMEOUT и прочее задаёт сам тест, а не Railway.
++    """
++    # app.py на импорте требует провайдера; ключ-заглушка никуда не звонит (--print-config).
++    env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
++           "OPENAI_API_KEY": "test", **env_extra}
++    proc = subprocess.run([sys.executable, "-m", "gunicorn", "app:app", "--print-config"],
++                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
++    values = {}
++    for line in proc.stdout.splitlines():
++        if "=" in line:
++            name, value = line.split("=", 1)
++            values[name.strip()] = value.strip()
++    return proc, values
++
++
++class GunicornConfigTest(unittest.TestCase):
++    def test_config_file_sits_in_the_repository_root(self):
++        self.assertTrue(CONF.is_file(), "gunicorn.conf.py — в корне, иначе gunicorn его не найдёт")
++
++    @unittest.skipUnless(HAVE_GUNICORN, "gunicorn не установлен")
++    def test_plain_command_gets_gthread_not_the_default_sync_worker(self):
++        proc, values = print_config(PORT="18123")
++        self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
++        self.assertEqual(values.get("worker_class"), "gthread", "sync-воркер и был причиной 500")
++        self.assertEqual(values.get("threads"), "8")
++        self.assertEqual(values.get("workers"), "1", "лимит LLM и бюджет живут в памяти процесса")
++        self.assertEqual(values.get("bind"), "['0.0.0.0:18123']", "порт берётся из PORT")
++
++    @unittest.skipUnless(HAVE_GUNICORN, "gunicorn не установлен")
++    def test_timeout_outlives_a_whole_fallback_commit(self):
++        _, values = print_config()
++        timeout = int(values["timeout"])
++        # Один /api/state в fallback: ожидание слота (120 с) + две попытки извлечения по 300 с.
++        self.assertGreaterEqual(timeout, 2 * 300 + 120)
++        self.assertEqual(timeout, 2 * 300 + 120 + 60)
++
++    @unittest.skipUnless(HAVE_GUNICORN, "gunicorn не установлен")
++    def test_timeout_follows_llm_timeout_from_the_environment(self):
++        _, values = print_config(LLM_TIMEOUT="120", LLM_QUEUE_TIMEOUT="30")
++        self.assertEqual(int(values["timeout"]), 2 * 120 + 30 + 60)
++
++    def test_procfile_and_railway_leave_timings_to_the_config_file(self):
++        procfile = PROCFILE.read_text(encoding="utf-8")
++        self.assertIn("gunicorn app:app", procfile)
++        start = json.loads(RAILWAY.read_text(encoding="utf-8"))["deploy"]["startCommand"]
++        self.assertIn("gunicorn app:app", start)
++        # Флаги, которые перебили бы gunicorn.conf.py (CLI главнее файла), — снова нет.
++        for text in (procfile, start):
++            self.assertNotIn("--timeout", text)
++            self.assertNotIn("--threads", text)
++
++
++@unittest.skipUnless(HAVE_GUNICORN, "gunicorn не установлен")
++class GunicornLongRequestTest(unittest.TestCase):
++    """Живой прогон: таймаут 1 с и запрос на 2 с. Sync-воркер тут умирает, gthread — нет."""
++
++    def _run(self, extra_args):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        work = Path(tmp.name)
++        (work / "gunicorn.conf.py").write_text(CONF.read_text(encoding="utf-8"), encoding="utf-8")
++        (work / "slowapp.py").write_text(SLOWAPP, encoding="utf-8")
++        log_path = work / "gunicorn.log"
++        log_file = open(log_path, "w", encoding="utf-8")
++        self.addCleanup(log_file.close)
++        # Порт 0 — gunicorn сам берёт свободный и пишет его в лог; так нет гонки за портом.
++        proc = subprocess.Popen(
++            [sys.executable, "-m", "gunicorn", "slowapp:app",
++             "-b", "127.0.0.1:0", "--timeout", "1", *extra_args],
++            cwd=work, stdout=log_file, stderr=subprocess.STDOUT, text=True)
++        self.addCleanup(self._stop, proc)
++        started = time.monotonic()
++        while time.monotonic() - started < 30:
++            match = re.search(r"Listening at: http://127\.0\.0\.1:(\d+)", self._log(log_path))
++            if match:
++                return proc, int(match.group(1)), log_path
++            if proc.poll() is not None:
++                break
++            time.sleep(0.05)
++        self.fail("gunicorn не начал слушать за 30 с: " + self._log(log_path)[-1500:])
++
++    @staticmethod
++    def _log(log_path):
++        try:
++            return log_path.read_text(encoding="utf-8", errors="replace")
++        except OSError:
++            return ""
++
++    @staticmethod
++    def _stop(proc):
++        if proc.poll() is None:
++            proc.terminate()
++        try:
++            proc.communicate(timeout=10)
++        except subprocess.TimeoutExpired:
++            proc.kill()
++            proc.communicate()
++
++    def test_two_second_request_is_served_under_a_one_second_worker_timeout(self):
++        proc, port, log_path = self._run([])
++        try:
++            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=20) as response:
++                self.assertEqual(response.status, 200)
++                self.assertEqual(response.read(), b"slow-ok")
++        except Exception as exc:  # noqa: BLE001 - в сообщении нужен лог воркера
++            self.fail(f"запрос не обслужен: {exc!r}\n" + self._log(log_path)[-1500:])
++        output = self._log(log_path)
++        self.assertIn("Using worker: gthread", output)
++        self.assertNotIn("WORKER TIMEOUT", output)
++
++    def test_sync_worker_under_the_same_timeout_is_killed(self):
++        # Контроль: тест выше падал бы и без фикса — значит, он ловит именно sync-воркер.
++        _, port, _ = self._run(["--threads", "1", "-k", "sync"])
++        with self.assertRaises(urllib.error.URLError):
++            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=20)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index 9848eb9..12b62bd 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -1,7 +1,7 @@
+ """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
+ 
+-С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (33 раздела,
+-от 6.4.6 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
++С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (34 раздела,
++от 6.4.7 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+ README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
+ правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
+ это документация подпапки агента, на неё ссылается workflow.
+@@ -35,7 +35,7 @@ class ReadmeSingleFile(unittest.TestCase):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+         self.assertGreaterEqual(len(heads), 30)
+-        self.assertTrue(heads[0].startswith("Alpha 6.4.6"))
++        self.assertTrue(heads[0].startswith("Alpha 6.4.7"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):

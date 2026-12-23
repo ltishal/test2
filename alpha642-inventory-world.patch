@@ -1,0 +1,1775 @@
+diff --git a/README.txt b/README.txt
+index 9a52ee1..42b90fb 100644
+--- a/README.txt
++++ b/README.txt
+@@ -2,15 +2,22 @@
+ ================================================================================
+ 
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+-2026-12-20 дополнено выпуском 6.4.1 (APP_REVISION = "world-alpha6.4.1").
++2026-12-20 дополнено выпусками 6.4.1 и 6.4.2 (APP_REVISION = "world-alpha6.4.2").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+ к старым и приведены дословно. Код, тесты, патчи, манифесты и прошлые архивы —
+ рядом, в полном архиве проекта.
+ 
++Релиз 6.4.2 — инвентарь, энциклопедия и каталог: списание использованного (зелье, паёк,
++факел), локация и владелец у NPC, обратный выкуп проданного торговцу, топор и щит в
++каталоге; база обычного оружия (engine/arsenal.py) и варианты поверх неё — редкость,
++зачарование, бонус: вариант собирает конструктор (base/rarity/enchantment), а торговцы оружием
++сами выставляют такие варианты на витрину. Подробности — в первом разделе ниже и в
++alpha642-inventory-world.patch.
++
+ Релиз 6.4.1 — квесты: принятие по факту подтверждения (по подтверждённой реплике
+ мастера, а не по списку фраз), переход этапов из offered, списание квестового предмета
+-после передачи. Подробности — в первом разделе ниже и в alpha641-quest-accept.patch.
++после передачи. Подробности — в разделе Alpha 6.4.1 ниже и в alpha641-quest-accept.patch.
+ 
+ Релиз 6.4.0 — один серверный спасбросок от смерти: флаг death_save, expr 1d20,
+ DC 10 на всех путях; мастер не может назначить свой спасбросок. Подробности —
+@@ -30,6 +37,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 6.4.2 — инвентарь/энциклопедия/NPC: списание использованного, локация и владелец, обратный выкуп, топор и щит; база оружия
+   Alpha 6.4.1 — квесты: принятие по подтверждённому факту, этапы из offered, списание предмета
+   Alpha 6.4.0 — один серверный спасбросок от смерти: флаг, DC 10 на всех путях, мастер не назначает свой
+   Alpha 6.3.8 — удаление партий: 🗑 в окне «Сохранения» и команда DELETE /api/parties/<id>
+@@ -60,6 +68,199 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 6.4.2 — инвентарь/энциклопедия/NPC: списание использованного, локация и владелец, обратный выкуп, топор и щит; база оружия
++================================================================================
++
++Собрано 2026-12-20 из рабочего дерева (APP_REVISION = "world-alpha6.4.2").
++
++Что было
++--------
++
++1. Использованный одноразовый предмет оставался в инвентаре. Списывание шло только
++   через inventory_remove от модели: «Выпиваю зелье лечения» + «Ты выпиваешь зелье
++   лечения» — а зелье в сумке, если модель поле не прислала.
++2. Новый NPC без location не попадал ни в одну локацию: запись создавалась без места,
++   и её не видели /shop, бой и энциклопедия (у карточки пустое место).
++3. У записи мира не было владельца (owner): кому принадлежит NPC, существо или вещь,
++   в энциклопедии не показывалось и в состояние не писалось.
++4. После /sell торговец не выставлял проданное обратно: выкупить свою вещь было нельзя.
++5. В каталоге не было топора и щита: weapon_spec("топор") и item_spec("щит") — None.
++
++Что добавлено и изменено
++------------------------
++
++engine/arsenal.py — новый файл, база обычного снаряжения и генератор вариантов:
++
++  * WEAPON_BASE — 18 обычных оружий (кинжал, мечи, топор/боевой топор/двуручный топор,
++    булава, дубина, копьё, посохи, луки, арбалеты): dice, stat, damage, ammo, props,
++    weight, price (в медных монетах). Только обычные предметы — без магии;
++  * ARMOR_BASE (6 доспехов) и SHIELD_BASE («щит», +2 КБ) — тот же принцип;
++  * RARITIES: обычный / необычный / редкий / очень редкий / легендарный — бонус к урону
++    (0..3), множитель цены (1/4/12/40/120), разрешено ли зачарование;
++  * ENCHANTMENTS: огня, мороза, молний, яда, света, теней, чар — стихия и +1 к урону;
++  * make_variant(base, rarity=, enchantment=) — собирает вариант из базовой записи:
++    «Топор огня +2», mechanics {dice: "1d6+2", element: "fire"}; обычный вариант без
++    зачарования совпадает с базой («Топор» = 1d6, physical, та же цена);
++  * roll_variant(rng) — случайный вариант для находок и витрины (редкость по весам
++    60/22/11/5/2, зачарование с шансом 75% у редких и выше);
++  * parse_variant(name) — разбирает имя варианта из прозы («Топор огня +2» →
++    («топор», «огня», 2)). Вариант, названный мастером в прозе, получает характеристики
++    из базы и НЕ требует отдельной строки в каталоге.
++
++engine/equipment.py:
++
++  * WEAPONS, ARMOR и SHIELDS теперь выводятся из базы arsenal: одна запись на предмет,
++    без вариантов;
++  * weapon_spec(name): сначала база, затем parse_variant — «Топор огня +2» даёт
++    {dice: "1d6+2", element: "fire", stat: "str"}, лук сохраняет ammo/stat;
++  * новый слот shield: equipment_spec({"slot": "shield", "bonus": 1..4}), shield_spec,
++    equipped(state, "shield") по полям shield_equipped / shield_equipped_id, shield_bonus;
++  * item_spec понимает «щит» без mechanics; EQUIP_FIELDS — общая таблица полей слота.
++
++engine/combat.py: hero_defense = доспех (или 10 + Ловкость) + shield_bonus(state).
++
++engine/turns.py:
++
++  * /equip: щит ставится в shield_equipped / shield_equipped_id;
++  * _sell_item: экипированный щит нельзя продать, как и оружие/доспех;
++  * после /sell вызывается add_buyback_offer: у торговца появляется (или растёт)
++    предложение купить этот предмет обратно по той же цене (direction "buy", buyback);
++  * /shop помечает такие строки «· обратный выкуп».
++
++engine/economy.py:
++
++  * consumed_items(inventory, reply, action) — одноразовый предмет (зелье, эликсир,
++    настой, отвар, мазь, бинт, паёк, провиант, факел, свеча, верёвка, масло, яд, шашка,
++    бомба, трут; или item["consumable"] is True), если и действие игрока, и подтверждённая
++    реплика мастера говорят об использовании; отказ, условие («если…») и «попробовал»
++    не считаются;
++  * add_buyback_offer(state, offer, quantity) — обратный выкуп: та же локация, продавец,
++    предмет, валюта и цена; stock += quantity (до 99).
++
++engine/state.py:
++
++  * в apply_state к removals добавляются consumed_items; если модель уже прислала
++    inventory_remove на этот предмет, второй раз он не списывается;
++  * shield_equipped в STATE_FIELDS; shield_equipped и shield_equipped_id — в списке
++    защищённых полей (модель их не пишет).
++
++engine/death.py: shield_equipped снимается с новым героем вместе с armor_equipped.
++
++engine/world.py:
++
++  * TEXT_FIELDS пополнились owner (120 символов): владелец принимается только с цитатой
++    из подтверждённой реплики, как description/location/status/traits;
++  * новый NPC / существо / предмет, названный в сцене без своего location, получает
++    локацию текущей сцены (иначе он нигде не числился).
++
++templates/index.html: в карточке энциклопедии строка «Владелец: …», в инвентаре
++подсказка редкости (title) у варианта.
++
++Варианты из базы в конструкторе и у торговцев (дополнение к 6.4.2)
++------------------------------------------------------------------
++
++engine/constructor.py:
++
++  * validate_blueprint для kind item принимает mechanics {base, rarity, enchantment}:
++    variant_mechanics() собирает кость, стихию, бонус и цену через arsenal.make_variant();
++    base можно не указывать — берётся самое длинное имя базы из названия предмета
++    («Топор огня +2» → «топор», «Длинный лук молний +3» → «длинный лук»);
++  * редкость и зачарование проверяются по RARITIES / ENCHANTMENTS: неизвестная редкость,
++    неизвестное зачарование, зачарование у «обычного», редкость у брони и расхождение
++    dice/element/stat с базой отклоняют проект;
++  * проект хранит base, rarity, enchantment; attach_item_blueprints переносит их и mechanics
++    в запись инвентаря;
++  * CONSTRUCTOR_PROMPT описывает поля base/rarity/enchantment.
++
++engine/economy.py:
++
++  * merchant_restock(state) — витрина торговцев оружием: NPC с ролью торговец, кузнец или
++    оружейник в текущей локации выставляет три варианта из базы — улучшенный необычный,
++    магический редкий и магический очень редкий; цена берётся из make_variant() и
++    переводится в зм/см/мм;
++  * набор детерминирован (seed = продавец + локация + игровой день), купленное (stock 0)
++    не восстанавливается, повторный вызов в тот же день не дублирует полки;
++  * merge_offers не даёт модели переписать цену и запас витрины из базы (source "arsenal");
++  * apply_purchase сохраняет у купленного предмета mechanics, rarity, enchantment, base;
++  * TRADE_PROMPT упоминает витрину торговцев оружием.
++
++engine/state.py: apply_state после merge_offers вызывает merchant_restock для текущей
++локации (кроме создания персонажа).
++
++engine/turns.py: state_context.shop_offers несёт rarity и enchantment.
++
++tests/test_alpha642_variants_shop.py — новый файл, 19 тестов (2 subtests):
++
++  BlueprintVariantTest (10): вариант собирается из базы; base из названия; длинное имя базы;
++    неизвестная редкость/зачарование, зачарование у обычного, бросок не из базы, броня с
++    редкостью — отказ; обычный вариант равен базе; предмет получает редкость и mechanics.
++  MerchantVariantTest (9): три полки с ожидаемыми редкостями и зачарованиями; цены в целых
++    монетах; набор стабилен и не дублируется; одинаковый seed; /shop и /buy; купленное
++    остаётся распроданным; торгуют только торговец/кузнец/оружейник; модель не переписывает
++    цену; без локации ничего не добавляется.
++
++tests/test_alpha642_inventory_world.py — новый файл, 32 теста (18 subtests):
++
++  ConsumedItemTest (8): зелье списывается по прозе (2 → 1, последняя копия исчезает);
++    отказ, реплика без использования и условие не списывают; оружие не расходник;
++    inventory_remove от модели не удваивается; флаг consumable помечает любой предмет.
++  NpcLocationAndOwnerTest (4): новый NPC получает локацию сцены; явная location важнее;
++    owner пишется с цитатой; без подтверждённой цитаты патч отклоняется.
++  BuybackTest (3): /sell → в shop_offers появляется buyback-предложение (buy, stock 1),
++    /shop его помечает, /buy возвращает кинжал и серебро; stock продажи уменьшается;
++    две продажи — stock 2.
++  CatalogTest (5): топор/боевой/двуручный в WEAPONS; щит в item_spec; щит даёт +2 КБ;
++    экипируется и складывается с доспехом; экипированный щит нельзя продать.
++  WeaponBaseTest (12): база без редкости/зачарования; каталог = база; обычный вариант
++    равен базе; «Топор огня +2» (1d6+2, fire); лук сохраняет ammo/stat; запрет
++    зачарования у обычного; неизвестная база/редкость; воспроизводимость roll_variant;
++    вариант из прозы получает характеристики из базы; экипировка варианта.
++
++tests/test_inline_integration.py: ожидание после продажи учитывает buyback-предложение
++  (Кинжал: sell stock 0, buy stock 2 с buyback).
++tests/test_readme_single.py: сторож ждёт 29 разделов и первой строку 6.4.2.
++
++Чего в патче нет
++----------------
++
++  * варианты доспехов и щитов (make_variant — только оружие: база есть, генератора нет);
++  * выкуп по прозе — только команда /sell создаёт buyback-предложение;
++  * «мастеру обязательно актуальное состояние» — по-прежнему отдельный пункт;
++  * баланс (крыса 21 HP против 14) и длинная партия на Railway — 6.4.3.
++
++Как это проверено
++-----------------
++
++    python3 -m pytest -q                                        # 1002 passed, 431 subtests
++    python3 -m pytest -q tests/test_alpha642_inventory_world.py # 32 passed, 18 subtests
++    python3 -m pytest -q tests/test_alpha642_variants_shop.py   # 19 passed, 2 subtests
++    python3 -m tools.agent.invariants --paths engine app.py campaign.py
++
++Файлы, затронутые выпуском: engine/arsenal.py (новый), engine/equipment.py,
++engine/combat.py, engine/turns.py, engine/state.py, engine/death.py, engine/economy.py,
++engine/world.py, engine/constructor.py, templates/index.html, tests/test_alpha642_inventory_world.py (новый),
++tests/test_alpha642_variants_shop.py (новый), tests/test_inline_integration.py, tests/test_readme_single.py,
++app.py (версия), README.txt.
++Дифф относительно alpha641 — рядом: alpha642-inventory-world.patch.
++
++Что осталось из списка
++-----------------------
++
++  6.4.3 — баланс (крыса 21 HP против 14) и длинная партия на Railway;
++  отдельно — «мастеру обязательно актуальное состояние» (дороже и меняет протокол).
++
++Как поставить
++-------------
++
++Заменить содержимое репозитория целиком (сохранив свои saves/ и .env) или поверх 6.4.1:
++
++    patch -p1 < alpha642-inventory-world.patch
++    python3 -m pytest -q
++
++После деплоя в логах Railway: `[boot] app_revision=world-alpha6.4.2`.
++
++
+ ================================================================================
+ Alpha 6.4.1 — квесты: принятие по подтверждённому факту, этапы из offered, списание предмета
+ ================================================================================
+diff --git a/app.py b/app.py
+index c627b31..fe11dd8 100644
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.4.1"
++APP_REVISION = "world-alpha6.4.2"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/engine/arsenal.py b/engine/arsenal.py
+new file mode 100644
+index 0000000..d556b8a
+--- /dev/null
++++ b/engine/arsenal.py
+@@ -0,0 +1,245 @@
++"""База обычного снаряжения и генерация вариантов поверх неё.
++
++База — только обычные вещи: ни магии, ни редкости, ни зачарований. Это один
++справочник, из которого растут все остальные предметы игры:
++
++  WEAPON_BASE  — оружие: кинжал, меч, топор, лук, арбалет...
++  ARMOR_BASE   — доспехи
++  SHIELD_BASE  — щиты
++
++Вариант (редкость, зачарование, бонус) не хранится в базе: его собирает
++make_variant() из базовой записи и отдаёт обычной записью инвентаря с полем
++mechanics. Поэтому добавить «Пламенный топор +2» или «Топор мороза +1» не
++нужно — достаточно базового «топора». Обычный вариант без зачарования
++совпадает с базой.
++
++Цена (price) — в медных монетах: 1 см = 10 мм, 1 зм = 100 мм.
++"""
++import random
++import re
++from uuid import uuid4
++
++# База оружия: только обычные предметы.
++#   dice   — кость урона
++#   stat   — характеристика атаки (str или dex)
++#   damage — тип урона обычного оружия
++#   ammo   — боеприпас для дальнобойного (arrow / bolt)
++#   props  — свойства оружия
++#   weight — вес
++#   price  — цена в медных монетах
++WEAPON_BASE = {
++    "кинжал": {"name": "Кинжал", "dice": "1d4", "stat": "str", "damage": "колющий",
++               "props": ("лёгкое", "метательное"), "weight": 0.5, "price": 20},
++    "короткий меч": {"name": "Короткий меч", "dice": "1d6", "stat": "str", "damage": "колющий",
++                     "props": ("лёгкое",), "weight": 1.0, "price": 100},
++    "длинный меч": {"name": "Длинный меч", "dice": "1d8", "stat": "str", "damage": "рубящий",
++                    "props": ("универсальное",), "weight": 1.5, "price": 150},
++    "двуручный меч": {"name": "Двуручный меч", "dice": "2d6", "stat": "str", "damage": "рубящий",
++                      "props": ("двуручное",), "weight": 3.0, "price": 500},
++    "топор": {"name": "Топор", "dice": "1d6", "stat": "str", "damage": "рубящий",
++              "props": ("лёгкое", "метательное"), "weight": 1.0, "price": 50},
++    "боевой топор": {"name": "Боевой топор", "dice": "1d8", "stat": "str", "damage": "рубящий",
++                     "props": ("универсальное",), "weight": 2.0, "price": 100},
++    "двуручный топор": {"name": "Двуручный топор", "dice": "1d12", "stat": "str", "damage": "рубящий",
++                        "props": ("двуручное",), "weight": 3.5, "price": 300},
++    "булава": {"name": "Булава", "dice": "1d6", "stat": "str", "damage": "дробящий",
++               "props": (), "weight": 2.0, "price": 50},
++    "дубина": {"name": "Дубина", "dice": "1d4", "stat": "str", "damage": "дробящий",
++               "props": ("лёгкое",), "weight": 1.0, "price": 2},
++    "копье": {"name": "Копьё", "dice": "1d6", "stat": "str", "damage": "колющий",
++              "props": ("метательное", "досягаемость"), "weight": 1.5, "price": 10},
++    "посох": {"name": "Посох", "dice": "1d6", "stat": "str", "damage": "дробящий",
++              "props": ("двуручное",), "weight": 2.0, "price": 2},
++    "боевой посох": {"name": "Боевой посох", "dice": "1d6", "stat": "str", "damage": "дробящий",
++                     "props": ("универсальное",), "weight": 2.0, "price": 2},
++    "короткий лук": {"name": "Короткий лук", "dice": "1d6", "stat": "dex", "damage": "колющий",
++                     "ammo": "arrow", "props": ("двуручное", "боеприпас"), "weight": 1.0, "price": 250},
++    "длинный лук": {"name": "Длинный лук", "dice": "1d8", "stat": "dex", "damage": "колющий",
++                    "ammo": "arrow", "props": ("двуручное", "боеприпас"), "weight": 1.0, "price": 500},
++    "лук": {"name": "Лук", "dice": "1d6", "stat": "dex", "damage": "колющий",
++            "ammo": "arrow", "props": ("двуручное", "боеприпас"), "weight": 1.0, "price": 250},
++    "легкий арбалет": {"name": "Лёгкий арбалет", "dice": "1d8", "stat": "dex", "damage": "колющий",
++                       "ammo": "bolt", "props": ("двуручное", "боеприпас"), "weight": 2.5, "price": 250},
++    "тяжелый арбалет": {"name": "Тяжёлый арбалет", "dice": "1d10", "stat": "dex", "damage": "колющий",
++                        "ammo": "bolt", "props": ("двуручное", "боеприпас"), "weight": 4.0, "price": 500},
++    "арбалет": {"name": "Арбалет", "dice": "1d8", "stat": "dex", "damage": "колющий",
++                "ammo": "bolt", "props": ("двуручное", "боеприпас"), "weight": 3.0, "price": 250},
++}
++
++# База доспехов: defense — КБ доспеха, dex_cap — сколько Ловкости он пускает.
++ARMOR_BASE = {
++    "кожаная броня": {"name": "Кожаная броня", "defense": 11, "dex_cap": 5, "weight": 5.0, "price": 500},
++    "кожаный доспех": {"name": "Кожаный доспех", "defense": 11, "dex_cap": 5, "weight": 5.0, "price": 500},
++    "клепаная кожа": {"name": "Клёпаная кожа", "defense": 12, "dex_cap": 5, "weight": 6.5, "price": 4500},
++    "чешуйчатый доспех": {"name": "Чешуйчатый доспех", "defense": 14, "dex_cap": 0, "weight": 22.0, "price": 5000},
++    "кольчуга": {"name": "Кольчуга", "defense": 16, "dex_cap": 0, "weight": 27.5, "price": 7500},
++    "латы": {"name": "Латы", "defense": 18, "dex_cap": 0, "weight": 32.5, "price": 150000},
++}
++
++# База щитов: bonus — прибавка к КБ, пока щит в руке.
++SHIELD_BASE = {
++    "щит": {"name": "Щит", "bonus": 2, "weight": 3.0, "price": 1000},
++}
++
++# Редкость варианта. bonus — прибавка к урону (плоский «+N» в кости),
++# price_x — множитель цены базы, enchantment — разрешено ли зачарование.
++RARITIES = {
++    "обычный": {"bonus": 0, "price_x": 1, "enchantment": False},
++    "необычный": {"bonus": 1, "price_x": 4, "enchantment": False},
++    "редкий": {"bonus": 1, "price_x": 12, "enchantment": True},
++    "очень редкий": {"bonus": 2, "price_x": 40, "enchantment": True},
++    "легендарный": {"bonus": 3, "price_x": 120, "enchantment": True},
++}
++
++# Зачарования: имя в родительном падеже («Топор огня»), стихия и своя
++# прибавка к урону. Стихия заменяет физический урон в mechanics.
++ENCHANTMENTS = {
++    "огня": {"element": "fire", "bonus": 1},
++    "мороза": {"element": "cold", "bonus": 1},
++    "молний": {"element": "lightning", "bonus": 1},
++    "яда": {"element": "poison", "bonus": 1},
++    "света": {"element": "radiant", "bonus": 1},
++    "теней": {"element": "shadow", "bonus": 1},
++    "чар": {"element": "arcane", "bonus": 1},
++}
++
++ELEMENT_LABEL = {
++    "physical": "физический", "fire": "огонь", "cold": "холод", "lightning": "молния",
++    "poison": "яд", "radiant": "свет", "shadow": "тень", "arcane": "чары",
++}
++
++# Доли выпадения редкости при случайном варианте (порядок как в RARITIES).
++RARITY_WEIGHTS = (60, 22, 11, 5, 2)
++
++_DICE = re.compile(r"^(\d{1,2})d(\d{1,3})([+-]\d+)?$")
++
++
++def _key(value):
++    """Идентификатор базы: нижний регистр, без «ё» — как key() в engine/world.py."""
++    return " ".join(value.casefold().replace("ё", "е").split()) if isinstance(value, str) else ""
++
++
++def dice_with_bonus(dice, bonus):
++    """«1d8» и +1 → «1d8+1»; «2d6» и +2 → «2d6+2». Ноль ничего не меняет."""
++    match = _DICE.fullmatch(dice.strip()) if isinstance(dice, str) else None
++    if not match or not bonus:
++        return dice
++    count, sides, extra = match.groups()
++    total = int(extra or 0) + int(bonus)
++    if not total:
++        return f"{count}d{sides}"
++    return f"{count}d{sides}{total:+d}"
++
++
++_PLUS = re.compile(r"\s+\+(\d{1,2})$")
++
++
++def parse_variant(name):
++    """Разобрать имя варианта: «Топор огня +2» → («топор», «огня», 2).
++
++    Нужно, чтобы вариант, названный мастером в прозе, получал те же
++    характеристики, что и make_variant(), и не требовал отдельной записи в
++    базе. Если имя не собрано из базы — None.
++    """
++    text = _key(name)
++    if not text:
++        return None
++    plus = 0
++    match = _PLUS.search(text)
++    if match:
++        plus = int(match.group(1))
++        text = text[:match.start()].strip()
++    enchantment = None
++    for charm in sorted(ENCHANTMENTS, key=len, reverse=True):
++        if text.endswith(" " + charm):
++            enchantment = charm
++            text = text[: -len(charm) - 1].strip()
++            break
++    if text not in WEAPON_BASE:
++        return None
++    if enchantment is None and plus == 0:
++        return None  # это просто имя базы, а не вариант
++    return text, enchantment, plus
++
++
++def base_names(kind="weapon"):
++    """Имена базовых записей: weapon / armor / shield."""
++    return sorted({"weapon": WEAPON_BASE, "armor": ARMOR_BASE, "shield": SHIELD_BASE}[kind])
++
++
++def weapon_spec_of(base_id):
++    """Боевые характеристики базового оружия (без редкости и зачарования)."""
++    row = WEAPON_BASE.get(_key(base_id))
++    if not row:
++        return None
++    spec = {"slot": "weapon", "dice": row["dice"], "element": "physical", "stat": row["stat"]}
++    if row.get("ammo"):
++        spec["ammo"] = row["ammo"]
++    return spec
++
++
++def make_variant(base_id, *, rarity="обычный", enchantment=None, item_id=None):
++    """Собрать вариант оружия из базовой записи.
++
++    База не меняется: редкость, зачарование и бонус живут только в варианте.
++    Обычный вариант без зачарования совпадает с базой — та же кость, тот же
++    элемент, та же цена.
++    """
++    base_id = _key(base_id)
++    if base_id not in WEAPON_BASE:
++        raise KeyError(f"В базе оружия нет «{base_id}».")
++    if rarity not in RARITIES:
++        raise KeyError(f"Неизвестная редкость «{rarity}».")
++    rule = RARITIES[rarity]
++    if enchantment is not None:
++        if not rule["enchantment"]:
++            raise ValueError(f"Редкость «{rarity}» не допускает зачарование.")
++        if enchantment not in ENCHANTMENTS:
++            raise KeyError(f"Неизвестное зачарование «{enchantment}».")
++    base = WEAPON_BASE[base_id]
++    charm = ENCHANTMENTS[enchantment] if enchantment else None
++    bonus = rule["bonus"] + (charm["bonus"] if charm else 0)
++    element = charm["element"] if charm else "physical"
++    mechanics = weapon_spec_of(base_id)
++    mechanics["dice"] = dice_with_bonus(base["dice"], bonus)
++    mechanics["element"] = element
++    suffix = f" {enchantment}" if enchantment else ""
++    plus = f" +{bonus}" if bonus else ""
++    price = max(1, round(base["price"] * rule["price_x"] * (2 if enchantment else 1)))
++    damage = ELEMENT_LABEL.get(element, element)
++    return {
++        "id": item_id or uuid4().hex,
++        "name": f"{base['name']}{suffix}{plus}",
++        "quantity": 1,
++        "base": base_id,
++        "rarity": rarity,
++        "enchantment": enchantment,
++        "mechanics": mechanics,
++        "weight": base["weight"],
++        "price": price,
++        "description": f"{rarity.capitalize()} {base['name'].lower()}: урон {mechanics['dice']} ({damage}).",
++    }
++
++
++def roll_variant(rng=None, *, rarity=None, enchantment=None, base_id=None):
++    """Случайный вариант из базы — для находок, добычи и витрины торговца."""
++    rng = rng or random.Random()
++    base_id = _key(base_id) if base_id is not None else rng.choice(sorted(WEAPON_BASE))
++    if rarity is None:
++        rarity = rng.choices(list(RARITIES), weights=RARITY_WEIGHTS)[0]
++    rule = RARITIES[rarity]
++    if enchantment is None and rule["enchantment"] and rng.random() < 0.75:
++        enchantment = rng.choice(sorted(ENCHANTMENTS))
++    if enchantment is not None and not rule["enchantment"]:
++        raise ValueError(f"Редкость «{rarity}» не допускает зачарование.")
++    return make_variant(base_id, rarity=rarity, enchantment=enchantment)
++
++
++def catalog_text(kind="weapon"):
++    """Короткая строка для мастера: что есть в базе, без вариантов."""
++    rows = {"weapon": WEAPON_BASE, "armor": ARMOR_BASE, "shield": SHIELD_BASE}[kind]
++    if kind == "weapon":
++        return "; ".join(f"{row['name']} {row['dice']}" for row in rows.values())
++    if kind == "armor":
++        return "; ".join(f"{row['name']} КБ {row['defense']}" for row in rows.values())
++    return "; ".join(f"{row['name']} +{row['bonus']} КБ" for row in rows.values())
+diff --git a/engine/combat.py b/engine/combat.py
+index 0857b14..715008e 100644
+--- a/engine/combat.py
++++ b/engine/combat.py
+@@ -6,7 +6,7 @@ import re
+ from campaign import ROLL_COMMAND, ability_key, apply_ability_event, creature_difficulty, formula_key, pending_check
+ from engine.effects import change_pool, effect_context, check_bonus, hero_incapacitated
+ from engine.clock import advance_action
+-from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, WEAPONS, ARMOR
++from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, shield_bonus, WEAPONS, ARMOR
+ from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, migrate_legacy_peaceful, records, text, is_present, life_state
+ from engine.crime import record_civilian_kill
+ 
+@@ -104,7 +104,9 @@ def hero_stat(state, stat):
+ def hero_defense(state):
+     armor = equipped(state, 'armor')
+     modifier = hero_stat(state, 'dex')
+-    return max(5, (armor['defense']+(min(modifier,armor['dex_cap']) if armor['dex_cap'] else 0) if armor else 10+modifier))
++    base = armor['defense']+(min(modifier,armor['dex_cap']) if armor['dex_cap'] else 0) if armor else 10+modifier
++    # Щит в руке добавляет свою прибавку поверх доспеха (или голой Ловкости).
++    return max(5, base + shield_bonus(state))
+ 
+ # ---------------------------------------------------------------------------
+ # Защита класса и поправка на ситуацию
+diff --git a/engine/constructor.py b/engine/constructor.py
+index 3ce0c0d..c839f11 100644
+--- a/engine/constructor.py
++++ b/engine/constructor.py
+@@ -5,6 +5,7 @@ from engine.turn_protocol import evidence_ok
+ import re
+ from uuid import uuid4
+ 
++from engine.arsenal import ENCHANTMENTS, RARITIES, WEAPON_BASE, make_variant
+ from engine.combat import bounded_int, safe_ability
+ from engine.equipment import equipment_spec, item_spec
+ from engine.world import key, names_match, text
+@@ -51,6 +52,61 @@ def attribute_bonuses(raw):
+             if type(score := raw.get(stat)) is int and 1 <= score <= 2}
+ 
+ 
++VARIANT_FIELDS = ('base', 'rarity', 'enchantment')
++
++
++def _variant_base(base, name):
++    """Базовое оружие варианта: явное base или самое длинное имя базы в названии."""
++    keyed = key(base)
++    if keyed:
++        if keyed in WEAPON_BASE:
++            return keyed
++        matches = [row for row in WEAPON_BASE if names_match(row, keyed)]
++        if len(matches) == 1:
++            return matches[0]
++        raise ValueError(f'В базе оружия нет «{base}». Допустимо: {", ".join(sorted(WEAPON_BASE))}.')
++    words = f' {key(name)} '
++    found = [row for row in WEAPON_BASE if f' {row} ' in words]
++    longest = max((len(row) for row in found), default=0)
++    best = [row for row in found if len(row) == longest]
++    if len(best) == 1:
++        return best[0]
++    raise ValueError('Укажите base — базовое оружие из базы (например, «топор»), чтобы собрать вариант.')
++
++
++def variant_mechanics(raw, name):
++    """Собрать вариант оружия из базы (engine/arsenal.py): редкость, зачарование, бонус.
++
++    Мастер присылает только base/rarity/enchantment — кость, стихия, бонус и цена
++    берутся из WEAPON_BASE через make_variant(). Возвращает (mechanics, base, rarity,
++    enchantment) или None, если вариант не запрошен.
++    """
++    rarity = raw.get('rarity')
++    enchantment = raw.get('enchantment')
++    base = text(raw.get('base'), 60)
++    if rarity is None and enchantment is None and not base:
++        return None
++    if rarity is not None and rarity not in RARITIES:
++        raise ValueError(f'Неизвестная редкость «{rarity}». Допустимо: {", ".join(RARITIES)}.')
++    if enchantment is not None and enchantment not in ENCHANTMENTS:
++        raise ValueError(f'Неизвестное зачарование «{enchantment}». Допустимо: {", ".join(ENCHANTMENTS)}.')
++    if raw.get('slot') not in (None, 'weapon'):
++        raise ValueError('Редкость и зачарование есть только у оружия из базы.')
++    rarity = rarity or 'обычный'
++    base = _variant_base(base, name)
++    try:
++        variant = make_variant(base, rarity=rarity, enchantment=enchantment)
++    except (KeyError, ValueError) as error:
++        raise ValueError(str(error))
++    for field in ('dice', 'element', 'stat', 'ammo'):
++        given = raw.get(field)
++        if given is not None and given != variant['mechanics'].get(field):
++            raise ValueError(f'Характеристика {field} не совпадает с базой «{base}» '
++                             f'({rarity}{", " + enchantment if enchantment else ""}): '
++                             f'ожидается {variant["mechanics"].get(field)!r}.')
++    return variant['mechanics'], base, rarity, enchantment
++
++
+ def validate_blueprint(proposal, level):
+     name = text(proposal.get('name'), 100)
+     kind = proposal.get('kind')
+@@ -59,10 +115,16 @@ def validate_blueprint(proposal, level):
+     raw = proposal.get('mechanics')
+     raw = raw if isinstance(raw, dict) else {}
+     description = text(proposal.get('description'), 450)
++    extra = {}
+     if kind == 'item':
+-        mechanics = equipment_spec(raw) if raw else None
+-        if raw and not mechanics:
+-            raise ValueError('Характеристики оружия или брони выходят за пределы конструктора.')
++        variant = variant_mechanics(raw, name)
++        if variant:
++            mechanics, base, rarity, enchantment = variant
++            extra = {'base': base, 'rarity': rarity, 'enchantment': enchantment}
++        else:
++            mechanics = equipment_spec(raw) if raw else None
++            if raw and not mechanics:
++                raise ValueError('Характеристики оружия или брони выходят за пределы конструктора.')
+     elif kind in ('spell', 'ability'):
+         mechanics = safe_ability({**raw, 'name': name}, power=level)
+         if not mechanics:
+@@ -80,7 +142,7 @@ def validate_blueprint(proposal, level):
+             if hp_die not in (6, 8, 10, 12) or type(hp_die) is not int or stat not in ('int', 'wis', 'cha'):
+                 raise ValueError('Класс требует кость здоровья d6–d12 и характеристику int, wis или cha.')
+             mechanics.update(hp_die=hp_die, casting_stat=stat)
+-    return {'kind': kind, 'name': name, 'description': description, 'mechanics': mechanics}
++    return {'kind': kind, 'name': name, 'description': description, 'mechanics': mechanics, **extra}
+ 
+ 
+ def _has_project_name(name, evidence):
+@@ -255,7 +317,8 @@ def attach_item_blueprints(state, reply=''):
+         matches = [row for row in item_recipes if names_match(row['name'], entry.get('name'))]
+         if len(matches) == 1 and entry.get('recipe_id') in (None, matches[0]['id']):
+             recipe = matches[0]
+-            changed.append({**entry, 'recipe_id': recipe['id'], 'mechanics': recipe['mechanics']})
++            changed.append({**entry, 'recipe_id': recipe['id'], 'mechanics': recipe['mechanics'],
++                            **{field: recipe[field] for field in VARIANT_FIELDS if field in recipe}})
+         else:
+             changed.append(item)
+     for name, _ in equipment_receipts(reply):
+@@ -265,7 +328,8 @@ def attach_item_blueprints(state, reply=''):
+             continue
+         recipe = matches[0]
+         changed.append({'id': uuid4().hex, 'name': recipe['name'], 'quantity': 1,
+-                        'recipe_id': recipe['id'], 'mechanics': recipe['mechanics']})
++                        'recipe_id': recipe['id'], 'mechanics': recipe['mechanics'],
++                        **{field: recipe[field] for field in VARIANT_FIELDS if field in recipe}})
+     state['inventory'] = changed
+ 
+ 
+@@ -422,5 +486,5 @@ def constructor_context(state, query):
+ 
+ 
+ CONSTRUCTOR_PROMPT = """
+-КОНСТРУКТОР. Для новых проектов, созданных или изучаемых в этой сцене, верни blueprints:[{kind,name,description,mechanics,evidence}]. evidence — дословная фраза с полным названием. kind item: mechanics оружия {slot:weapon,dice,element,stat} или брони {slot:armor,defense,dex_cap}; для обычного предмета опусти mechanics. Для обычного рубящего, колющего и дробящего урона укажи element:physical. Для оружия от Ловкости укажи stat:dex. kind spell/ability: mechanics {dice,element,cost,cooldown,hits,automatic}; если правила явно задают характеристику атаки заклинанием, допиши stat (int/wis/cha). Числа проверяет сервер. kind race/class: mechanics {bonuses:{str/dex/con/int/wis/cha:1..2},trait}; для class также hp_die (6/8/10/12) и casting_stat (int/wis/cha). При создании героя с авторской расой или классом указывай характеристики до бонусов конструктора. Проект хранится отдельно: заклинание можно изучить через /learn, предмет можно получить в истории и экипировать. Для нового оружия укажи механику в blueprints. Если герой действительно получил предмет, назови полное имя в фразе о вручении и верни его в inventory с resource_events.inventory. Один чертёж без подтверждённой передачи предмет не выдаёт. Используй сохранённые проекты из constructor; не переопределяй уже утверждённые правила.
++КОНСТРУКТОР. Для новых проектов, созданных или изучаемых в этой сцене, верни blueprints:[{kind,name,description,mechanics,evidence}]. evidence — дословная фраза с полным названием. kind item: mechanics оружия {slot:weapon,dice,element,stat} или брони {slot:armor,defense,dex_cap}; для обычного предмета опусти mechanics. Для обычного рубящего, колющего и дробящего урона укажи element:physical. Для оружия от Ловкости укажи stat:dex. kind spell/ability: mechanics {dice,element,cost,cooldown,hits,automatic}; если правила явно задают характеристику атаки заклинанием, допиши stat (int/wis/cha). Числа проверяет сервер. kind race/class: mechanics {bonuses:{str/dex/con/int/wis/cha:1..2},trait}; для class также hp_die (6/8/10/12) и casting_stat (int/wis/cha). При создании героя с авторской расой или классом указывай характеристики до бонусов конструктора. Проект хранится отдельно: заклинание можно изучить через /learn, предмет можно получить в истории и экипировать. Для нового оружия укажи механику в blueprints. Вариант из базы: mechanics {base, rarity, enchantment} — base: имя базового оружия («топор», «длинный меч»); rarity: обычный, необычный, редкий, очень редкий или легендарный; enchantment: огня, мороза, молний, яда, света, теней или чар (только для редкого и выше). Кость, стихия, бонус и цену собирает сервер из базы; dice/element/stat не указывай, а если указал — они должны совпадать. Если герой действительно получил предмет, назови полное имя в фразе о вручении и верни его в inventory с resource_events.inventory. Один чертёж без подтверждённой передачи предмет не выдаёт. Используй сохранённые проекты из constructor; не переопределяй уже утверждённые правила.
+ """
+diff --git a/engine/death.py b/engine/death.py
+index 499b3aa..d517950 100644
+--- a/engine/death.py
++++ b/engine/death.py
+@@ -633,7 +633,7 @@ HERO_RESET = {
+ # Следы прошлой жизни: их нельзя тащить в нового героя.
+ HERO_SCRUB = ("down", "death_choice", "checkpoint", "pending_check", "combat",
+               "hero_form", "active_effects", "mana", "max_mana", "effect_log",
+-              "revived", "armor_equipped")
++              "revived", "armor_equipped", "shield_equipped")
+ 
+ 
+ def normalize_choice(value):
+diff --git a/engine/economy.py b/engine/economy.py
+index 7312a47..3c23d36 100644
+--- a/engine/economy.py
++++ b/engine/economy.py
+@@ -1,4 +1,6 @@
+ """Server-owned coin arithmetic and location-scoped trade offers."""
++import hashlib
++import random
+ import re
+ from copy import deepcopy
+ from uuid import uuid4
+@@ -161,6 +163,103 @@ def item_handoff(name, reply, evidence=None):
+                for clause in clauses(reply))
+ 
+ 
++# Одноразовые предметы: зелья, пайки, факелы, верёвки. Списываются, когда и
++# действие игрока, и подтверждённая реплика мастера говорят об использовании.
++CONSUMABLE_NAME = re.compile(
++    r"\b(?:зель\w*|эликсир\w*|насто\w*|отвар\w*|маз\w*|бинт\w*|па[её]к\w*|пайк\w*|провиан\w*|"
++    r"факел\w*|свеч\w*|вер[её]вк\w*|масл\w*|яд\w*|шашк\w*|бомб\w*|трут\w*)\b", re.I
++)
++USE_INTENT = re.compile(
++    r"\b(?:" + "|".join((
++        verb("выпива", "выпи", "выпь", "вып", "допива", "допи", "отпива", "отпи", "пь"),
++        verb("съеда", "съест", "съе", "поеда"),
++        r"использу\w*", r"использов\w*",
++        verb("израсходова", "расходова"),
++        verb("трат"),
++        verb("броса", "брос", "броси", "кида", "кину"),
++        verb("разбива", "разби", "разобь"),
++        r"сж[её]г\w*", r"сожг\w*", r"сжига\w*",
++        r"заж[её]г\w*", r"зажг\w*", r"зажига\w*",
++        verb("лома", "слома"),
++        verb("применя", "примени"),
++        verb("накладыва", "наложи"),
++        verb("вылива", "выли"),
++    )) + r")\b", re.I
++)
++NOT_USE = re.compile(
++    r"\b(?:если|бы|мог\w*|хотел\w*|собира\w*|попроб\w*|попыт\w*|намерен\w*|готов\w*|"
++    r"не|нет|нельзя|возможно|якобы)\b", re.I
++)
++
++
++def _consumable(entry):
++    if isinstance(entry, dict):
++        if entry.get("consumable") is True:
++            return True
++        name = entry.get("name")
++    else:
++        name = entry
++    return isinstance(name, str) and bool(CONSUMABLE_NAME.search(trade_key(name)))
++
++
++def consumed_items(inventory, reply, action=""):
++    """Одноразовые предметы, которые проза уже израсходовала.
++
++    «Выпиваю зелье лечения» + «Ты выпиваешь зелье лечения» — предмет
++    списывается, даже если модель не прислала inventory_remove. Нужны оба
++    подтверждения: действие игрока и реплика мастера; отказ, условие и
++    «попробовал» не считаются.
++    """
++    if not isinstance(reply, str) or not isinstance(action, str):
++        return []
++    action_clauses = clauses(action)
++    reply_clauses = clauses(reply)
++    used, seen = [], set()
++    for entry in inventory or []:
++        name = entry.get("name") if isinstance(entry, dict) else entry
++        if not isinstance(name, str) or name in seen or not _consumable(entry):
++            continue
++        seen.add(name)
++        said = any(mentions_item(name, clause) and USE_INTENT.search(clause) and not NOT_USE.search(clause)
++                   for clause in action_clauses)
++        confirmed = any(mentions_item(name, clause) and USE_INTENT.search(clause) and not NOT_USE.search(clause)
++                        for clause in reply_clauses)
++        if said and confirmed:
++            used.append({"name": name, "quantity": 1})
++    return used
++
++
++def add_buyback_offer(state, offer, quantity):
++    """Проданное торговцу возвращается в его витрину: герой может выкупить его обратно.
++
++    После /sell у торговца появляется (или растёт) предложение купить этот же
++    предмет по той же цене и от того же продавца — с пометкой buyback.
++    """
++    if not isinstance(offer, dict) or not amount(quantity):
++        return None
++    raw = state.get("shop_offers")
++    raw = raw if isinstance(raw, list) else []
++    location = offer.get("location")
++    item = offer.get("item")
++    existing = next((saved for saved in raw if isinstance(saved, dict)
++                     and saved.get("direction", "buy") == "buy"
++                     and trade_key(saved.get("location")) == trade_key(location)
++                     and saved.get("seller_id") == offer.get("seller_id")
++                     and same_item(saved.get("item"), item)
++                     and saved.get("currency") == offer.get("currency")
++                     and saved.get("price") == offer.get("price")), None)
++    if existing is not None:
++        stock = existing.get("stock", 1)
++        existing["stock"] = min(99, (stock if type(stock) is int and stock > 0 else 0) + quantity)
++        existing["buyback"] = True
++        return existing
++    saved = {"location": location, "item": item, "currency": offer.get("currency"), "price": offer.get("price"),
++             "seller_id": offer.get("seller_id"), "stock": min(99, quantity), "direction": "buy",
++             "offer_id": uuid4().hex, "buyback": True}
++    state["shop_offers"] = (raw + [saved])[-100:]
++    return saved
++
++
+ def coin_change_grounded(coin, before, after, reply, evidence=None):
+     """Кошелёк меняется только на сумму, которая названа в тексте.
+ 
+@@ -532,15 +631,20 @@ def apply_purchase(state, change, *, make_change=False):
+     else:
+         balance[currency] -= price
+     inventory = deepcopy(state.get("inventory")) if isinstance(state.get("inventory"), list) else []
++    # Купленный вариант из базы несёт свои редкость/зачарование/характеристики.
++    variant = {field: deepcopy(change[field]) for field in ("mechanics", "rarity", "enchantment", "base")
++               if change.get(field)}
+     for index, entry in enumerate(inventory):
+         if trade_key(entry.get("name") if isinstance(entry, dict) else entry) == trade_key(name):
+             item = entry if isinstance(entry, dict) else {"name": entry}
+             count = item.get("quantity", 1)
+             item["quantity"] = (count if type(count) is int and count > 0 else 1) + quantity
++            for field, value in variant.items():
++                item.setdefault(field, value)
+             inventory[index] = item
+             break
+     else:
+-        inventory.append({"name": name.strip(), "quantity": quantity})
++        inventory.append({"name": name.strip(), "quantity": quantity, **variant})
+     state.update(inventory=inventory, **(balance if converted else {currency: balance[currency]}))
+     result = f"Куплено: {name.strip()} ×{quantity} за {price} {COINS[currency][0]}."
+     return f"{result} Кошелёк: {wallet_text(state)}." if converted else result
+@@ -607,6 +711,77 @@ def current_offers(state, *, include_sold_out=False, direction="buy"):
+             and (not offer.get('seller_id') or (isinstance(offer.get('seller_id'),str) and offer['seller_id'] in local_sellers))][:20]
+ 
+ 
++# Кто из NPC торгует оружием: витрина вариантов из базы (engine/arsenal.py).
++WEAPON_SELLER_ROLES = {'торговец', 'кузнец', 'оружейник'}
++# Три полки витрины: улучшенное обычное, магическое редкое, магическое очень редкое.
++MERCHANT_VARIANTS = (('необычный', False), ('редкий', True), ('очень редкий', True))
++
++
++def _coin_price(price):
++    """Цена из make_variant() (медные монеты) → удобный номинал: зм, см или мм."""
++    if price >= 100 and price % 100 == 0:
++        return "gold", price // 100
++    if price >= 10 and price % 10 == 0:
++        return "silver", price // 10
++    return "copper", price
++
++
++def merchant_restock(state):
++    """Витрина торговцев оружием: варианты из базы (engine/arsenal.py).
++
++    Один набор на продавца, локацию и игровой день; кость, стихия, бонус и цена —
++    из make_variant(), поэтому в базу варианты не попадают. Купленное (stock 0)
++    не восстанавливается. Возвращает обновлённый список shop_offers.
++    """
++    raw = state.get("shop_offers")
++    offers = [offer for offer in raw if isinstance(offer, dict)] if isinstance(raw, list) else []
++    scene = state.get("scene")
++    location = scene.get("location") if isinstance(scene, dict) else ""
++    if not trade_key(location):
++        return offers
++    from campaign import campaign_minute
++    from engine.arsenal import ENCHANTMENTS, roll_variant
++    from engine.world import entry_roles, life_state, records
++    day = campaign_minute(state) // 1440
++    sellers = [e for e in records(state) if e.get("kind") == "npc" and life_state(e) == "alive"
++               and trade_key(e.get("location")) == trade_key(location)
++               and entry_roles(e) & WEAPON_SELLER_ROLES]
++    for seller in sellers[:3]:
++        if any(offer.get("source") == "arsenal" and offer.get("seller_id") == seller["id"]
++               and offer.get("day") == day and trade_key(offer.get("location")) == trade_key(location)
++               for offer in offers):
++            continue
++        seed = f"arsenal:{seller['id']}:{trade_key(location)}:{day}"
++        rng = random.Random(seed)
++        shown = set()
++        last_charm = None
++        for index, (rarity, enchanted) in enumerate(MERCHANT_VARIANTS):
++            enchantment = None
++            if enchanted:
++                charms = [charm for charm in sorted(ENCHANTMENTS) if charm != last_charm]
++                enchantment = rng.choice(charms)
++                last_charm = enchantment
++            variant = None
++            for _ in range(8):
++                candidate = roll_variant(rng, rarity=rarity, enchantment=enchantment)
++                if candidate["name"] not in shown:
++                    variant = candidate
++                    break
++            if variant is None:
++                continue
++            shown.add(variant["name"])
++            offer_id = hashlib.sha256(f"{seed}:{index}:{variant['name']}".encode()).hexdigest()[:16]
++            currency, price = _coin_price(variant["price"])
++            offers.append({
++                "offer_id": offer_id, "location": location, "item": variant["name"],
++                "currency": currency, "price": price, "stock": 1,
++                "seller_id": seller["id"], "source": "arsenal", "day": day,
++                "mechanics": variant["mechanics"], "rarity": variant["rarity"],
++                "enchantment": variant["enchantment"], "base": variant["base"],
++            })
++    return offers[-100:]
++
++
+ BUYBACK = re.compile(
+     r"\b(?:" + "|".join((
+         verb("скупа", "выкупа", "выкуп", "выкупл"),
+@@ -712,6 +887,9 @@ def merge_offers(state, proposed, reply, *, action=""):
+                 and old.get("seller_id") for old in offers)):
+             continue
+         previous = next((old for old in offers if category(old) == group and old.get("seller_id") == seller_id), None)
++        if previous and previous.get("source") == "arsenal":
++            # Витрина торговца из базы: цену и запас задаёт движок, модель их не переписывает.
++            continue
+         if previous and evidence_stock is None and (direction == "sell" or
+                 not quote.get('stock_explicit') and not re.search(
+                     r"\b(?:в наличии|есть|остал\w*|поступил\w*|запас)\b", quote['evidence'], re.I)):
+@@ -728,5 +906,5 @@ def merge_offers(state, proposed, reply, *, action=""):
+ 
+ TRADE_PROMPT = """
+ Торговля: подтверждённый размен передай как exchange:{from,to,amount,evidence}, где amount — сколько монет отдал герой, from/to — gold/silver/copper. Курс 1 зм = 10 см = 100 мм, полученную сумму считает сервер. Названную за единицу цену сохрани в shop_offers:[{item,currency,price,seller_id,stock,evidence}]. evidence содержит название товара, продавца и цену; stock — доступное количество. При покупке используй сохранённую цену, quantity и кошелёк; не объявляй оплату, если нужного номинала не хватает. Для сверки кошелька используй только лист. Успешную покупку передай через purchase и не дублируй кошелёк или инвентарь.
+-Если герой спрашивает, за сколько торговец купит его предмет, торговец может предложить цену без передачи предмета и выплаты. Покажи явную цену за единицу и лимит, например «Орен говорит: „Скупаю железные мечи по 4 см, до 3 штук“». Передай это в shop_offers с direction:"sell", item — точное название предмета героя, stock — сколько штук торговец примет, evidence — дословная цитата с именем, товаром, ценой и лимитом. Если лимит не указан, доступна продажа одной штуки. Предложи использовать /sell после оценки. Обсуждение цены не меняет кошелёк и инвентарь. /buy и /sell проводит сервер по подтверждённым ценам в текущей локации, /shop показывает оба направления.
++Если герой спрашивает, за сколько торговец купит его предмет, торговец может предложить цену без передачи предмета и выплаты. Покажи явную цену за единицу и лимит, например «Орен говорит: „Скупаю железные мечи по 4 см, до 3 штук“». Передай это в shop_offers с direction:"sell", item — точное название предмета героя, stock — сколько штук торговец примет, evidence — дословная цитата с именем, товаром, ценой и лимитом. Если лимит не указан, доступна продажа одной штуки. Предложи использовать /sell после оценки. Обсуждение цены не меняет кошелёк и инвентарь. /buy и /sell проводит сервер по подтверждённым ценам в текущей локации, /shop показывает оба направления. Торговцы оружием (торговец, кузнец, оружейник) сами выставляют улучшенные и зачарованные варианты из базы: они уже в shop_offers с source:"arsenal", rarity и enchantment — называй цену из витрины и не придумывай другую.
+ """
+diff --git a/engine/equipment.py b/engine/equipment.py
+index 1740227..db47ae6 100644
+--- a/engine/equipment.py
++++ b/engine/equipment.py
+@@ -2,15 +2,19 @@
+ import re
+ 
+ from campaign import formula_key
++from engine.arsenal import ARMOR_BASE, ENCHANTMENTS, SHIELD_BASE, WEAPON_BASE, dice_with_bonus, parse_variant
+ from engine.world import key, records
+ 
+ ELEMENTS = {'physical','fire','cold','lightning','poison','arcane','radiant','shadow'}
+ PHYSICAL_DAMAGE = {
+     'slashing', 'piercing', 'bludgeoning', 'рубящий', 'колющий', 'дробящий', 'физический',
+ }
+-WEAPONS = {'кинжал':'1d4','посох':'1d6','боевой посох':'1d6','короткий меч':'1d6', 'длинный меч':'1d8','двуручный меч':'2d6','длинный лук':'1d8', 'короткий лук':'1d6', 'лук':'1d6',
+-           'легкий арбалет':'1d8', 'тяжелый арбалет':'1d10', 'арбалет':'1d8'}
+-ARMOR = {'кожаная броня':11,'кожаный доспех':11,'клепаная кожа':12,'чешуйчатый доспех':14,'кольчуга':16,'латы':18}
++# Каталог — это база обычного снаряжения из engine/arsenal.py: одна запись на
++# предмет, без магии. Варианты (редкость, зачарование) в каталог не пишутся —
++# их собирает arsenal.make_variant() и несёт поле mechanics предмета.
++WEAPONS = {name: row['dice'] for name, row in WEAPON_BASE.items()}
++ARMOR = {name: row['defense'] for name, row in ARMOR_BASE.items()}
++SHIELDS = {name: row['bonus'] for name, row in SHIELD_BASE.items()}
+ 
+ 
+ def equipment_spec(raw):
+@@ -42,19 +46,42 @@ def equipment_spec(raw):
+         if type(defense) is not int or not 10 <= defense <= 20 or type(dex_cap) is not int or not 0 <= dex_cap <= 5:
+             return None
+         return {'slot':slot,'defense':defense,'dex_cap':dex_cap}
++    if slot == 'shield':
++        bonus = raw.get('bonus')
++        if type(bonus) is not int or not 1 <= bonus <= 4:
++            return None
++        return {'slot':slot,'bonus':bonus}
+     return None
+ 
+ 
+ def weapon_spec(name):
+     name = key(name)
+-    if name not in WEAPONS:
++    row = WEAPON_BASE.get(name)
++    if row is not None:
++        spec = {'slot': 'weapon', 'dice': row['dice'], 'element': 'physical', 'stat': row['stat']}
++        if row.get('ammo'):
++            spec['ammo'] = row['ammo']
++        return spec
++    # Вариант, названный в прозе («Топор огня +2»), получает характеристики из
++    # базы: редкость и зачарование не нужно вносить в каталог отдельной строкой.
++    variant = parse_variant(name)
++    if not variant:
+         return None
+-    spec = {'slot': 'weapon', 'dice': WEAPONS[name], 'element': 'physical', 'stat': 'str'}
+-    if name.endswith(('лук', 'арбалет')):
+-        spec.update(stat='dex', ammo='arrow' if name.endswith('лук') else 'bolt')
++    base_id, enchantment, plus = variant
++    base = WEAPON_BASE[base_id]
++    spec = {'slot': 'weapon', 'dice': dice_with_bonus(base['dice'], plus),
++            'element': ENCHANTMENTS[enchantment]['element'] if enchantment else 'physical',
++            'stat': base['stat']}
++    if base.get('ammo'):
++        spec['ammo'] = base['ammo']
+     return spec
+ 
+ 
++def shield_spec(name):
++    bonus = SHIELDS.get(key(name))
++    return {'slot': 'shield', 'bonus': bonus} if bonus else None
++
++
+ def ammo_kind(item):
+     fields = (item.get('name'), item.get('id')) if isinstance(item, dict) else (item,)
+     for field in fields:
+@@ -113,19 +140,42 @@ def item_spec(state, item):
+             return spec
+     if builtin: return builtin
+     if key(name) in ARMOR: return {'slot':'armor','defense':ARMOR[key(name)],'dex_cap':5 if ARMOR[key(name)]<=12 else 0}
++    if key(name) in SHIELDS: return {'slot':'shield','bonus':SHIELDS[key(name)]}
++    return None
++
++
++EQUIP_FIELDS = {'weapon': ('weapon_in_hand', 'weapon_equipped_id'),
++                'armor': ('armor_equipped', 'armor_equipped_id'),
++                'shield': ('shield_equipped', 'shield_equipped_id')}
++
++
++def _builtin_spec(slot, name):
++    if slot == 'weapon':
++        return weapon_spec(name)
++    if slot == 'armor':
++        value = ARMOR.get(key(name))
++        return {'slot': 'armor', 'defense': value, 'dex_cap': 5 if value <= 12 else 0} if value else None
++    if slot == 'shield':
++        return shield_spec(name)
+     return None
+ 
+ 
+ def equipped(state, slot):
+-    name=state.get('weapon_in_hand' if slot=='weapon' else 'armor_equipped')
++    field, ident_field = EQUIP_FIELDS[slot]
++    name = state.get(field)
+     if not name: return None
+     matches=[item for item in state.get('inventory',[]) if key(item.get('name') if isinstance(item,dict) else item)==key(name)]
+-    ident=state.get(slot+'_equipped_id')
++    ident=state.get(ident_field)
+     if ident:
+         exact=[item for item in matches if isinstance(item,dict) and item.get('id')==ident]
+         if exact: matches=exact
+     if len(matches)==1: spec=item_spec(state,matches[0])
+     else:  # Legacy saves may contain only the built-in equipped name.
+-        spec=(weapon_spec(name) if slot=='weapon' else
+-              {'slot':'armor','defense':ARMOR[key(name)],'dex_cap':5 if ARMOR[key(name)]<=12 else 0} if slot=='armor' and key(name) in ARMOR else None)
++        spec=_builtin_spec(slot, name)
+     return spec if spec and spec['slot']==slot else None
++
++
++def shield_bonus(state):
++    """Прибавка к КБ от щита в руке; без щита — ноль."""
++    spec = equipped(state, 'shield')
++    return spec['bonus'] if spec else 0
+diff --git a/engine/state.py b/engine/state.py
+index 9b01437..d2a0cf6 100644
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -31,8 +31,8 @@ from engine.constructor import (
+ )
+ from engine.economy import (
+     COINS, PURCHASE_CANCELLED, TRADE_PROMPT, apply_exchange, apply_purchase, coin_change_grounded,
+-    confirmed_purchase, current_offers, exchange_from_story, grounded as trade_grounded,
+-    item_handoff, mentions_item, merge_offers, same_item, settle_offer, trade_key,
++    confirmed_purchase, consumed_items, current_offers, exchange_from_story, grounded as trade_grounded,
++    item_handoff, mentions_item, merchant_restock, merge_offers, same_item, settle_offer, trade_key,
+ )
+ from engine.effects import (
+     EFFECT_PROMPT, STATS, check_bonus, complete_hero_damage, control_restriction, descriptive_damage,
+@@ -100,7 +100,7 @@ DEFAULT_STATE = {
+ # Основные поля листа и краткие условия текущих квестов для мастера.
+ STATE_FIELDS = ("name", "race", "class", "background", "level", "xp", "xp_next",
+                 "hp", "max_hp", "gold", "silver", "copper", "stats", "conditions", "position",
+-                "cover", "weapon_in_hand", "armor_equipped", "restrained", "mana", "max_mana",
++                "cover", "weapon_in_hand", "armor_equipped", "shield_equipped", "restrained", "mana", "max_mana",
+                 "reputation")
+ STATE_NOTE = ("[ЛИСТ ПОСЛЕ ПРЕДЫДУЩЕГО ОТВЕТА МАСТЕРА. "
+               "Текущий ход игрока ещё не учтён. Используй числа отсюда.]\n")
+@@ -722,7 +722,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+     effect_proposals = new_state.pop("effects", None)
+     # Never trust direct writes to engine-owned fields, including legacy extraction.
+     for protected in ("active_effects", "effect_log", "mana", "max_mana", "hero_form",
+-                      "combat", "combat_rounds", "ability_cooldowns", "armor_equipped", "world_second", "life_state", "weapon_equipped_id", "armor_equipped_id"):
++                      "combat", "combat_rounds", "ability_cooldowns", "armor_equipped", "shield_equipped",
++                      "world_second", "life_state", "weapon_equipped_id", "armor_equipped_id", "shield_equipped_id"):
+         new_state.pop(protected, None)
+     blueprint_proposals = new_state.pop("blueprints", None)
+     for field in ("constructor", "casting_stat", "character_blueprints"):
+@@ -974,6 +975,9 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+     offers_at_scene = {**current, "scene": campaign_scene, "world_entities":entities}
+     stored_offers = current_offers(offers_at_scene, include_sold_out=True)
+     current["shop_offers"] = merge_offers(offers_at_scene, price_proposals, latest, action=action)
++    if not new_character:
++        # Торговцы оружием в этой локации сами выставляют варианты из базы (редкость/зачарование).
++        current["shop_offers"] = merchant_restock({**current, "scene": campaign_scene, "world_entities": entities})
+     exchange = new_state.pop("exchange", None)
+     if not new_character:
+         structured_exchange = exchange is not None
+@@ -1073,6 +1077,13 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+     if isinstance(inventory, list):
+         removals = new_state.get("inventory_remove")
+         removals = removals if isinstance(removals, list) else []
++        if not new_character:
++            # Зелье, паёк, факел: проза уже израсходовала предмет — списываем,
++            # даже если модель не прислала inventory_remove. Только когда предмет
++            # ещё не в списке списаний, иначе одна порция съест две.
++            for entry in consumed_items(inventory, latest, action):
++                if not any(_item_name(row) == _item_name(entry) for row in removals if isinstance(row, dict)):
++                    removals = [*removals, entry]
+         installation = history[-1].get("content", "") if resolved_previous and result.get("success") and history else action
+         pin = installed_pin(inventory, installation, latest) if not new_character else None
+         if pin:
+diff --git a/engine/turns.py b/engine/turns.py
+index 058aa8f..5deb1e8 100644
+--- a/engine/turns.py
++++ b/engine/turns.py
+@@ -23,8 +23,8 @@ from engine.constructor import (
+     CONSTRUCTOR_PROMPT, TYPES, constructor_context, learn_blueprint, recipe_matches, recipes, reconcile_project_claims,
+ )
+ from engine.economy import (
+-    COINS, TRADE_PROMPT, WORDS, amount, apply_exchange, consume_offer, current_offers, same_item,
+-    settle_offer, trade_key, trade_matches, wallet, wallet_text,
++    COINS, TRADE_PROMPT, WORDS, add_buyback_offer, amount, apply_exchange, consume_offer, current_offers,
++    same_item, settle_offer, trade_key, trade_matches, wallet, wallet_text,
+ )
+ from engine.effects import (
+     EFFECT_PROMPT, PASSIVE_OBSERVATION, control_restriction, effect_context, hero_incapacitated,
+@@ -228,7 +228,8 @@ def _sell_item(state, argument, quantity):
+         same_item(name, quest_item) for quest_item in active_quest_items(state.get("quests") or [])
+     ):
+         raise ValueError("Квестовые предметы нельзя продать.")
+-    for slot, field in (("weapon", "weapon_in_hand"), ("armor", "armor_equipped")):
++    for slot, field in (("weapon", "weapon_in_hand"), ("armor", "armor_equipped"),
++                        ("shield", "shield_equipped")):
+         equipped_id = state.get(f"{slot}_equipped_id")
+         item_id = item.get("id") if isinstance(item, dict) else None
+         if count == quantity and (equipped_id == item_id if equipped_id else
+@@ -269,6 +270,7 @@ def _trade(state, command, argument):
+     currency = offer["currency"]
+     state[currency] = wallet(state)[currency] + price
+     consume_offer(state, offer, quantity)
++    add_buyback_offer(state, offer, quantity)
+     return f"Продано: {item_name} ×{quantity} за {price} {COINS[currency][0]}."
+ 
+ 
+@@ -308,8 +310,9 @@ def _engine_command(state, query, check):
+                 merchant = merchants.get(offer.get("seller_id"))
+                 seller = f" · {merchant}" if merchant else ""
+                 offer_id = f" · ID: {offer['offer_id']}" if offer.get("offer_id") else ""
++                back = " · обратный выкуп" if offer.get("buyback") else ""
+                 prices.append(f"• {offer['item']} — {offer['price']} {COINS[offer['currency']][0]} за шт. "
+-                              f"· {limit}: {offer.get('stock', 1)}{seller}{offer_id}")
++                              f"· {limit}: {offer.get('stock', 1)}{seller}{back}{offer_id}")
+             if prices:
+                 sections.append(title + "\n" + "\n".join(prices))
+         return {**state, "effect_log": []}, ("\n\n".join(sections)
+@@ -352,6 +355,9 @@ def _engine_command(state, query, check):
+         if spec and spec["slot"] == "armor":
+             updated["armor_equipped"] = name
+             updated["armor_equipped_id"] = item.get("id") if isinstance(item,dict) else None
++        elif spec and spec["slot"] == "shield":
++            updated["shield_equipped"] = name
++            updated["shield_equipped_id"] = item.get("id") if isinstance(item,dict) else None
+         elif spec and spec["slot"] == "weapon":
+             updated["weapon_in_hand"] = name
+             updated["weapon_equipped_id"] = item.get("id") if isinstance(item,dict) else None
+@@ -441,7 +447,7 @@ def prepare_narration(messages, game_state, action, check, result, *,
+                                    "enemies": combat_status(game_state, battle)}
+     market = current_offers(game_state)[:8] + current_offers(game_state, direction="sell")[:8]
+     if market:
+-        state_context["shop_offers"] = [{k: offer[k] for k in ("item", "currency", "price", "seller_id", "stock", "offer_id", "direction") if k in offer} for offer in market]
++        state_context["shop_offers"] = [{k: offer[k] for k in ("item", "currency", "price", "seller_id", "stock", "offer_id", "direction", "rarity", "enchantment") if k in offer} for offer in market]
+     if isinstance(game_state.get("hero_form"), dict):
+         state_context["hero_form"] = game_state["hero_form"]
+     if type(game_state.get("mana")) is int:
+diff --git a/engine/world.py b/engine/world.py
+index 5ff032f..55a1b08 100644
+--- a/engine/world.py
++++ b/engine/world.py
+@@ -13,7 +13,9 @@ KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
+ # civilian — мирный житель, не боец: тот, кому мастер не назначил класс угрозы (торговец, кузнец, крестьянин).
+ # За победу над ним платится 5 опыта, а не 50, как за бойца класса normal.
+ THREAT_HP = {'civilian': (6,10), 'minor': (4,12), 'normal': (13,30), 'dangerous': (31,65), 'elite': (66,130), 'legendary': (131,300)}
+-TEXT_FIELDS = {'description': 600, 'location': 180, 'status': 120, 'traits': 400}
++TEXT_FIELDS = {'description': 600, 'location': 180, 'status': 120, 'traits': 400, 'owner': 120}
++# Владелец (owner) — кому принадлежит NPC, существо или предмет: «хозяин лавки», «служитель храма».
++# Поле текстовое и принимается только с цитатой из подтверждённой реплики, как и остальные TEXT_FIELDS.
+ ACCESS_CLOSED = re.compile(r'(?:проход|въезд|вход)\s+закрыт|перекрыт\w*\s+цепью|(?:мост|лавка)\s+закрыт\w*', re.I)
+ INTRODUCTION = re.compile(r'(?:—\s*Я\s+|представля(?:ется|ясь)\s*[,:—«„" ]*)([А-ЯЁ][а-яё-]{2,30})(?=[\s.,!?»:—"`]|$)')
+ 
+@@ -349,6 +351,13 @@ def merge_entities(state, proposals, reply, *, previous_scene=None, survivor_id=
+                     continue
+             if entity is None:
+                 entity = {'id':uuid4().hex,'name':name,'kind':kind}
++                # Новый NPC/существо/предмет, названный в сцене без своего
++                # location, живёт в текущей локации: иначе он невидим для
++                # /shop, боя и энциклопедии (у записи пустое место).
++                if kind in ('npc', 'creature', 'item') and not key(patch.get('location')):
++                    place = text(scene_location, 180)
++                    if place:
++                        entity['location'] = place
+                 result.append(entity)
+                 by_id[entity['id']]=entity
+         if (entity.get('kind') == 'npc' and entity.get('arrival_evidence')
+diff --git a/templates/index.html b/templates/index.html
+index cc531e5..d527051 100644
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -1722,7 +1722,7 @@ function showWorldCodex() {
+     return '<article class="world-entry"><strong>'+esc(e.name)+'</strong><span class="world-meta">'+meta+'</span>'
+       +carriedNote+twinship
+       +(e.aliases?.length?'<p>Также известен как: '+esc(e.aliases.join(', '))+'</p>':'')
+-      +(e.location?'<p>📍 '+esc(e.location)+'</p>':'')+(e.description?'<p>'+esc(e.description)+'</p>':'')
++      +(e.location?'<p>📍 '+esc(e.location)+'</p>':'')+(e.owner?'<p>👤 Владелец: '+esc(e.owner)+'</p>':'')+(e.description?'<p>'+esc(e.description)+'</p>':'')
+       +(e.traits?'<p>'+esc(e.traits)+'</p>':'')+(e.form?'<p>Форма: '+esc(e.form)+'</p>':'')
+       +(e.environment?'<p>Окружение: '+esc(e.environment)+'</p>':'')+(status(e)?'<span class="world-meta">Статус: '+esc(status(e))+'</span>':'')
+       +(Number.isInteger(e.hp)&&Number.isInteger(e.max_hp)?'<p>HP: '+e.hp+'/'+e.max_hp+'</p>':'')
+@@ -1850,7 +1850,9 @@ async function doSheet() {
+           ? item.name || item.title || 'Предмет'
+           : item;
+         const count = Number(item?.quantity);
+-        return `<span class="tag">${esc(label)}${count > 1 ? ` ×${esc(count)}` : ''}</span>`;
++        // Вариант из базы оружия (редкость, зачарование) подсказывает редкость при наведении.
++        const rarity = typeof item === 'object' && item !== null && typeof item.rarity === 'string' ? item.rarity : '';
++        return `<span class="tag"${rarity ? ` title="${esc(rarity)}"` : ''}>${esc(label)}${count > 1 ? ` ×${esc(count)}` : ''}</span>`;
+       }).join('')
+     : '<span class="tag empty">пусто</span>';
+   const cd = (state.conditions || []).length
+diff --git a/tests/test_alpha642_inventory_world.py b/tests/test_alpha642_inventory_world.py
+new file mode 100644
+index 0000000..d36826f
+--- /dev/null
++++ b/tests/test_alpha642_inventory_world.py
+@@ -0,0 +1,306 @@
++"""Alpha 6.4.2: инвентарь, энциклопедия, NPC и каталог.
++
++Пять мест, где движок расходился с прозой:
++
++1. Использованный одноразовый предмет оставался в инвентаре: «выпиваю зелье» —
++   а зелье на месте, если модель не прислала inventory_remove.
++2. Новый NPC без location не попадал ни в одну локацию: его не видели /shop,
++   бой и энциклопедия.
++3. У записи мира не было владельца (owner) — кому принадлежит NPC или вещь.
++4. После продажи торговец не выставлял проданное обратно: выкупить было нельзя.
++5. В каталоге не было топора и щита.
++
++Плюс база обычного оружия (engine/arsenal.py): в ней только обычные предметы
++без магии, а варианты — редкость, зачарование, бонус — собираются из базы
++функцией make_variant() и в саму базу не пишутся.
++"""
++import random
++import unittest
++from copy import deepcopy
++
++from engine import arsenal, equipment, turns
++from engine.combat import hero_defense
++from engine.state import DEFAULT_STATE, apply_state
++from engine.world import merge_entities
++
++SCENE = {'location': 'Двор заставы', 'participants': ['Гаррик'], 'goal': '', 'situation': ''}
++
++
++def hero(**kw):
++    state = deepcopy(DEFAULT_STATE)
++    state.update(name='Лис', race='Эльф', class_='Маг')
++    state['class'] = 'Маг'
++    state['background'] = 'Скиталец'
++    state['character_setup_pending'] = False
++    state['scene'] = dict(SCENE)
++    state['hp'] = state['max_hp'] = 20
++    state.update(kw)
++    return state
++
++
++def turn(state, action, reply, delta=None):
++    return apply_state([{'role': 'user', 'content': action},
++                        {'role': 'assistant', 'content': reply}],
++                       state, None, None, inline_delta=delta or {},
++                       fetch_delta=lambda *a, **k: {})
++
++
++def names(state):
++    return [item.get('name') if isinstance(item, dict) else item for item in state['inventory']]
++
++
++def count(state, name):
++    return next((item.get('quantity', 1) for item in state['inventory']
++                 if isinstance(item, dict) and item.get('name') == name), 0)
++
++
++class ConsumedItemTest(unittest.TestCase):
++    """Использованное списывается по подтверждённой прозе, без inventory_remove."""
++
++    def test_used_potion_is_written_off(self):
++        state = hero(inventory=[{'id': 'p1', 'name': 'Зелье лечения', 'quantity': 2}])
++        state = turn(state, 'Выпиваю зелье лечения.', 'Ты выпиваешь зелье лечения, и раны затягиваются.')
++        self.assertEqual(count(state, 'Зелье лечения'), 1)
++
++    def test_last_copy_disappears(self):
++        state = hero(inventory=[{'id': 'p1', 'name': 'Зелье лечения', 'quantity': 1}])
++        state = turn(state, 'Выпиваю зелье лечения.', 'Ты выпиваешь зелье лечения.')
++        self.assertEqual(names(state), [])
++
++    def test_refusal_does_not_write_off(self):
++        state = hero(inventory=[{'id': 'p1', 'name': 'Зелье лечения', 'quantity': 1}])
++        state = turn(state, 'Не буду пить зелье лечения.', 'Ты выпиваешь зелье лечения.')
++        self.assertEqual(count(state, 'Зелье лечения'), 1)
++
++    def test_reply_without_use_does_not_write_off(self):
++        state = hero(inventory=[{'id': 'p1', 'name': 'Зелье лечения', 'quantity': 1}])
++        state = turn(state, 'Выпиваю зелье лечения.', 'Ты осматриваешь зелье лечения.')
++        self.assertEqual(count(state, 'Зелье лечения'), 1)
++
++    def test_conditional_reply_does_not_write_off(self):
++        state = hero(inventory=[{'id': 'p1', 'name': 'Зелье лечения', 'quantity': 1}])
++        state = turn(state, 'Выпиваю зелье лечения.', 'Если выпьешь зелье лечения, станет легче.')
++        self.assertEqual(count(state, 'Зелье лечения'), 1)
++
++    def test_weapon_is_not_consumed(self):
++        state = hero(inventory=[{'id': 'w1', 'name': 'Топор', 'quantity': 1}])
++        state = turn(state, 'Бросаю топор.', 'Ты бросаешь топор в стену.')
++        self.assertEqual(count(state, 'Топор'), 1)
++
++    def test_model_removal_is_not_doubled(self):
++        state = hero(inventory=[{'id': 'p1', 'name': 'Зелье лечения', 'quantity': 2}])
++        state = turn(state, 'Выпиваю зелье лечения.', 'Ты выпиваешь зелье лечения.',
++                     {'inventory_remove': [{'name': 'Зелье лечения', 'quantity': 1}]})
++        self.assertEqual(count(state, 'Зелье лечения'), 1)
++
++    def test_consumable_flag_marks_any_item(self):
++        state = hero(inventory=[{'id': 's1', 'name': 'Свиток с печатью', 'quantity': 1, 'consumable': True}])
++        state = turn(state, 'Использую свиток с печатью.', 'Ты используешь свиток с печатью.')
++        self.assertEqual(names(state), [])
++
++
++class NpcLocationAndOwnerTest(unittest.TestCase):
++    """Новый NPC получает локацию сцены; владелец — только с цитатой."""
++
++    def test_new_npc_gets_scene_location(self):
++        state = {'scene': {'location': 'Трактир «Кабан»'}, 'world_entities': []}
++        reply = 'За стойкой стоит трактирщик Орен и вытирает кружку.'
++        out = merge_entities(state, [{'kind': 'npc', 'name': 'Орен', 'role': 'трактирщик',
++                                      'evidence': 'За стойкой стоит трактирщик Орен'}], reply)
++        self.assertEqual(out[0]['location'], 'Трактир «Кабан»')
++
++    def test_explicit_location_wins(self):
++        state = {'scene': {'location': 'Трактир «Кабан»'}, 'world_entities': []}
++        reply = 'На маяке дежурит стражник Орен.'
++        out = merge_entities(state, [{'kind': 'npc', 'name': 'Орен', 'role': 'стражник',
++                                      'location': 'Маяк', 'evidence': 'На маяке дежурит стражник Орен'}], reply)
++        self.assertEqual(out[0]['location'], 'Маяк')
++
++    def test_owner_is_recorded_with_evidence(self):
++        state = {'scene': {'location': 'Трактир «Кабан»'}, 'world_entities': []}
++        reply = 'За стойкой стоит трактирщик Орен. Он хозяин этого заведения.'
++        out = merge_entities(state, [{'kind': 'npc', 'name': 'Орен', 'role': 'трактирщик',
++                                      'owner': 'хозяин заведения',
++                                      'evidence': 'За стойкой стоит трактирщик Орен. Он хозяин этого заведения.'}], reply)
++        self.assertEqual(out[0]['owner'], 'хозяин заведения')
++
++    def test_owner_without_grounded_evidence_is_ignored(self):
++        state = {'scene': {'location': 'Трактир «Кабан»'}, 'world_entities': []}
++        reply = 'За стойкой стоит трактирщик Орен и вытирает кружку.'
++        out = merge_entities(state, [{'kind': 'npc', 'name': 'Орен', 'role': 'трактирщик',
++                                      'owner': 'хозяин заведения',
++                                      'evidence': 'Орен — хозяин всего города и тайный лорд.'}], reply)
++        self.assertEqual(out, [])
++
++
++class BuybackTest(unittest.TestCase):
++    """Проданное торговцу возвращается в его витрину — и его можно выкупить."""
++
++    def _state(self):
++        return hero(scene={'location': 'Рынок', 'participants': ['Орен'], 'goal': '', 'situation': ''},
++                    world_entities=[{'id': 'oren', 'kind': 'npc', 'name': 'Орен', 'role': 'торговец',
++                                     'location': 'Рынок'}],
++                    inventory=[{'id': 'd1', 'name': 'Кинжал', 'quantity': 2}],
++                    silver=0, gold=0, copper=0,
++                    shop_offers=[{'offer_id': 'sell-1', 'location': 'Рынок', 'item': 'Кинжал',
++                                  'currency': 'silver', 'price': 2, 'stock': 2, 'direction': 'sell',
++                                  'seller_id': 'oren'}])
++
++    def test_sold_item_appears_in_shop_and_can_be_bought_back(self):
++        state = self._state()
++        sold, reply = turns._engine_command(state, '/sell Кинжал', None)
++        self.assertIn('Продано:', reply)
++        self.assertEqual(sold['silver'], 2)
++        self.assertEqual(count(sold, 'Кинжал'), 1)
++        back = next((offer for offer in sold['shop_offers'] if offer.get('buyback')), None)
++        self.assertIsNotNone(back)
++        self.assertEqual((back['item'], back['price'], back['stock'], back['direction']),
++                         ('Кинжал', 2, 1, 'buy'))
++        self.assertIn('обратный выкуп', turns._engine_command(sold, '/shop', None)[1])
++
++        bought, reply = turns._engine_command(sold, '/buy Кинжал', None)
++        self.assertIn('Куплено:', reply)
++        self.assertEqual(count(bought, 'Кинжал'), 2)
++        self.assertEqual(bought['silver'], 0)
++        self.assertEqual(next(offer['stock'] for offer in bought['shop_offers'] if offer.get('buyback')), 0)
++
++    def test_sell_offer_stock_still_decreases(self):
++        state = self._state()
++        sold, _ = turns._engine_command(state, '/sell Кинжал', None)
++        sell = next(offer for offer in sold['shop_offers'] if offer.get('direction') == 'sell')
++        self.assertEqual(sell['stock'], 1)
++
++    def test_two_sales_raise_buyback_stock(self):
++        state = self._state()
++        sold, _ = turns._engine_command(state, '/sell Кинжал', None)
++        sold, _ = turns._engine_command(sold, '/sell Кинжал', None)
++        back = next(offer for offer in sold['shop_offers'] if offer.get('buyback'))
++        self.assertEqual(back['stock'], 2)
++
++
++class CatalogTest(unittest.TestCase):
++    """Топор и щит — в каталоге; щит добавляет КБ и экипируется."""
++
++    def test_axe_is_in_catalog(self):
++        self.assertEqual(equipment.WEAPONS['топор'], '1d6')
++        self.assertEqual(equipment.WEAPONS['боевой топор'], '1d8')
++        self.assertEqual(equipment.WEAPONS['двуручный топор'], '1d12')
++        self.assertEqual(equipment.weapon_spec('Топор'),
++                         {'slot': 'weapon', 'dice': '1d6', 'element': 'physical', 'stat': 'str'})
++
++    def test_shield_is_in_catalog(self):
++        self.assertEqual(equipment.item_spec({}, 'щит'), {'slot': 'shield', 'bonus': 2})
++
++    def test_shield_adds_defense(self):
++        state = hero(stats={'str': 10, 'dex': 12, 'con': 10, 'int': 10, 'wis': 10, 'cha': 10})
++        self.assertEqual(hero_defense(state), 11)
++        state['inventory'] = [{'id': 'sh1', 'name': 'Щит', 'quantity': 1}]
++        state['shield_equipped'] = 'Щит'
++        state['shield_equipped_id'] = 'sh1'
++        self.assertEqual(hero_defense(state), 13)
++
++    def test_shield_equips_and_stacks_with_armor(self):
++        state = hero(stats={'str': 10, 'dex': 12, 'con': 10, 'int': 10, 'wis': 10, 'cha': 10},
++                     inventory=[{'id': 'ar1', 'name': 'Кожаная броня', 'quantity': 1},
++                                {'id': 'sh1', 'name': 'Щит', 'quantity': 1}])
++        state, _ = turns._engine_command(state, '/equip Кожаная броня', None)
++        self.assertEqual(hero_defense(state), 12)
++        state, reply = turns._engine_command(state, '/equip Щит', None)
++        self.assertIn('Экипировано: Щит', reply)
++        self.assertEqual(state['shield_equipped'], 'Щит')
++        self.assertEqual(hero_defense(state), 14)
++
++    def test_equipped_shield_cannot_be_sold(self):
++        state = hero(inventory=[{'id': 'sh1', 'name': 'Щит', 'quantity': 1}],
++                     shield_equipped='Щит', shield_equipped_id='sh1',
++                     scene={'location': 'Рынок', 'participants': [], 'goal': '', 'situation': ''},
++                     shop_offers=[{'offer_id': 'sell-sh', 'location': 'Рынок', 'item': 'Щит',
++                                   'currency': 'silver', 'price': 5, 'stock': 1, 'direction': 'sell'}])
++        with self.assertRaises(ValueError) as ctx:
++            turns._engine_command(state, '/sell Щит', None)
++        self.assertIn('экипируйте другой', str(ctx.exception))
++
++
++class WeaponBaseTest(unittest.TestCase):
++    """База обычного оружия и варианты поверх неё."""
++
++    def test_base_is_plain_weapons_only(self):
++        for base_id, row in arsenal.WEAPON_BASE.items():
++            with self.subTest(base=base_id):
++                self.assertNotIn('rarity', row)
++                self.assertNotIn('enchantment', row)
++                spec = arsenal.weapon_spec_of(base_id)
++                self.assertEqual(spec['element'], 'physical')
++                self.assertIn('dice', spec)
++
++    def test_catalog_is_the_base(self):
++        self.assertEqual(set(equipment.WEAPONS), set(arsenal.WEAPON_BASE))
++        self.assertEqual(set(equipment.ARMOR), set(arsenal.ARMOR_BASE))
++        self.assertEqual(set(equipment.SHIELDS), set(arsenal.SHIELD_BASE))
++
++    def test_plain_variant_equals_base(self):
++        variant = arsenal.make_variant('топор')
++        self.assertEqual(variant['name'], 'Топор')
++        self.assertEqual(variant['rarity'], 'обычный')
++        self.assertIsNone(variant['enchantment'])
++        self.assertEqual(variant['mechanics'], arsenal.weapon_spec_of('топор'))
++        self.assertEqual(variant['price'], arsenal.WEAPON_BASE['топор']['price'])
++
++    def test_rare_fire_variant(self):
++        variant = arsenal.make_variant('топор', rarity='редкий', enchantment='огня')
++        self.assertEqual(variant['name'], 'Топор огня +2')
++        self.assertEqual(variant['mechanics'], {'slot': 'weapon', 'dice': '1d6+2',
++                                                'element': 'fire', 'stat': 'str'})
++        self.assertGreater(variant['price'], arsenal.WEAPON_BASE['топор']['price'])
++
++    def test_bow_variant_keeps_ammo(self):
++        variant = arsenal.make_variant('длинный лук', rarity='очень редкий', enchantment='молний')
++        self.assertEqual(variant['mechanics']['ammo'], 'arrow')
++        self.assertEqual(variant['mechanics']['stat'], 'dex')
++        self.assertEqual(variant['mechanics']['element'], 'lightning')
++        self.assertEqual(variant['mechanics']['dice'], '1d8+3')
++
++    def test_plain_rarity_forbids_enchantment(self):
++        with self.assertRaises(ValueError):
++            arsenal.make_variant('топор', rarity='обычный', enchantment='огня')
++
++    def test_unknown_base_or_rarity(self):
++        with self.assertRaises(KeyError):
++            arsenal.make_variant('базука')
++        with self.assertRaises(KeyError):
++            arsenal.make_variant('топор', rarity='мифический')
++
++    def test_roll_is_reproducible(self):
++        first = [arsenal.roll_variant(random.Random(7))['name'] for _ in range(5)]
++        second = [arsenal.roll_variant(random.Random(7))['name'] for _ in range(5)]
++        self.assertEqual(first, second)
++
++    def test_variant_named_in_prose_gets_stats_from_base(self):
++        # Мастер назвал «Топор огня +2» в прозе — вариант не записан в каталог,
++        # но характеристики собираются из базы и совпадают с make_variant().
++        variant = arsenal.make_variant('топор', rarity='редкий', enchantment='огня')
++        self.assertEqual(equipment.weapon_spec(variant['name']), variant['mechanics'])
++        self.assertEqual(equipment.item_spec({}, variant['name']), variant['mechanics'])
++
++    def test_prose_variant_keeps_ammo_and_stat(self):
++        self.assertEqual(equipment.weapon_spec('Длинный лук молний +3'),
++                         {'slot': 'weapon', 'dice': '1d8+3', 'element': 'lightning',
++                          'stat': 'dex', 'ammo': 'arrow'})
++
++    def test_unknown_variant_name_is_not_a_weapon(self):
++        self.assertIsNone(equipment.weapon_spec('Топор-разрушитель'))
++        self.assertIsNone(arsenal.parse_variant('Топор-разрушитель'))
++        self.assertIsNone(arsenal.parse_variant('Топор'))
++
++    def test_variant_equips_and_carries_element(self):
++        variant = arsenal.make_variant('боевой топор', rarity='редкий', enchantment='мороза')
++        state = hero(inventory=[{**variant, 'quantity': 1}])
++        state, reply = turns._engine_command(state, f"/equip {variant['name']}", None)
++        self.assertIn('Экипировано', reply)
++        spec = equipment.equipped(state, 'weapon')
++        self.assertEqual((spec['dice'], spec['element']), ('1d8+2', 'cold'))
++        self.assertEqual(equipment.item_spec(state, state['inventory'][0])['dice'], '1d8+2')
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_alpha642_variants_shop.py b/tests/test_alpha642_variants_shop.py
+new file mode 100644
+index 0000000..6cf9f99
+--- /dev/null
++++ b/tests/test_alpha642_variants_shop.py
+@@ -0,0 +1,220 @@
++"""Alpha 6.4.2: варианты из базы в конструкторе и на витрине торговцев.
++
++Конструктор: мастер присылает base/rarity/enchantment — движок собирает кость,
++стихию, бонус и цену через arsenal.make_variant(); в базу варианты не пишутся.
++
++Торговцы: NPC-продавцы оружия (торговец, кузнец, оружейник) в текущей локации
++сами выставляют три варианта из базы: улучшенный обычный, магический редкий и
++магический очень редкий. Набор детерминирован (продавец + локация + день),
++купленное не восстанавливается, модель не может переписать цену витрины.
++"""
++import unittest
++from copy import deepcopy
++
++from engine import arsenal, equipment, turns
++from engine.constructor import apply_blueprints, attach_item_blueprints, recipes
++from engine.economy import current_offers, merchant_restock, merge_offers
++from engine.state import DEFAULT_STATE, apply_state
++
++SCENE = {'location': 'Рынок', 'participants': ['Орен'], 'goal': '', 'situation': ''}
++
++
++def hero(**kw):
++    state = deepcopy(DEFAULT_STATE)
++    state.update(name='Лис', race='Эльф', class_='Маг')
++    state['class'] = 'Маг'
++    state['background'] = 'Скиталец'
++    state['character_setup_pending'] = False
++    state['hp'] = state['max_hp'] = 20
++    state.update(kw)
++    return state
++
++
++def turn(state, action, reply, delta=None):
++    return apply_state([{'role': 'user', 'content': action},
++                        {'role': 'assistant', 'content': reply}],
++                       state, None, None, inline_delta=delta or {},
++                       fetch_delta=lambda *a, **k: {})
++
++
++def merchant_state(role='торговец', **kw):
++    return hero(scene=dict(SCENE),
++                world_entities=[{'id': 'oren', 'kind': 'npc', 'name': 'Орен', 'role': role,
++                                 'location': 'Рынок'}],
++                gold=10000, silver=0, copper=0, **kw)
++
++
++class BlueprintVariantTest(unittest.TestCase):
++    """Конструктор: редкость и зачарование собираются из базы оружия."""
++
++    STORY = ('Мастер выковывает «Топор огня +2» и записывает проект: редкость редкая, '
++             'зачарование огня.')
++
++    def proposal(self, **mechanics):
++        return {'kind': 'item', 'name': 'Топор огня +2', 'description': 'Пламенный топор.',
++                'mechanics': mechanics, 'evidence': self.STORY}
++
++    def record(self, **mechanics):
++        state = {'level': 3}
++        apply_blueprints(state, [self.proposal(**mechanics)], self.STORY)
++        return state
++
++    def test_variant_is_built_from_base(self):
++        state = self.record(base='топор', rarity='редкий', enchantment='огня')
++        recipe, = recipes(state)
++        expected = arsenal.make_variant('топор', rarity='редкий', enchantment='огня')
++        self.assertEqual(recipe['mechanics'], expected['mechanics'])
++        self.assertEqual((recipe['base'], recipe['rarity'], recipe['enchantment']),
++                         ('топор', 'редкий', 'огня'))
++        self.assertEqual(recipe['mechanics']['dice'], '1d6+2')
++        self.assertEqual(recipe['mechanics']['element'], 'fire')
++
++    def test_base_is_inferred_from_the_name(self):
++        state = self.record(rarity='редкий', enchantment='огня')
++        recipe, = recipes(state)
++        self.assertEqual(recipe['base'], 'топор')
++        self.assertEqual(recipe['mechanics']['dice'], '1d6+2')
++
++    def test_longest_base_name_wins(self):
++        story = 'Мастер записывает проект «Длинный лук молний +3»: очень редкий, зачарование молний.'
++        state = {'level': 3}
++        apply_blueprints(state, [{'kind': 'item', 'name': 'Длинный лук молний +3',
++                                  'mechanics': {'rarity': 'очень редкий', 'enchantment': 'молний'},
++                                  'evidence': story}], story)
++        recipe, = recipes(state)
++        self.assertEqual((recipe['base'], recipe['mechanics']['dice'], recipe['mechanics']['ammo']),
++                         ('длинный лук', '1d8+3', 'arrow'))
++
++    def test_unknown_rarity_is_rejected(self):
++        state = self.record(base='топор', rarity='мифический')
++        self.assertEqual(recipes(state), [])
++
++    def test_unknown_enchantment_is_rejected(self):
++        state = self.record(base='топор', rarity='редкий', enchantment='льда')
++        self.assertEqual(recipes(state), [])
++
++    def test_plain_rarity_forbids_enchantment(self):
++        state = self.record(base='топор', rarity='обычный', enchantment='огня')
++        self.assertEqual(recipes(state), [])
++
++    def test_dice_must_match_the_base(self):
++        state = self.record(base='топор', rarity='редкий', enchantment='огня', dice='1d12')
++        self.assertEqual(recipes(state), [])
++
++    def test_armor_cannot_have_rarity(self):
++        story = 'Мастер записывает проект «Кираса»: редкость редкая.'
++        state = {'level': 3}
++        apply_blueprints(state, [{'kind': 'item', 'name': 'Кираса',
++                                  'mechanics': {'slot': 'armor', 'defense': 14, 'dex_cap': 2, 'rarity': 'редкий'},
++                                  'evidence': story}], story)
++        self.assertEqual(recipes(state), [])
++
++    def test_plain_base_variant_equals_base(self):
++        state = self.record(base='топор', rarity='обычный')
++        recipe, = recipes(state)
++        self.assertEqual(recipe['mechanics'], arsenal.weapon_spec_of('топор'))
++        self.assertIsNone(recipe['enchantment'])
++
++    def test_item_gets_rarity_and_mechanics_from_the_project(self):
++        state = self.record(base='топор', rarity='редкий', enchantment='огня')
++        state['inventory'] = [{'name': 'Топор огня +2', 'quantity': 1}]
++        attach_item_blueprints(state)
++        item, = state['inventory']
++        self.assertEqual((item['rarity'], item['enchantment'], item['base']),
++                         ('редкий', 'огня', 'топор'))
++        self.assertEqual(item['mechanics'], arsenal.make_variant(
++            'топор', rarity='редкий', enchantment='огня')['mechanics'])
++        self.assertEqual(item['recipe_id'], recipes(state)[0]['id'])
++
++
++class MerchantVariantTest(unittest.TestCase):
++    """Торговцы оружием выставляют варианты из базы."""
++
++    def test_merchant_stock_is_generated_from_base(self):
++        state = turn(merchant_state(), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++        offers = [offer for offer in state['shop_offers'] if offer.get('source') == 'arsenal']
++        self.assertEqual(len(offers), 3)
++        self.assertEqual([offer['rarity'] for offer in offers], ['необычный', 'редкий', 'очень редкий'])
++        self.assertIsNone(offers[0]['enchantment'])
++        for offer in offers[1:]:
++            self.assertIn(offer['enchantment'], arsenal.ENCHANTMENTS)
++        for offer in offers:
++            variant = arsenal.make_variant(offer['base'], rarity=offer['rarity'],
++                                           enchantment=offer['enchantment'])
++            self.assertEqual(offer['item'], variant['name'])
++            self.assertEqual(offer['mechanics'], variant['mechanics'])
++            self.assertEqual(offer['seller_id'], 'oren')
++            self.assertEqual(offer['location'], 'Рынок')
++            self.assertEqual(offer['stock'], 1)
++
++    def test_prices_are_in_whole_coins(self):
++        state = turn(merchant_state(), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++        for offer in state['shop_offers']:
++            if offer.get('source') == 'arsenal':
++                self.assertIn(offer['currency'], ('gold', 'silver', 'copper'))
++                self.assertGreater(offer['price'], 0)
++
++    def test_restock_is_stable_and_not_duplicated(self):
++        state = turn(merchant_state(), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++        again = turn(state, 'Жду.', 'Орен перебирает товар.')
++        first = [(o['offer_id'], o['item']) for o in state['shop_offers'] if o.get('source') == 'arsenal']
++        second = [(o['offer_id'], o['item']) for o in again['shop_offers'] if o.get('source') == 'arsenal']
++        self.assertEqual(first, second)
++        self.assertEqual(len(first), 3)
++
++    def test_same_seed_gives_same_stock(self):
++        left = turn(merchant_state(), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++        right = turn(merchant_state(), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++        self.assertEqual([o['item'] for o in left['shop_offers']],
++                         [o['item'] for o in right['shop_offers']])
++
++    def test_shop_lists_variants_and_buy_keeps_them(self):
++        state = turn(merchant_state(), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++        offer = state['shop_offers'][0]
++        _, shop = turns._engine_command(state, '/shop', None)
++        self.assertIn(offer['item'], shop)
++        self.assertIn('Орен', shop)
++        bought, reply = turns._engine_command(state, '/buy ' + offer['item'], None)
++        self.assertIn('Куплено:', reply)
++        item, = bought['inventory']
++        self.assertEqual(item['name'], offer['item'])
++        self.assertEqual(item['mechanics'], offer['mechanics'])
++        self.assertEqual((item['rarity'], item['base']), (offer['rarity'], offer['base']))
++        self.assertEqual(equipment.item_spec(bought, item), offer['mechanics'])
++        self.assertEqual(next(o['stock'] for o in bought['shop_offers'] if o['offer_id'] == offer['offer_id']), 0)
++
++    def test_bought_variant_stays_sold_out_after_next_turn(self):
++        state = turn(merchant_state(), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++        offer = state['shop_offers'][0]
++        bought, _ = turns._engine_command(state, '/buy ' + offer['item'], None)
++        later = turn(bought, 'Ухожу.', 'Орен кивает.')
++        sold = next(o for o in later['shop_offers'] if o['offer_id'] == offer['offer_id'])
++        self.assertEqual(sold['stock'], 0)
++        self.assertEqual(len([o for o in later['shop_offers'] if o.get('source') == 'arsenal']), 3)
++
++    def test_weapon_sellers_only(self):
++        for role in ('кузнец', 'оружейник'):
++            with self.subTest(role=role):
++                state = turn(merchant_state(role), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++                self.assertEqual(len([o for o in state['shop_offers'] if o.get('source') == 'arsenal']), 3)
++        state = turn(merchant_state('трактирщик'), 'Осматриваю прилавок.', 'Орен вытирает кружку.')
++        self.assertEqual([o for o in state['shop_offers'] if o.get('source') == 'arsenal'], [])
++
++    def test_model_cannot_rewrite_the_vendor_price(self):
++        state = turn(merchant_state(), 'Осматриваю прилавок.', 'Орен раскладывает товар.')
++        offer = state['shop_offers'][0]
++        reply = f'Орен продаёт «{offer["item"]}» за 1 серебряный.'
++        proposal = {'item': offer['item'], 'currency': 'silver', 'price': 1,
++                    'seller_id': 'oren', 'stock': 1, 'evidence': reply}
++        merged = merge_offers(state, [proposal], reply)
++        kept = next(o for o in merged if o['offer_id'] == offer['offer_id'])
++        self.assertEqual((kept['currency'], kept['price']), (offer['currency'], offer['price']))
++
++    def test_without_location_nothing_is_added(self):
++        state = {'scene': {}, 'shop_offers': [{'location': 'Рынок', 'item': 'Топор'}]}
++        self.assertEqual(merchant_restock(state), [{'location': 'Рынок', 'item': 'Топор'}])
++        self.assertEqual(current_offers({'scene': {}, 'shop_offers': []}), [])
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_inline_integration.py b/tests/test_inline_integration.py
+index bfe4514..454fa6a 100644
+--- a/tests/test_inline_integration.py
++++ b/tests/test_inline_integration.py
+@@ -132,8 +132,11 @@ class InlineIntegrationTest(unittest.TestCase):
+         self.assertEqual(saved['state']['silver'], 8)
+         self.assertEqual([(item['name'], item['quantity']) for item in saved['state']['inventory']],
+                          [('Дорожный паёк', 2)])
+-        self.assertEqual({offer['item']: offer['stock'] for offer in saved['state']['shop_offers']},
+-                         {'Дорожный паёк': 2, 'Кинжал': 0})
++        # 6.4.2: проданные торговцу кинжалы вернулись в его витрину — их можно выкупить обратно.
++        offers = {(offer['item'], offer.get('direction', 'buy')): offer['stock']
++                  for offer in saved['state']['shop_offers']}
++        self.assertEqual(offers, {('Дорожный паёк', 'buy'): 2, ('Кинжал', 'sell'): 0, ('Кинжал', 'buy'): 2})
++        self.assertTrue(next(offer for offer in saved['state']['shop_offers'] if offer.get('buyback'))['buyback'])
+ 
+     def test_trade_failure_preserves_wallet_inventory_and_stock(self):
+         state = {**self.m.DEFAULT_STATE, 'race': 'Эльф', 'class': 'Маг',
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index 2579670..da7bad5 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -1,7 +1,7 @@
+ """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
+ 
+ С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (27 разделов,
+-от 6.4.1 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
++от 6.4.2 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+ README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
+ правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
+ это документация подпапки агента, на неё ссылается workflow.
+@@ -34,8 +34,8 @@ class ReadmeSingleFile(unittest.TestCase):
+     def test_all_release_sections_are_here(self):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+-        self.assertGreaterEqual(len(heads), 28)
+-        self.assertTrue(heads[0].startswith("Alpha 6.4.1"))
++        self.assertGreaterEqual(len(heads), 29)
++        self.assertTrue(heads[0].startswith("Alpha 6.4.2"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):

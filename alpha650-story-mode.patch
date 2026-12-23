@@ -1,0 +1,1049 @@
+diff --git a/README.txt b/README.txt
+index a82561f..ca1074f 100644
+--- a/README.txt
++++ b/README.txt
+@@ -3,11 +3,21 @@
+ 
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+ 2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4, 6.4.5, 6.4.6, 6.4.7 и 6.4.8 (APP_REVISION = "world-alpha6.4.8").
++2026-12-22 — выпуском 6.5.0 (APP_REVISION = "world-alpha6.5.0").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+ к старым и приведены дословно. Код, тесты и патчи — рядом, в полном архиве проекта;
+ манифест в архиве один — текущего выпуска, манифесты прошлых выпусков убраны (см. 6.4.5).
+ 
++Релиз 6.5.0 — режимы истории: обычный, облегчённый и свободный. Режим — настройка рассказчика, а не
++правило мира: Защита, урон, сложность проверок, цены и смерть от выбора не меняются. В обычном всё
++по-прежнему идёт через кубик. В облегчённом кубик только за значимое и рискованное, а обычную проверку
++или спасбросок (кроме спасброска от смерти) можно пропустить кнопкой «Без броска» — командой /skip-check.
++В свободном кубиков нет вовсе: исход действия и бой решает рассказ, спасбросок от смерти пассивный
++(10 против DC 10, без броска и без карточки). Поле story_mode принадлежит серверу: мастер не может сменить
++режим дельтой, а снимок листа при создании партии сервер нормализует сам. Подробности — в разделе
++Alpha 6.5.0 ниже и в alpha650-story-mode.patch.
++
+ Релиз 6.4.8 — чары оружия дают свой кубик урона: «Топор огня +2» бьёт 1d6+2 физическим
+ и отдельно 1d4 огнём; кубик чара хранится в mechanics (enchant_dice/enchant_element),
+ виден мастеру, учитывается в бою и выстреле, а бросок суммы вроде /roll 1d6+2+1d4
+@@ -68,6 +78,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 6.5.0 — режимы истории: обычный, облегчённый и свободный; /skip-check и спасбросок от смерти без броска
+   Alpha 6.4.8 — чары оружия: свой кубик урона к основному кубику, сумма бросков
+   Alpha 6.4.7 — HTTP 500 на /api/state: gunicorn был sync-воркером с таймаутом 30 с
+   Alpha 6.4.6 — качество без изменения поведения: apply_state по шагам, покрытие с порогом 80%, мёртвый код, CI
+@@ -105,6 +116,82 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 6.5.0 — режимы истории: обычный, облегчённый и свободный
++================================================================================
++
++Собрано 2026-12-22 из рабочего дерева (APP_REVISION = "world-alpha6.5.0").
++
++Что было
++--------
++
++1. Режима истории не было: каждая проверка, спасбросок и удар шли через кубик. Отменить можно было
++   только необязательную проверку (/cancel-check); спасбросок отменить было нельзя.
++2. Рассказчику нечем было сказать «здесь кубик не бросаем», а бой всегда шёл через /attack с кубиком.
++3. Выбор режима в листе без созданной партии (partyRef ещё нет) оставался только на клиенте, а сервер
++   при создании партии сохранял снимок листа как прислано — значение story_mode не нормализовалось.
++4. В свободном режиме спасбросок от смерти требовал бы карточки и броска, хотя кубиков в этом режиме нет.
++
++Что добавлено и изменено
++------------------------
++
++  * engine/story_mode.py — новый модуль. MODES/ORDER: standard (обычный), light (облегчённый), free
++    (свободный); normalize_story_mode принимает код или русское слово (облегчённый/лёгкий, свободный/рассказ),
++    неизвестное — standard; mode_of/is_free; skippable и skippable_check (в обычном — только check, в
++    облегчённом — check и save, в свободном — ничего; спасбросок от смерти не пропускается никогда);
++    story_prompt и extract_prompt — правила рассказчика и извлекателю состояния; skip_narration — текст
++    команды /skip-check для рассказчика; story_mode_catalog — список для интерфейса.
++  * engine/death.py — normalize_death_check в свободном режиме: спасбросок от смерти пассивный
++    (passive_death_save: 10 против DC 10, без броска и без карточки), pending_check снимается; правило
++    трёх исходов не меняется. В остальных режимах — как раньше.
++  * engine/state.py — поле story_mode в DEFAULT_STATE; нормализация на каждом ходе (битое сохранённое
++    значение приводится к виду, как у abilities) и в _normalize_merged; /skip-check снимает ожидающую
++    проверку, только если skippable_check разрешает; extract_prompt свободного режима добавлен к промпту
++    извлекателя.
++  * engine/turn_protocol.py — story_mode в SERVER_OWNED: мастер не может сменить режим своей дельтой,
++    поле меняет только игрок отдельным запросом.
++  * engine/turns.py — story_prompt(game_state["story_mode"]) в системный промпт рассказчика; /skip-check
++    превращается в skip_narration и снимает карточку; боевые команды /attack, /cast, /guard и /retreat
++    в свободном режиме отклоняются: бой решает рассказ через damage и hp_delta.
++  * app.py — APP_REVISION = "world-alpha6.5.0"; POST /api/parties/<id>/story-mode (режим с проверкой
++    ревизии) и GET /api/story-modes; /api/roll в свободном режиме отвечает 400; /skip-check в /api/chat
++    принимается, только если skippable_check разрешает, иначе 400; POST /api/parties нормализует
++    story_mode в снимке при создании партии (неизвестное значение становится standard).
++  * party_store.py — PartyStore.story_mode: смена режима отдельным запросом, без хода; в свободном
++    режиме снимает pending_check.
++  * templates/index.html — выбор режима на экране создания персонажа (STORY_MODES, тот же список и
++    порядок, что в engine/story_mode.py) и селект режима в листе; кнопка «Без броска» для обычной проверки
++    или спасброска в облегчённом режиме (спасбросок от смерти — никогда); setStoryMode без партии сначала
++    создаёт партию (ensureParty), а затем сохраняет режим через /api/parties/<id>/story-mode.
++  * tests/test_alpha650_story_mode.py — 25 тестов: нормализация кодов и русских слов, серверность поля
++    story_mode (мастер не может сменить режим дельтой), правила пропуска по режимам, спасбросок от смерти
++    непропускаем, пассивный спасбросок в свободном режиме (один успех на ход), отказ боевых команд
++    в свободном режиме, нормализация story_mode при создании партии и эндпоинт смены режима,
++    клиент без партии сохраняет режим через сервер.
++  * tests/test_readme_single.py — первый раздел README теперь «Alpha 6.5.0».
++Проверка: 1134 passed, 457 subtests; покрытие 81% (порог 80); eval scripted — отчёт совпадает;
++ruff check . — All checks passed.
++
++Как поставить
++-------------
++
++Заменить содержимое репозитория целиком (сохранив свои saves/ и .env) или взять архив
++alpha650-full-project.zip; деплой — обычный push. Флаги gunicorn не менялись: gthread,
++threads 8, timeout 780 подхватываются из gunicorn.conf.py. После деплоя в логах Railway —
++«Using worker: gthread» и «[boot] app_revision=world-alpha6.5.0».
++
++Состав архива
++-------------
++
++Архив alpha650-full-project.zip — файлы проекта и один манифест manifest-alpha650-full-project.json
++(манифест 6.4.8 из дерева убран). Против 6.4.8 добавились engine/story_mode.py,
++tests/test_alpha650_story_mode.py и alpha650-story-mode.patch; остальное — правки engine/death.py,
++engine/state.py, engine/turn_protocol.py, engine/turns.py, app.py, party_store.py,
++templates/index.html, README.txt, tests/test_readme_single.py.
++
++Патч alpha650-story-mode.patch — 11 файлов; манифест не трогает. Если ставите патчем поверх
++6.4.8 — удалите manifest-alpha648-full-project.json вручную или возьмите полный архив.
++
+ ================================================================================
+ Alpha 6.4.8 — чары оружия: свой кубик урона к основному кубику
+ ================================================================================
+diff --git a/app.py b/app.py
+index 304fa99..d910fb8 100644
+--- a/app.py
++++ b/app.py
+@@ -31,6 +31,8 @@ from engine.api_budget import ApiBudget, BudgetExceeded, estimated_units
+ from engine.combat import adjust_damage, profile
+ from engine.death import (choice_catalog, death_mode_catalog, normalize_choice,
+                           normalize_death_mode)
++from engine.story_mode import (SKIP_CHECK_COMMAND, SKIP_CHECK_ERROR, is_free,
++                               normalize_story_mode, skippable_check, story_mode_catalog)
+ from engine.effects import control_restriction
+ from engine.equipment import require_ammo
+ from engine import repair
+@@ -60,7 +62,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.4.8"
++APP_REVISION = "world-alpha6.5.0"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+@@ -1154,6 +1156,9 @@ def api_parties():
+                 or any(not isinstance(m, dict) or m.get("role") not in ("user", "assistant", "system")
+                        or not isinstance(m.get("content"), str) for m in history)):
+             raise ValueError("Сохранение содержит недопустимые данные.")
++        # Режим истории — поле сервера: даже в снимке при создании партии значение
++        # приводится к известному (как в apply_state), а не сохраняется как прислано.
++        state = {**state, "story_mode": normalize_story_mode(state.get("story_mode"))}
+         token = _owner_token() or secrets.token_urlsafe(32)
+         owner = _owner(token)
+         known = {item["id"] for item in PARTIES.list(owner)}
+@@ -1218,6 +1223,23 @@ def api_party_death_mode(party_id):
+         return jsonify({"error": str(exc)}), 400
+ 
+ 
++@app.route("/api/parties/<party_id>/story-mode", methods=["POST"])
++def api_party_story_mode(party_id):
++    data = request.get_json(silent=True) or {}
++    if not isinstance(data.get("mode"), str):
++        return jsonify({"error": "Не указан режим истории."}), 400
++    mode = normalize_story_mode(data.get("mode"))
++    try:
++        return _snapshot_response(PARTIES.story_mode(_owner(), party_id, _revision(data), mode))
++    except ValueError as exc:
++        return jsonify({"error": str(exc)}), 400
++
++
++@app.route("/api/story-modes")
++def api_story_modes():
++    return jsonify({"modes": story_mode_catalog(), "current": "standard"})
++
++
+ @app.route("/api/parties/<party_id>/death-choice", methods=["POST"])
+ def api_party_death_choice(party_id):
+     data = request.get_json(silent=True) or {}
+@@ -1256,6 +1278,8 @@ def api_roll():
+                            (data.get("state") or {}, data.get("messages") or []))
+         if not isinstance(state, dict) or not isinstance(messages, list):
+             raise ValueError("Не удалось прочитать состояние проверки.")
++        if is_free(state):
++            raise ValueError("В свободном режиме кубики не бросаются: исход решает рассказ.")
+         check = active_check(state, messages)
+         if check and check.get("kind") != "save":
+             restriction = control_restriction(state, "")
+@@ -1364,6 +1388,12 @@ def api_chat():
+                 return _party_storage_failure(exc)
+         return Response(CANCEL_CHECK_REPLY + TURN_COMPLETE, mimetype="text/plain; charset=utf-8",
+                         headers={"Cache-Control": "no-store", "X-Turn-Id": request_id or uuid4().hex})
++    if action.get("content", "").strip() == SKIP_CHECK_COMMAND:
++        if not skippable_check(check, game_state):
++            return jsonify({"error": SKIP_CHECK_ERROR, "code": "action_invalid"}), 400
++        # Проверка пропущена без броска: карточку снимаем, исход решит рассказ.
++        check = None
++        game_state = {**game_state, "pending_check": None}
+     try:
+         result = _signed_roll(action, game_state, history, party=party)
+     except ValueError as exc:
+diff --git a/engine/death.py b/engine/death.py
+index e67d1b4..675ca1b 100644
+--- a/engine/death.py
++++ b/engine/death.py
+@@ -23,6 +23,8 @@
+ import re
+ from copy import deepcopy
+ 
++from engine.story_mode import is_free
++
+ SOFT = "soft"
+ STANDARD = "standard"
+ HARDCORE = "hardcore"
+@@ -340,13 +342,27 @@ def normalize_death_check(state):
+     down = down_state(state) or {}
+     check = state.get("pending_check")
+     if down.get("state") == DYING:
+-        if not server_death_save(check, state):
++        if is_free(state):
++            # Свободный режим истории: кубиков нет. Спасбросок от смерти — пассивный:
++            # 10 против DC 10, без броска и без карточки. Правило нуля хитов (death_mode)
++            # не меняется: герой при смерти стабилизируется через три успеха, как и раньше.
++            state["pending_check"] = None
++            if not death_save_like(check):
++                passive_death_save(state)
++        elif not server_death_save(check, state):
+             state["pending_check"] = death_save_check(state)
+     elif death_save_like(check):
+         state["pending_check"] = None
+     return state
+ 
+ 
++def passive_death_save(state):
++    """Спасбросок от смерти без броска: 10 + 0 против DC 10 — успех."""
++    if (down_state(state) or {}).get("state") != DYING:
++        return state
++    return death_save(state, DEATH_SAVE_DC, DEATH_SAVE_DC)
++
++
+ def revive(state):
+     """Воскрешение: единственный путь назад из мёртвых. Требует объявленного чуда."""
+     state.pop("down", None)
+diff --git a/engine/state.py b/engine/state.py
+index d623307..f128cb4 100644
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -17,6 +17,10 @@ from engine.death import (
+     CHOICE_PROMPT, begin_choice, down_state,
+     normalize_death_mode, revive, sync as sync_death,
+ )
++from engine.story_mode import (
++    SKIP_CHECK_COMMAND, extract_prompt as story_extract_prompt,
++    is_free, normalize_story_mode, skippable_check,
++)
+ from engine.combat import (
+     COMBAT_PROMPT, SHOT_EVENT, announced_advantage, attack_defense, attack_target,
+     bind_ranged_weapon, bounded_int,
+@@ -94,7 +98,9 @@ DEFAULT_STATE = {
+     # убийств мирных NPC; модель её не пишет — поле в SERVER_OWNED.
+     "reputation": 0,
+     # Правило нуля хитов. Влияет только на переход при hp 0.
+-    "death_mode": "standard"
++    "death_mode": "standard",
++    # Режим истории: сколько кубиков в рассказе. Меняется только игроком отдельным запросом.
++    "story_mode": "standard"
+ }
+ 
+ # Основные поля листа и краткие условия текущих квестов для мастера.
+@@ -780,6 +786,9 @@ def _resolve_combat_and_world(current, new_state, campaign_scene, world_patches,
+     if moved:
+         new_state.setdefault("position", "стоит")
+         new_state.setdefault("cover", "нет")
++    if is_free(current):
++        # Свободный режим: кубиков нет — ни проверок, ни спасбросков, ни бросков урона.
++        next_check = None
+     return entities, next_check, npc_outcome, previous_location, proposed, protected_target, ranged_target, resolved_ammo, resolved_check, shot_weapon
+ 
+ 
+@@ -967,6 +976,7 @@ def _normalize_merged(current, merged):
+     if str(merged.get("cover", "")).strip().casefold() in {"", "без укрытия", "нет укрытия"}:
+         merged["cover"] = "нет"
+     merged["dc_modifier"] = int(merged.get("dc_modifier", 0) or 0)
++    merged["story_mode"] = normalize_story_mode(merged.get("story_mode"))
+     for f in ("race", "class", "background", "position", "cover", "weapon_in_hand"):
+         if not isinstance(merged.get(f), str): merged[f] = current.get(f, DEFAULT_STATE[f])
+     if not isinstance(merged.get("restrained"), bool): merged["restrained"] = bool(current.get("restrained", False))
+@@ -1055,7 +1065,17 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+         if not check or check.get("kind") != "check":
+             raise ValueError("Нет необязательной проверки для отмены.")
+         return {**current, "pending_check": None, "effect_log": []}
++    if (len(messages) >= 2 and messages[-2].get("role") == "user"
++            and isinstance(messages[-2].get("content"), str)
++            and messages[-2]["content"].strip() == SKIP_CHECK_COMMAND):
++        # Облегчённый режим: игрок пропустил проверку без броска, исход решил рассказ.
++        skipped = active_check(current, messages[:-2])
++        if not skippable_check(skipped, current):
++            raise ValueError("Эту проверку нельзя пропустить без броска.")
++        current = {**current, "pending_check": None}
+     current["abilities"] = normalize_abilities(current.get("abilities"))
++    # Режим истории читается с листа каждым ходом: битое сохранённое значение приводим к виду.
++    current["story_mode"] = normalize_story_mode(current.get("story_mode"))
+     next_upgrade_level = _next_upgrade_level(current)
+     last_index = len(messages) - 1
+     last_reply = messages[-1] if messages and messages[-1].get("role") == "assistant" else None
+@@ -1080,7 +1100,8 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+     new_character = (current.get("character_setup_pending")
+                      or not (current.get("race") and current.get("class")))
+     state_messages = [{"role": "system", "content": STATE_EXTRACT_PROMPT + NPC_CONTINUITY_PROMPT + WORLD_PROMPT + EFFECT_PROMPT
+-                       + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT},
++                       + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT
++                       + story_extract_prompt(current)},
+                       {"role": "user", "content": prompt}]
+     if inline_delta is not None and not new_character:
+         new_state = validate_delta(inline_delta)
+diff --git a/engine/story_mode.py b/engine/story_mode.py
+new file mode 100644
+index 0000000..bb61ba7
+--- /dev/null
++++ b/engine/story_mode.py
+@@ -0,0 +1,156 @@
++"""Режимы истории: сколько кубиков в рассказе и кто решает исход боя.
++
++Режим выбирается один раз при создании персонажа и хранится в листе полем
++story_mode. Это настройка рассказчика, а не правило мира: Защита, урон,
++сложность проверок, цены и смерть от этого выбора не меняются.
++
++    standard — обычный. Все проверки, спасброски и бой идут через кубики,
++               как в настольной игре. Поведение прежнее, без изменений.
++    light    — облегчённый. Кубик бросается только за значимое и рискованное
++               действие. Обычную проверку или спасбросок игрок может
++               пропустить кнопкой «без броска» — исход решит рассказ.
++    free     — свободный. Кубики не бросаются вовсе: ни проверок, ни
++               спасбросков, ни смертельных. История идёт свободным выбором
++               действий, а бой решается рассказом: мастер сам решает,
++               попал ли удар, и применяет урон эффектом damage.
++
++Мастер не может сменить режим своей дельтой: поле в SERVER_OWNED, его
++меняет только игрок отдельным запросом, как режим смерти.
++"""
++
++STANDARD = "standard"
++LIGHT = "light"
++FREE = "free"
++ORDER = (STANDARD, LIGHT, FREE)
++
++MODE_ALIASES = {
++    "обычный": STANDARD, "полный": STANDARD, "классический": STANDARD, "standard": STANDARD,
++    "облегчённый": LIGHT, "облегченный": LIGHT, "лёгкий": LIGHT, "легкий": LIGHT, "light": LIGHT,
++    "свободный": FREE, "рассказ": FREE, "free": FREE,
++}
++
++MODES = {
++    STANDARD: {
++        "label": "Обычный",
++        "summary": "Кубик на каждую проверку, спасбросок и удар — как в настольной игре.",
++    },
++    LIGHT: {
++        "label": "Облегчённый",
++        "summary": "Кубик только за значимое и рискованное; обычную проверку можно пропустить без броска.",
++    },
++    FREE: {
++        "label": "Свободный",
++        "summary": "Без кубиков: свободный выбор действий, бой мастер решает рассказом.",
++    },
++}
++
++
++def normalize_story_mode(value):
++    """Принимает код режима или русское слово. Неизвестное — обычный."""
++    if not isinstance(value, str):
++        return STANDARD
++    mode = value.strip().casefold()
++    if mode in MODES:
++        return mode
++    return MODE_ALIASES.get(mode, STANDARD)
++
++
++def story_mode_catalog():
++    """Полный список для выбора. Один и тот же порядок в интерфейсе и в листе."""
++    return [{"mode": mode, **MODES[mode]} for mode in ORDER]
++
++
++def mode_of(value):
++    """Код режима из листа, кода или слова."""
++    if isinstance(value, dict):
++        return normalize_story_mode(value.get("story_mode"))
++    return normalize_story_mode(value)
++
++
++def is_free(value):
++    return mode_of(value) == FREE
++
++
++def is_light(value):
++    return mode_of(value) == LIGHT
++
++
++def skippable(kind, mode):
++    """Можно ли отказаться от ожидающей проверки этого вида без броска.
++
++    В обычном режиме, как и раньше, пропускается только необязательная
++    проверка (kind="check"). В облегчённом к ней добавляется спасбросок.
++    В свободном проверок не бывает вовсе.
++    """
++    mode = mode_of(mode)
++    if mode == LIGHT:
++        return kind in ("check", "save")
++    if mode == FREE:
++        return False
++    return kind == "check"
++
++
++def skippable_check(check, value):
++    """Проверка, от которой игрок вправе отказаться. Спасбросок от смерти — никогда."""
++    if not isinstance(check, dict) or check.get("death_save") is True:
++        return False
++    return skippable(check.get("kind"), value)
++
++
++LIGHT_PROMPT = """
++РЕЖИМ ИСТОРИИ: ОБЛЕГЧЁННЫЙ.
++Кубик бросается только за значимое, рискованное и драматически важное действие. Не назначай проверку на каждое действие подряд и не больше одной проверки на ход.
++Обычные и безопасные действия (осмотреться, поговорить, открыть незапертую дверь, взять видимый предмет, пройти знакомой дорогой, простое ремесло) решай без броска: коротко опиши результат.
++Спасбросок назначай только против серьёзной угрозы и только если провал что-то меняет. Мелкие опасности (скользкий пол, слабая ловушка, дешёвый яд) опиши последствием без броска.
++Игрок может отказаться от проверки или спасброска — тогда продолжай рассказ без броска: исход реши по обстановке, умениям героя и тому, что интереснее истории, без тяжёлого урона и смерти от этого эпизода.
++"""
++
++FREE_PROMPT = """
++РЕЖИМ ИСТОРИИ: СВОБОДНЫЙ. Кубики в этом режиме не бросаются вовсе — ни проверок, ни спасбросков, ни бросков урона.
++Не пиши команд /roll, не назначай проверки и не заполняй pending_check. Исход любого действия решай рассказом: получилось или нет — зависит от обстановки, умений героя и того, что интереснее истории. Трудное действие может не получиться, если так честнее по сцене, но не отказывай герою только ради сложности.
++Давай герою свободу выбора: предлагай разные пути и возможности, а не один обязательный.
++
++БОЙ В СВОБОДНОМ РЕЖИМЕ (отдельная система боя вместо кубиков):
++Пошагового боя с кубиками здесь нет; команды /attack, /cast, /guard и /retreat не используются.
++Попал ли удар героя, решаешь ты сам: учитывай расстояние, оружие, укрытие, силы и состояние противников, но кубик не бросай и его результат не называй.
++Попал — опиши удар и примени урон эффектом damage по ID существа из world_entities: amount 1..300, evidence — дословная фраза из нового ответа. Если у существа ещё не было HP, сервер заведёт их сам по его классу угрозы. Не попал — опиши промах, урон не применяй.
++Враг ранит героя так же по рассказу: урон герою передавай через hp_delta с подтверждающей фразой в hp_event.
++Когда HP существа дошло до нуля, опиши, что оно повержено или мертво; опыт за победу сервер начислит сам.
++"""
++
++
++def story_prompt(value):
++    """Правила режима для рассказчика. Обычный режим ничего не добавляет."""
++    mode = mode_of(value)
++    if mode == LIGHT:
++        return LIGHT_PROMPT
++    if mode == FREE:
++        return FREE_PROMPT
++    return ""
++
++
++FREE_EXTRACT_NOTE = (
++    "\nРЕЖИМ СВОБОДНЫЙ: кубики не бросаются, pending_check не нужен и не возвращается. "
++    "Урон существу, о котором рассказал мастер (удар попал), применяй эффектом damage по ID "
++    "существа с evidence — даже если у существа ещё не было HP."
++)
++
++
++def extract_prompt(value):
++    """Подсказка извлекателю состояния. Обычному и облегчённому режимам не нужна."""
++    return FREE_EXTRACT_NOTE if is_free(value) else ""
++
++# Команда игрока: пропустить ожидающую проверку без броска (облегчённый режим).
++SKIP_CHECK_COMMAND = "/skip-check"
++SKIP_CHECK_ERROR = "Эту проверку нельзя пропустить без броска."
++SKIP_CHECK_TEXT = "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d\u0430 \u0431\u0435\u0437 \u0431\u0440\u043e\u0441\u043a\u0430. \u0418\u0441\u0445\u043e\u0434 \u0440\u0435\u0448\u0430\u0435\u0442 \u0440\u0430\u0441\u0441\u043a\u0430\u0437."
++
++
++def skip_narration(check):
++    """\u0421\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435 \u0440\u0430\u0441\u0441\u043a\u0430\u0437\u0447\u0438\u043a\u0443 \u0432\u043c\u0435\u0441\u0442\u043e \u043a\u043e\u043c\u0430\u043d\u0434\u044b \u0438\u0433\u0440\u043e\u043a\u0430: \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d\u0430, \u0438\u0441\u0445\u043e\u0434 \u0440\u0435\u0448\u0430\u0435\u0442 \u0440\u0430\u0441\u0441\u043a\u0430\u0437."""
++    check = check if isinstance(check, dict) else {}
++    title = check.get("title") or "проверку"
++    what = "спасбросок" if check.get("kind") == "save" else "проверку"
++    return (f"[[БЕЗ БРОСКА]] Игрок пропускает {what} «{title}» и не бросает кубик. "
++            "Продолжай рассказ без броска: исход реши по обстановке, умениям героя и тому, "
++            "что интереснее истории, без тяжёлого урона и смерти от этого эпизода.")
+diff --git a/engine/turn_protocol.py b/engine/turn_protocol.py
+index 9fae68e..0c136a9 100644
+--- a/engine/turn_protocol.py
++++ b/engine/turn_protocol.py
+@@ -35,6 +35,8 @@ APPLICABLE_FIELDS = KNOWN_FIELDS - IGNORED
+ # "dead"}} убивало живого героя с 4 HP, а постороннее поле оседало в листе.
+ SERVER_OWNED = {
+     'down', 'death_mode', 'deaths', 'rewinds', 'death_choice', 'checkpoint',
++    # Режим истории — настройка рассказчика: её меняет игрок отдельным запросом, а не дельта.
++    'story_mode',
+     'finished', 'fallen', 'character_setup_pending', 'last_state_event_id',
+     # Репутацию считает engine/crime.py по свидетелям; мастер её не двигает.
+     'reputation',
+diff --git a/engine/turns.py b/engine/turns.py
+index cd580f1..67fdf0b 100644
+--- a/engine/turns.py
++++ b/engine/turns.py
+@@ -13,6 +13,9 @@ from engine.api_budget import BudgetExceeded
+ from engine.death import (CHOICE_PROMPT, DEATH_PROMPT, begin_choice,
+                           capture_checkpoint, death_choice_pending, is_finished,
+                           settle_zero)
++from engine.story_mode import (
++    SKIP_CHECK_COMMAND, is_free, skip_narration, story_prompt,
++)
+ from engine.clock import advance_action
+ from engine.combat import (
+     COMBAT_PROMPT, advance_combat_round, combat_action_resolved, combat_context,
+@@ -325,6 +328,8 @@ def _engine_command(state, query, check):
+     if restriction:
+         raise ValueError(restriction)
+     if command in {"/attack", "/cast", "/guard", "/retreat"}:
++        if is_free(state):
++            raise ValueError("В свободном режиме боя с кубиками нет: действуйте рассказом.")
+         updated, reply = combat_turn(state, command, argument)
+         apply_combat_quest_events(updated, state, query, reply)
+         quests = updated.get("quests") or []
+@@ -395,6 +400,16 @@ def prepare_narration(messages, game_state, action, check, result, *,
+         ]
+     state_context = {key: game_state[key] for key in STATE_FIELDS if key in game_state}
+     query = str(action.get("content", ""))
++    if query.strip() == SKIP_CHECK_COMMAND:
++        # Облегчённый режим: игрок пропустил проверку без броска. Рассказчик получает
++        # вместо команды её смысл, а карточка проверки снимается — бросок не ждём.
++        skipped = game_state.get("pending_check")
++        messages = messages[:-1] + [{"role": "user", "content": skip_narration(skipped)}]
++        query = messages[-1]["content"]
++        if isinstance(skipped, dict):
++            state_context["skipped_check"] = {key: skipped[key] for key in ("kind", "title", "target", "dc")
++                                              if key in skipped}
++        game_state = {**game_state, "pending_check": None}
+     plan = wait_plan(game_state, query)
+     if plan and check and not (hero_incapacitated(game_state) and check.get("kind") != "save"):
+         raise ValueError("Сначала разрешите или отмените ожидающий бросок.")
+@@ -560,7 +575,7 @@ def prepare_narration(messages, game_state, action, check, result, *,
+         "content": (state_note + json.dumps(state_context, ensure_ascii=False) + length_note),
+     }] + messages[-1:]
+     inline_enabled = bool(party and not setup_turn and next_upgrade_level is None and inline_state_enabled)
+-    messages[0]["content"] += NPC_CONTINUITY_PROMPT
++    messages[0]["content"] += NPC_CONTINUITY_PROMPT + story_prompt(game_state.get("story_mode"))
+     if inline_enabled:
+         messages[0]["content"] += ("\n\n" + PROTOCOL_PROMPT + STATE_EXTRACT_PROMPT + WORLD_PROMPT
+                                      + EFFECT_PROMPT + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT
+diff --git a/party_store.py b/party_store.py
+index 401bc4c..1baab3c 100644
+--- a/party_store.py
++++ b/party_store.py
+@@ -250,6 +250,22 @@ class PartyStore:
+                        (_encode(state), time(), party_id))
+             return self._snapshot(db, self._party(db, owner, party_id))
+ 
++    def story_mode(self, owner, party_id, revision, mode):
++        """Смена режима истории: сколько кубиков в рассказе. Как и правило смерти — настройка листа."""
++        with self._write() as db:
++            party = self._party(db, owner, party_id)
++            self._check_revision(party, revision)
++            if self._pending(db, party):
++                raise PartyConflict("Сначала завершите текущий ход.")
++            state = json.loads(party["state"])
++            state["story_mode"] = mode
++            if mode == "free":
++                # Свободный режим: бросков нет, ожидающая карточка проверки теряет смысл.
++                state["pending_check"] = None
++            db.execute("UPDATE party SET state=?,revision=revision+1,updated_at=? WHERE id=?",
++                       (_encode(state), time(), party_id))
++            return self._snapshot(db, self._party(db, owner, party_id))
++
+     def death_choice(self, owner, party_id, revision, choice):
+         """Проводит выбранный после гибели исход.
+ 
+diff --git a/templates/index.html b/templates/index.html
+index 60624bd..88dd561 100644
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -578,7 +578,8 @@ const EMPTY_STATE = {
+   dc_modifier:0, dc_modifier_reasons:[],
+   position:"стоит", cover:"нет",
+   weapon_in_hand:"", restrained:false,
+-  level_history:[], xp_event_ids:[], level_pending:0
++  level_history:[], xp_event_ids:[], level_pending:0,
++  story_mode:"standard"
+ };
+ 
+ const NOTE_TYPES = {
+@@ -642,6 +643,18 @@ function weaponDamageText(spec) {
+   return text;
+ }
+ 
++/* Режим истории: сколько кубиков в рассказе. Тот же список и порядок, что в engine/story_mode.py. */
++const STORY_MODES = [
++  { mode:'standard', label:'Обычный', summary:'Кубик на каждую проверку, спасбросок и удар — как в настольной игре.' },
++  { mode:'light',    label:'Облегчённый', summary:'Кубик только за значимое и рискованное; обычную проверку можно пропустить без броска.' },
++  { mode:'free',     label:'Свободный', summary:'Без кубиков: свободный выбор действий, бой мастер решает рассказом.' }
++];
++function storyModeLabel(mode) {
++  return (STORY_MODES.find(m => m.mode === mode) || STORY_MODES[0]).label;
++}
++function storyModeSummary(mode) {
++  return (STORY_MODES.find(m => m.mode === mode) || STORY_MODES[0]).summary;
++}
+ const CHARACTER_CUSTOM_KEY = 'rpg_character_options_v1';
+ const CHARACTER_CUSTOM_ICON = '✦';
+ const CHARACTER_CATEGORIES = [
+@@ -689,10 +702,36 @@ function openCharacterBuilder(world = null) {
+   let step = startStep;
+   let name = '';
+   let scene = '';
++  let storyMode = 'standard';
+ 
+   document.getElementById('character-world').textContent =
+     world ? world.name + ' · ' + world.desc : '';
+ 
++  function storyModeButtons() {
++    return `<div class="character-fields">
++      <span id="character-story-mode-label">Режим истории</span>
++      <div class="character-grid" role="group" aria-labelledby="character-story-mode-label">
++        ${STORY_MODES.map(m => `<button type="button" class="btn character-tile"
++          data-story-mode="${m.mode}" aria-pressed="${storyMode === m.mode}">
++          <span class="character-icon" aria-hidden="true">${m.mode === 'free' ? '🕊' : m.mode === 'light' ? '🎲' : '🎯'}</span>
++          <span>${esc(m.label)}</span>
++          <span class="character-check" aria-hidden="true">✓</span></button>`).join('')}
++      </div>
++      <p class="character-summary" id="character-story-mode-summary">${esc(storyModeSummary(storyMode))}</p>
++    </div>`;
++  }
++
++  function bindStoryModeButtons() {
++    stepPanel.querySelectorAll('[data-story-mode]').forEach(button => {
++      button.onclick = () => {
++        storyMode = button.dataset.storyMode;
++        stepPanel.querySelectorAll('[data-story-mode]').forEach(b =>
++          b.setAttribute('aria-pressed', String(b.dataset.storyMode === storyMode)));
++        document.getElementById('character-story-mode-summary').textContent = storyModeSummary(storyMode);
++      };
++    });
++  }
++
+   function selectOption(category, value) {
+     choices[category.key] = value.trim();
+     stepPanel.querySelectorAll('[data-character-option]').forEach(button => {
+@@ -738,9 +777,11 @@ function openCharacterBuilder(world = null) {
+           <input id="character-name" maxlength="60" value="${esc(name)}">
+           <label for="character-scene">Герой и завязка (необязательно)</label>
+           <textarea id="character-scene" rows="4" maxlength="2000" placeholder="Например, я следопыт из горного клана и ищу пропавшего проводника.">${esc(scene)}</textarea>
+-        </div>`;
++        </div>
++        ${storyModeButtons()}`;
+       document.getElementById('character-name').oninput = event => { name = event.target.value; };
+       document.getElementById('character-scene').oninput = event => { scene = event.target.value; };
++      bindStoryModeButtons();
+       return;
+     }
+ 
+@@ -800,7 +841,7 @@ function openCharacterBuilder(world = null) {
+     if (busy || draftTurn || !gameAccess
+         || (messages.length && !confirm('Начать новую игру? Текущая партия останется в списке сохранений.'))) return;
+     characterDialog.close();
+-    startCharacterGame({name: name.trim(), ...choices}, world, scene.trim());
++    startCharacterGame({name: name.trim(), ...choices, story_mode: storyMode}, world, scene.trim());
+   };
+   renderStep();
+   characterDialog.showModal();
+@@ -1602,6 +1643,18 @@ function renderPendingCheck() {
+     cancel.onclick = cancelPendingCheck;
+     notice.appendChild(cancel);
+   }
++  // Облегчённый режим: любую обычную проверку или спасбросок (кроме спасброска от смерти)
++  // можно пропустить без броска — исход решит рассказ.
++  if (state?.story_mode === 'light' && check.death_save !== true
++      && (check.kind === 'check' || check.kind === 'save')) {
++    const skip = document.createElement('button');
++    skip.type = 'button';
++    skip.className = 'btn';
++    skip.textContent = 'Без броска';
++    skip.title = 'Пропустить проверку: исход решит рассказ';
++    skip.onclick = skipPendingCheck;
++    notice.appendChild(skip);
++  }
+   // Правило проверки печатает движок: он один знает порог и DC. Карточка не
+   // пересказывает механику своими словами, иначе текст и бросок разойдутся.
+   const rules = check.rules && typeof check.rules === 'object' ? check.rules : null;
+@@ -1632,6 +1685,13 @@ async function cancelPendingCheck() {
+   await callAI({role: 'user', content: '/cancel-check'});
+ }
+ 
++async function skipPendingCheck() {
++  const check = state?.pending_check;
++  if (busy || draftTurn || !gameAccess || state?.story_mode !== 'light' || !check) return;
++  if (check.death_save === true || !['check', 'save'].includes(check.kind)) return;
++  await callAI({role: 'user', content: '/skip-check'});
++}
++
+ /* SEND */
+ async function sendMessage(text) {
+   if (busy || draftTurn || !gameAccess) return;
+@@ -1995,6 +2055,12 @@ async function doSheet() {
+       </select>
+       <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;max-width:210px">${esc(deathModeSummary(state.death_mode))}</div>
+     </span></div>
++    <div class="kv" style="align-items:flex-start"><span class="k">Режим истории</span><span class="v" style="text-align:right">
++      <select id="storyModeSelect" onchange="setStoryMode(this.value)" style="background:var(--bg-secondary,#1a1a1a);color:inherit;border:1px solid #444;border-radius:6px;padding:4px 6px;font-size:12px">
++        ${STORY_MODES.map(m => `<option value="${m.mode}"${m.mode === (state.story_mode || 'standard') ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}
++      </select>
++      <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;max-width:210px">${esc(storyModeSummary(state.story_mode || 'standard'))}</div>
++    </span></div>
+     <div class="kv"><span class="k">Монеты</span><span class="v">${formatCoins(state, true)}</span></div>
+     <h3 style="margin-top:12px;font-size:15px">Характеристики</h3>
+     <div class="stats-grid">${['str','dex','con','int','wis','cha'].map(k =>
+@@ -2052,6 +2118,28 @@ async function setDeathMode(mode) {
+   } finally { setTurnBusy(false); }
+ }
+ 
++/* Режим истории — настройка листа: сколько кубиков в рассказе. */
++async function setStoryMode(mode) {
++  if (!state) return;
++  if (busy || draftTurn) { alert('Сначала завершите текущий ход.'); return; }
++  setTurnBusy(true);
++  try {
++    // Пока партии нет, режим не живёт в листе: сначала сохраняем партию, затем режим.
++    // Поле story_mode принадлежит серверу — он его и нормализует, как режим смерти.
++    if (!partyRef || partyRef.revision == null) await ensureParty();
++    const snapshot = await partyRequest('/api/parties/' + partyRef.id + '/story-mode', {
++      revision: partyRef.revision, mode: mode,
++    });
++    useParty(snapshot);
++    renderStatus();
++    const applied = snapshot.state.story_mode;
++    addMsg('system', 'Режим истории: ' + storyModeLabel(applied) + '. ' + storyModeSummary(applied));
++  } catch (error) {
++    addMsg('system', 'Не удалось сменить режим истории: ' + error.message);
++    renderStatus();
++  } finally { setTurnBusy(false); }
++}
++
+ /* ГИБЕЛЬ — три исхода, выбирает игрок в момент смерти */
+ let deathChoiceShown = null;
+ let rewindLimit = 4;   // обновится из /api/death-choices
+@@ -2706,6 +2794,7 @@ function doReset() {
+ function doHelp() {
+   addHtmlMsg('system', 'Команды:<br><code>/roll 1d20+3</code> — бросок<br>' +
+     '<code>/cancel-check</code> — отказаться от необязательной проверки<br>' +
++    '<code>/skip-check</code> — пропустить проверку или спасбросок без броска (облегчённый режим; спасбросок от смерти — нельзя)<br>' +
+     '<code>/sheet</code> — полный лист<br><code>/skills</code> — умения и навыки<br>' +
+     '<code>/notes</code> — заметки, письма, документы<br>' +
+     '<code>/world</code> — энциклопедия открытого мира<br><code>/effects</code> — активные эффекты<br>' +
+@@ -2729,6 +2818,7 @@ function renderAll() {
+     if (m.role === 'user') {
+       if (m.roll || m.content.startsWith('[[БРОСОК]]')) showRoll(m);
+       else if (m.content === '/cancel-check') addMsg('user', 'Отказываюсь от проверки.');
++      else if (m.content === '/skip-check') addMsg('user', 'Пропускаю проверку — без броска.');
+       else addMsg('user', m.content.replace(/^\[\[СИСТЕМА\]\]\s*/, ''));
+     } else if (m.role === 'assistant') {
+       addMsg('master', m.content);
+diff --git a/tests/test_alpha650_story_mode.py b/tests/test_alpha650_story_mode.py
+new file mode 100644
+index 0000000..e379bc8
+--- /dev/null
++++ b/tests/test_alpha650_story_mode.py
+@@ -0,0 +1,277 @@
++"""Alpha 6.5.0: режимы истории — сколько кубиков в рассказе и кто решает исход.
++
++Режим — настройка рассказчика, а не правило мира. Проверяем: нормализацию кода и слова,
++серверность поля (мастер не может сменить режим своей дельтой), пропуск проверки
++в облегчённом режиме (спасбросок от смерти пропуску не подлежит), пассивный спасбросок
++в свободном режиме (один на ход, без карточки и без броска) и отказ кубиков в свободном.
++Без сети и без ключей: apply_state получает дельту напрямую.
++"""
++import importlib
++import os
++import secrets
++import sys
++import tempfile
++import unittest
++from copy import deepcopy
++from pathlib import Path
++from unittest.mock import patch
++from uuid import uuid4
++
++from engine.death import DYING, STANDARD, death_save_check, normalize_death_check
++from engine.state import DEFAULT_STATE, apply_state
++from engine.story_mode import (FREE, LIGHT, SKIP_CHECK_COMMAND, SKIP_CHECK_TEXT, ORDER,
++                               extract_prompt, is_free, mode_of, normalize_story_mode,
++                               skip_narration, skippable, skippable_check, story_mode_catalog,
++                               story_prompt)
++from engine.turn_protocol import SERVER_OWNED, validate_delta_report
++
++
++def no_network(*args):
++    raise AssertionError("сеть в тестах не нужна")
++
++
++def hero(mode="standard", hp=4, max_hp=12, minute=600):
++    state = deepcopy(DEFAULT_STATE)
++    state.update({"name": "Пук пук", "race": "человек", "class": "воин",
++                  "hp": hp, "max_hp": max_hp, "character_setup_pending": False,
++                  "story_mode": mode, "death_mode": STANDARD, "world_minute": minute,
++                  "scene": {"id": "s1", "location": "Дорога в Фандалин",
++                            "time": "День 1, 10:00", "goal": "Отбиться от засады",
++                            "participants": ["Пук пук"], "situation": "бой"},
++                  "world_entities": [], "pending_check": None})
++    return state
++
++
++def dying(mode="standard", successes=0, failures=0, check=True):
++    state = hero(mode=mode, hp=0)
++    state["down"] = {"state": DYING, "since": 600, "successes": successes, "failures": failures}
++    if check:
++        state["pending_check"] = death_save_check(state)
++    return state
++
++
++def turn(state, reply, delta=None, action="лежу на земле"):
++    return apply_state([{"role": "user", "content": action},
++                        {"role": "assistant", "content": reply}],
++                       state, None, None, inline_delta=delta or {}, fetch_delta=no_network)
++
++
++def gun():
++    return patch.dict(os.environ, {"OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++                                   "OPENAI_BASE_URL": "http://invalid.invalid",
++                                   "SAVES_DIR": tempfile.mkdtemp(prefix="alpha650-")})
++
++
++class ModeNormalizationTest(unittest.TestCase):
++    def test_codes_and_russian_words_map_to_modes(self):
++        self.assertEqual(normalize_story_mode("standard"), "standard")
++        self.assertEqual(normalize_story_mode("light"), LIGHT)
++        self.assertEqual(normalize_story_mode("Облегчённый"), LIGHT)
++        self.assertEqual(normalize_story_mode("  свободный "), FREE)
++        self.assertEqual(normalize_story_mode("рассказ"), FREE)
++
++    def test_unknown_or_non_string_falls_back_to_standard(self):
++        for value in ("hardcore", "", None, 3, ["free"]):
++            self.assertEqual(normalize_story_mode(value), STANDARD, value)
++
++    def test_mode_of_reads_a_state_dict_or_a_bare_value(self):
++        self.assertEqual(mode_of({"story_mode": "free"}), FREE)
++        self.assertEqual(mode_of({}), STANDARD)
++        self.assertEqual(mode_of("light"), LIGHT)
++        self.assertTrue(is_free({"story_mode": "свободный"}))
++
++    def test_catalog_order_is_the_same_everywhere(self):
++        self.assertEqual([m["mode"] for m in story_mode_catalog()], list(ORDER))
++        self.assertEqual(ORDER, ("standard", "light", "free"))
++
++
++class SkipRulesTest(unittest.TestCase):
++    def test_standard_allows_cancelling_only_optional_checks(self):
++        # Как раньше: необязательную проверку можно отменить (/cancel-check), спасбросок — нет.
++        self.assertTrue(skippable("check", STANDARD))
++        self.assertFalse(skippable("save", STANDARD))
++
++    def test_light_skips_checks_and_ordinary_saves(self):
++        self.assertTrue(skippable("check", LIGHT))
++        self.assertTrue(skippable("save", LIGHT))
++
++    def test_free_skips_nothing(self):
++        self.assertFalse(skippable("check", FREE))
++        self.assertFalse(skippable("save", FREE))
++
++    def test_death_save_is_never_skippable(self):
++        check = {"kind": "save", "death_save": True, "title": "Спасбросок от смерти"}
++        for mode in ORDER:
++            self.assertFalse(skippable_check(check, mode), mode)
++
++    def test_skip_text_is_plain_russian_not_escaped(self):
++        self.assertNotIn("\\u", SKIP_CHECK_TEXT)
++        self.assertNotIn("\\u", skip_narration({"title": "Скрытность"}))
++        self.assertIn("Скрытность", skip_narration({"title": "Скрытность", "kind": "check"}))
++        self.assertEqual(SKIP_CHECK_COMMAND, "/skip-check")
++
++
++class PromptTest(unittest.TestCase):
++    def test_standard_adds_nothing(self):
++        self.assertEqual(story_prompt("standard"), "")
++        self.assertEqual(extract_prompt("standard"), "")
++
++    def test_light_and_free_add_their_rules(self):
++        self.assertIn("ОБЛЕГЧЁННЫЙ", story_prompt(LIGHT))
++        self.assertIn("СВОБОДНЫЙ", story_prompt(FREE))
++        self.assertIn("СВОБОДНЫЙ", extract_prompt(FREE))
++        self.assertEqual(extract_prompt(LIGHT), "")
++
++
++class ServerOwnedTest(unittest.TestCase):
++    def test_story_mode_is_server_owned(self):
++        self.assertIn("story_mode", SERVER_OWNED)
++
++    def test_master_cannot_switch_mode_through_a_delta(self):
++        with gun():
++            state = turn(hero("standard"), "Ты поднимаешься.", delta={"story_mode": "free"})
++        self.assertEqual(state["story_mode"], "standard")
++
++    def test_validator_drops_the_field(self):
++        clean, rejected = validate_delta_report({"story_mode": "free"})
++        self.assertNotIn("story_mode", clean)
++        self.assertTrue(rejected)
++
++    def test_garbage_stored_mode_is_normalized_on_apply(self):
++        with gun():
++            state = turn(hero("standard"), "Тишина.")
++        state["story_mode"] = "что-то"
++        with gun():
++            out = turn(state, "Тишина.")
++        self.assertEqual(out["story_mode"], "standard")
++
++
++class FreeModeDeathTest(unittest.TestCase):
++    def test_free_mode_has_no_death_save_card(self):
++        state = dying("free", check=False)
++        normalize_death_check(state)
++        self.assertIsNone(state.get("pending_check"))
++
++    def test_free_mode_one_passive_success_per_apply(self):
++        with gun():
++            state = turn(dying("free", check=False), "Ты лежишь без сознания.")
++        self.assertIsNone(state.get("pending_check"))
++        self.assertEqual(state["down"]["state"], DYING)
++        self.assertEqual(state["down"]["successes"], 1)
++        self.assertEqual(state["down"]["failures"], 0)
++
++    def test_passive_save_is_not_a_roll_and_never_fails(self):
++        # 10 против DC 10 — успех. Сервер не даёт кубику решить исход в свободном режиме.
++        state = dying("free", check=False)
++        normalize_death_check(state)
++        self.assertEqual(state["down"]["failures"], 0)
++
++    def test_standard_still_creates_a_real_card(self):
++        state = dying("standard", check=False)
++        normalize_death_check(state)
++        card = state.get("pending_check") or {}
++        self.assertEqual(card.get("kind"), "save")
++        self.assertTrue(card.get("death_save"))
++        self.assertEqual(card.get("dc"), 10)
++        self.assertEqual(state["down"]["successes"], 0)
++
++    def test_free_mode_death_still_requires_three_outcomes(self):
++        # Пассивный спасбросок не меняет правило смерти: три успеха — стабилизация.
++        state = dying("free", successes=2, check=False)
++        with gun():
++            out = turn(state, "Ты лежишь без сознания.")
++        self.assertEqual(out["down"]["state"], "stable")
++
++
++class FreeModeNoRollTest(unittest.TestCase):
++    def test_combat_commands_are_refused_in_free_mode(self):
++        from engine.turns import _engine_command
++        with self.assertRaises(ValueError) as caught:
++            _engine_command(hero("free"), "/attack Гоблин", None)
++        self.assertIn("свободном", str(caught.exception))
++
++    def test_combat_commands_still_work_in_standard(self):
++        from engine.turns import _engine_command
++        # Отказа по режиму нет: команда дойдёт до боя (ошибка может быть иной — нет цели).
++        try:
++            _engine_command(hero("standard"), "/attack Гоблин", None)
++        except ValueError as exc:
++            self.assertNotIn("свободном", str(exc))
++
++
++ROOT = Path(__file__).resolve().parent.parent
++ADMITTED = {"admitted": True, "online": 1, "limit": 10, "playing": 1}
++
++
++def _app():
++    if "app" in sys.modules:
++        return sys.modules["app"]
++    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++                                 "OPENAI_BASE_URL": "http://invalid.invalid",
++                                 "SAVES_DIR": tempfile.mkdtemp(prefix="alpha650-")}):
++        return importlib.import_module("app")
++
++
++class PartyCreateModeTest(unittest.TestCase):
++    """Режим истории — поле сервера и в снимке при создании партии: значение нормализуется."""
++
++    @classmethod
++    def setUpClass(cls):
++        cls.m = _app()
++
++    @staticmethod
++    def _create(http, party_id, state):
++        return http.post("/api/parties", json={
++            "id": party_id, "snapshot": {"state": state, "messages": []}})
++
++    def test_snapshot_mode_is_normalized_on_create(self):
++        with patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, secrets.token_urlsafe(32))
++            free = self._create(http, uuid4().hex, {"name": "Сая", "story_mode": "свободный"})
++            self.assertEqual(free.status_code, 200)
++            self.assertEqual(free.get_json()["state"]["story_mode"], "free")
++            weird = self._create(http, uuid4().hex, {"name": "Сая", "story_mode": "что-то"})
++            self.assertEqual(weird.get_json()["state"]["story_mode"], "standard")
++            missing = self._create(http, uuid4().hex, {"name": "Сая"})
++            self.assertEqual(missing.get_json()["state"]["story_mode"], "standard")
++
++    def test_story_mode_endpoint_normalizes_and_clears_a_check_in_free(self):
++        party_id = uuid4().hex
++        check = {"kind": "check", "title": "Скрытность", "dc": 12, "expr": "1d20"}
++        with patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, secrets.token_urlsafe(32))
++            created = self._create(http, party_id, {"name": "Сая", "story_mode": "standard",
++                                                    "pending_check": check})
++            revision = created.get_json()["revision"]
++            light = http.post("/api/parties/" + party_id + "/story-mode",
++                              json={"mode": "Облегчённый", "revision": revision})
++            self.assertEqual(light.status_code, 200)
++            self.assertEqual(light.get_json()["state"]["story_mode"], "light")
++            self.assertEqual(light.get_json()["state"]["pending_check"]["title"], "Скрытность")
++            free = http.post("/api/parties/" + party_id + "/story-mode",
++                             json={"mode": "свободный", "revision": light.get_json()["revision"]})
++            self.assertEqual(free.status_code, 200)
++            self.assertEqual(free.get_json()["state"]["story_mode"], "free")
++            self.assertIsNone(free.get_json()["state"]["pending_check"])
++            missing = http.post("/api/parties/" + party_id + "/story-mode",
++                                json={"revision": free.get_json()["revision"]})
++            self.assertEqual(missing.status_code, 400)
++
++
++class UiStoryModeTest(unittest.TestCase):
++    def test_mode_without_party_is_saved_on_the_server(self):
++        text = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
++        start = text.index("async function setStoryMode(mode) {")
++        end = text.index("\n}\n", start)
++        body = text[start:end]
++        self.assertIn("await ensureParty();", body)
++        self.assertIn("/story-mode'", body)
++        self.assertNotIn("state.story_mode = mode", body)
++        # Партия создаётся до запроса режима: иначе у запроса нет ревизии.
++        self.assertLess(body.index("await ensureParty();"), body.index("/story-mode'"))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index 8225c2b..73e715d 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -1,7 +1,7 @@
+ """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
+ 
+-С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (34 раздела,
+-от 6.4.8 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
++С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (36 разделов,
++от 6.5.0 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+ README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
+ правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
+ это документация подпапки агента, на неё ссылается workflow.
+@@ -35,7 +35,7 @@ class ReadmeSingleFile(unittest.TestCase):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+         self.assertGreaterEqual(len(heads), 30)
+-        self.assertTrue(heads[0].startswith("Alpha 6.4.8"))
++        self.assertTrue(heads[0].startswith("Alpha 6.5.0"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):

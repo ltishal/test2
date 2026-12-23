@@ -1,0 +1,882 @@
+diff --git a/README.txt b/README.txt
+index 4db3cb6..a82561f 100644
+--- a/README.txt
++++ b/README.txt
+@@ -2,12 +2,17 @@
+ ================================================================================
+ 
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+-2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4, 6.4.5, 6.4.6 и 6.4.7 (APP_REVISION = "world-alpha6.4.7").
++2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4, 6.4.5, 6.4.6, 6.4.7 и 6.4.8 (APP_REVISION = "world-alpha6.4.8").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+ к старым и приведены дословно. Код, тесты и патчи — рядом, в полном архиве проекта;
+ манифест в архиве один — текущего выпуска, манифесты прошлых выпусков убраны (см. 6.4.5).
+ 
++Релиз 6.4.8 — чары оружия дают свой кубик урона: «Топор огня +2» бьёт 1d6+2 физическим
++и отдельно 1d4 огнём; кубик чара хранится в mechanics (enchant_dice/enchant_element),
++виден мастеру, учитывается в бою и выстреле, а бросок суммы вроде /roll 1d6+2+1d4
++поддерживает сервер. Подробности — в разделе Alpha 6.4.8 ниже.
++
+ Релиз 6.4.7 — HTTP 500 на /api/state: gunicorn запускался sync-воркером с таймаутом 30 с
+ и убивал запрос на середине вызова модели; настройки переехали в gunicorn.conf.py
+ (gthread, threads 8, timeout 780), Procfile и railway.json их больше не перебивают.
+@@ -63,6 +68,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 6.4.8 — чары оружия: свой кубик урона к основному кубику, сумма бросков
+   Alpha 6.4.7 — HTTP 500 на /api/state: gunicorn был sync-воркером с таймаутом 30 с
+   Alpha 6.4.6 — качество без изменения поведения: apply_state по шагам, покрытие с порогом 80%, мёртвый код, CI
+   Alpha 6.4.5 — мастеру актуальное состояние: лист последним перед действием игрока
+@@ -99,6 +105,66 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 6.4.8 — чары оружия: свой кубик урона к основному кубику
++================================================================================
++
++Собрано 2026-12-20 из рабочего дерева (APP_REVISION = "world-alpha6.4.8").
++
++Что было
++--------
++
++1. Зачарованное оружие меняло стихию основного кубика («Топор огня +2» — 1d6+2 огнём), но своего
++   кубика урона у чара не было. Игрок сам дописывал механику «плюс 1d4 огня» в прохождении или
++   при изучении предмета, а мастер мог её не учесть.
++2. Бросок суммы двух кубиков (/roll 1d6+2+1d4) сервер не принимал: формула понимала только один
++   кубик с модификатором.
++
++Что добавлено и изменено
++------------------------
++
++  * engine/arsenal.py — у каждого чара ENCHANTMENTS своя кость урона (dice: 1d4). make_variant()
++    оставляет основному кубику физическую стихию и добавляет mechanics.enchant_dice и
++    mechanics.enchant_element; описание варианта показывает «урон 1d6+2 (физический) + 1d4 (огонь)».
++  * engine/equipment.py — equipment_spec() проверяет и сохраняет кубик чара; weapon_spec() и
++    item_spec() восстанавливают его по имени варианта, старые сохранения со стихией без кубика
++    получают кубик автоматически; weapon_damage_text() собирает строку урона.
++  * engine/combat.py — strike() бросает кубик чара отдельно и применяет сопротивление к каждой
++    части своей стихией; лог показывает «Урон: 6 + 3 (огонь)». Выстрел из зачарованного лука
++    несёт ranged_enchant_dice/ranged_enchant_element, app.py складывает обе части с сопротивлениями.
++  * campaign.py, app.py — формула принимает сумму слагаемых: /roll 1d6+2+1d4. pending_check,
++    roll_dice и roll_result сверяют и складывают кубики суммы.
++  * engine/turns.py — мастер видит weapon_damage у оружия в руке и damage у оружия в сумке и
++    правило «запроси один бросок суммы, стихию бери из enchant_element».
++  * engine/constructor.py — вариант из базы сверяет enchant_dice/enchant_element; подсказка
++    конструктора говорит, что кубик чара сервер пишет сам.
++  * templates/index.html — подсказка предмета в листе показывает урон обеих частей.
++  * tests/test_alpha648_enchant_dice.py — 18 тестов: база, сохранения, конструктор, бой,
++    сопротивление, выстрел, сумма кубиков, контекст мастера.
++Проверка: 1109 passed, 457 subtests; покрытие 81% (порог 80); eval scripted 16/16;
++ruff check . — All checks passed.
++
++Как поставить
++-------------
++
++Заменить содержимое репозитория целиком (сохранив свои saves/ и .env) или взять архив
++alpha648-full-project.zip; деплой — обычный push. Флаги gunicorn не менялись: gthread,
++threads 8, timeout 780 подхватываются из gunicorn.conf.py. После деплоя в логах Railway —
++«Using worker: gthread» и «[boot] app_revision=world-alpha6.4.8».
++
++Состав архива
++-------------
++
++Архив alpha648-full-project.zip — файлы проекта и один манифест manifest-alpha648-full-project.json
++(манифест 6.4.7 из дерева убран). Против 6.4.7 добавились tests/test_alpha648_enchant_dice.py
++и alpha648-enchant-dice.patch; остальное — правки engine/arsenal.py, engine/equipment.py,
++engine/combat.py, engine/constructor.py, engine/turns.py, campaign.py, app.py, templates/index.html,
++README.txt, tests/test_alpha642_inventory_world.py, tests/test_alpha642_variants_shop.py,
++tests/test_readme_single.py.
++
++Патч alpha648-enchant-dice.patch — 13 файлов; манифест не трогает. Если ставите патчем поверх
++6.4.7 — удалите manifest-alpha647-full-project.json вручную или возьмите полный архив.
++
+ ================================================================================
+ Alpha 6.4.7 — HTTP 500 на /api/state: gunicorn был sync-воркером с таймаутом 30 с
+ ================================================================================
+diff --git a/app.py b/app.py
+index a5d119f..304fa99 100644
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.4.7"
++APP_REVISION = "world-alpha6.4.8"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+@@ -722,6 +722,22 @@ def _schedule_summary(messages, session_id, turn_id, party_id=None):
+ 
+ 
+ def roll_dice(expr):
++    key = formula_key(expr)
++    if key is None:
++        raise ValueError("Формат: 1d20+3, 2d6, d100-1, 2d20kh1+1, 2d20kl1+1 или сумма вроде 1d6+2+1d4")
++    if isinstance(key, tuple) and key and key[0] == "sum":
++        # Сумма кубиков: кубик оружия и кубик чара бросаются одним запросом.
++        rolls, kept, total = [], [], 0
++        for sign, count, sides, keep, keep_count in key[1]:
++            if count:
++                chunk = [random.randint(1, sides) for _ in range(count)]
++                rolls.extend(chunk)
++                chosen = sorted(chunk, reverse=keep == "kh")[:keep_count] if keep else chunk
++                kept.extend(chosen)
++                total += sign * sum(chosen)
++            else:
++                total += sign * keep_count
++        return {"expr": expr, "rolls": rolls, "kept": kept, "mod": total - sum(kept), "total": total}
+     m = DICE_RE.match(expr or "")
+     if not m:
+         raise ValueError("Формат: 1d20+3, 2d6, d100-1, 2d20kh1+1 или 2d20kl1+1")
+@@ -1266,8 +1282,12 @@ def api_roll():
+                            if isinstance(entry, dict) and entry.get("id") == check.get("world_target_id")), None)
+             if not target:
+                 raise ValueError("Цель выстрела больше недоступна.")
+-            damage = roll_dice(check["ranged_dice"])["total"]
+-            roll["ranged_damage"] = adjust_damage(damage, check["ranged_element"], profile(target)["resistances"])
++            resistances = profile(target)["resistances"]
++            damage = adjust_damage(roll_dice(check["ranged_dice"])["total"], check["ranged_element"], resistances)
++            if check.get("ranged_enchant_dice"):
++                damage += adjust_damage(roll_dice(check["ranged_enchant_dice"])["total"],
++                                        check.get("ranged_enchant_element") or "physical", resistances)
++            roll["ranged_damage"] = damage
+             result = roll_result(check, roll)
+         result["receipt"] = ROLL_SIGNER.dumps(roll)
+         return jsonify(result)
+diff --git a/campaign.py b/campaign.py
+index 9d922a6..f4cba61 100644
+--- a/campaign.py
++++ b/campaign.py
+@@ -8,8 +8,10 @@ from uuid import uuid4
+ from engine.rejections import DUPLICATE, EVIDENCE, OVERFLOW, collect
+ from engine.death import DEATH_SAVE_DC, death_save_like
+ 
+-ROLL_COMMAND = re.compile(r"/roll\s+((?:\d*)d\d+(?:k[hl]\d+)?(?:[+-]\d+)?)", re.I)
++ROLL_COMMAND = re.compile(r"/roll\s+((?:\d*)d\d+(?:k[hl]\d+)?(?:[+-](?:\d*d\d+(?:k[hl]\d+)?|\d+))*)", re.I)
+ DICE_PARTS = re.compile(r"(\d*)d(\d+)(?:(k[hl])(\d+))?([+-]\d+)?", re.I)
++# Слагаемые суммы кубиков: «1d6+2+1d4» — кубик оружия и кубик чара.
++SUM_TERM = re.compile(r"([+-]?)(?:(\d*)d(\d+)(?:(k[hl])(\d+))?|(\d+))", re.I)
+ # The master writes the target number in Russian far more often than as "DC": a real turn
+ # produced "атака ... +5 против Защиты 13", which matched nothing, left dc empty, and made the
+ # engine drop the whole attack check silently. Accept the inflected forms too.
+@@ -79,12 +81,42 @@ def _text(value, limit=180):
+     return value.strip()[:limit] if isinstance(value, str) else ""
+ 
+ 
++def _sum_formula(text):
++    """Сумма слагаемых: «1d6+2+1d4» → ('sum', ((1, 1, 6, '', 1), (1, 0, 0, '', 2), (1, 1, 4, '', 1)))."""
++    terms = []
++    pos = 0
++    while pos < len(text):
++        match = SUM_TERM.match(text, pos)
++        if not match or match.end() == pos:
++            return None
++        sign = -1 if match.group(1) == "-" else 1
++        if match.group(3) is not None:
++            count, sides, keep, keep_count = match.group(2), match.group(3), match.group(4), match.group(5)
++            if any(len(value or "") > 8 for value in (count, sides, keep_count)):
++                return None
++            count, sides = int(count or 1), int(sides)
++            keep_count = int(keep_count or count)
++            if not (1 <= count <= 100 and 2 <= sides <= 1000 and 1 <= keep_count <= count):
++                return None
++            terms.append((sign, count, sides, (keep or "").lower(), keep_count))
++        else:
++            value = int(match.group(6))
++            if value > 100000:
++                return None
++            terms.append((sign, 0, 0, "", value))
++        pos = match.end()
++    if not any(term[1] for term in terms):
++        return None
++    return "sum", tuple(terms)
++
++
+ def formula_key(expr):
+     if not isinstance(expr, str):
+         return None
+-    match = DICE_PARTS.fullmatch(expr.strip())
++    text = expr.strip()
++    match = DICE_PARTS.fullmatch(text)
+     if not match:
+-        return None
++        return _sum_formula(text)
+     count, sides, keep, keep_count, bonus = match.groups()
+     if any(len(value or "") > 8 for value in (count, sides, keep_count, bonus)):
+         return None
+@@ -300,14 +332,35 @@ def roll_result(check, roll):
+         raise ValueError("Этот бросок относится к другой проверке.")
+     if not check and roll.get("check_id"):
+         raise ValueError("Эта проверка уже завершена или заменена.")
+-    count, sides, mode, keep_count, bonus = key
+     dice = roll.get("rolls")
+-    if not isinstance(dice, list) or len(dice) != count or any(
+-        type(value) is not int or not 1 <= value <= sides for value in dice
+-    ):
+-        raise ValueError("Не удалось прочитать выпавшие кубики.")
+-    kept = sorted(dice, reverse=mode == "kh")[:keep_count] if mode else dice
+-    result = {"expr": roll["expr"], "rolls": dice, "kept": kept, "mod": bonus, "total": sum(kept) + bonus}
++    count = sides = None
++    if isinstance(key, tuple) and key and key[0] == "sum":
++        terms = key[1]
++        expected = sum(term[1] for term in terms)
++        if not isinstance(dice, list) or len(dice) != expected:
++            raise ValueError("Не удалось прочитать выпавшие кубики.")
++        kept, total, index = [], 0, 0
++        for sign, term_count, term_sides, term_mode, keep_count in terms:
++            if term_count:
++                chunk = dice[index:index + term_count]
++                index += term_count
++                if any(type(value) is not int or not 1 <= value <= term_sides for value in chunk):
++                    raise ValueError("Не удалось прочитать выпавшие кубики.")
++                chosen = sorted(chunk, reverse=term_mode == "kh")[:keep_count] if term_mode else chunk
++                kept.extend(chosen)
++                total += sign * sum(chosen)
++            else:
++                total += sign * keep_count
++        result = {"expr": roll["expr"], "rolls": dice, "kept": kept,
++                  "mod": total - sum(kept), "total": total}
++    else:
++        count, sides, mode, keep_count, bonus = key
++        if not isinstance(dice, list) or len(dice) != count or any(
++            type(value) is not int or not 1 <= value <= sides for value in dice
++        ):
++            raise ValueError("Не удалось прочитать выпавшие кубики.")
++        kept = sorted(dice, reverse=mode == "kh")[:keep_count] if mode else dice
++        result = {"expr": roll["expr"], "rolls": dice, "kept": kept, "mod": bonus, "total": sum(kept) + bonus}
+     if check:
+         if death_save_like(check) and (check.get("dc") != DEATH_SAVE_DC
+                                        or check.get("death_save") is not True):
+diff --git a/engine/arsenal.py b/engine/arsenal.py
+index 00230a9..eb9c4b0 100644
+--- a/engine/arsenal.py
++++ b/engine/arsenal.py
+@@ -11,8 +11,8 @@
+ make_variant() из базовой записи и отдаёт обычной записью инвентаря с полем
+ mechanics. Поэтому добавить «Пламенный топор +2» или «Топор мороза +1» не
+ нужно — достаточно базового «топора». Вариант собирается поверх любой из трёх
+-баз: у оружия редкость и зачарование поднимают кость урона и меняют стихию, у
+-доспеха — КБ, у щита — прибавку к КБ. Обычный вариант без зачарования
++баз: у оружия редкость и зачарование поднимают кость урона, а зачарование ещё и
++добавляет свой кубик урона своей стихии; у доспеха — КБ, у щита — прибавку к КБ. Обычный вариант без зачарования
+ совпадает с базой.
+ 
+ Цена (price) — в медных монетах: 1 см = 10 мм, 1 зм = 100 мм.
+@@ -100,16 +100,18 @@ RARITIES = {
+     "легендарный": {"bonus": 3, "price_x": 120, "enchantment": True},
+ }
+ 
+-# Зачарования: имя в родительном падеже («Топор огня»), стихия и своя
+-# прибавка к урону. Стихия заменяет физический урон в mechanics.
++# Зачарования: имя в родительном падеже («Топор огня»), стихия, своя
++# прибавка к урону и свой кубик урона этой стихии. Кубик чара добавляется
++# к основному кубику оружия: «Топор огня +2» бьёт 1d6+2 физическим
++# и отдельно 1d4 огнём.
+ ENCHANTMENTS = {
+-    "огня": {"element": "fire", "bonus": 1},
+-    "мороза": {"element": "cold", "bonus": 1},
+-    "молний": {"element": "lightning", "bonus": 1},
+-    "яда": {"element": "poison", "bonus": 1},
+-    "света": {"element": "radiant", "bonus": 1},
+-    "теней": {"element": "shadow", "bonus": 1},
+-    "чар": {"element": "arcane", "bonus": 1},
++    "огня": {"element": "fire", "bonus": 1, "dice": "1d4"},
++    "мороза": {"element": "cold", "bonus": 1, "dice": "1d4"},
++    "молний": {"element": "lightning", "bonus": 1, "dice": "1d4"},
++    "яда": {"element": "poison", "bonus": 1, "dice": "1d4"},
++    "света": {"element": "radiant", "bonus": 1, "dice": "1d4"},
++    "теней": {"element": "shadow", "bonus": 1, "dice": "1d4"},
++    "чар": {"element": "arcane", "bonus": 1, "dice": "1d4"},
+ }
+ 
+ ELEMENT_LABEL = {
+@@ -208,8 +210,8 @@ def make_variant(base_id, *, rarity="обычный", enchantment=None, item_id=
+     """Собрать вариант снаряжения из базовой записи: оружие, доспех или щит.
+ 
+     База не меняется: редкость, зачарование и бонус живут только в варианте.
+-    У оружия бонус поднимает кость урона и (при зачаровании) меняет стихию,
+-    у доспеха — прибавку к КБ, у щита — прибавку к КБ в руке. КБ доспеха не
++    У оружия бонус поднимает кость урона, а зачарование добавляет свой кубик
++    урона своей стихии, у доспеха — прибавку к КБ, у щита — прибавку к КБ в руке. КБ доспеха не
+     выше ARMOR_DEFENSE_MAX, бонус щита не выше SHIELD_BONUS_MAX.
+     Обычный вариант без зачарования совпадает с базой.
+     """
+@@ -233,11 +235,16 @@ def make_variant(base_id, *, rarity="обычный", enchantment=None, item_id=
+     plus = f" +{bonus}" if bonus else ""
+     price = max(1, round(base["price"] * rule["price_x"] * (2 if enchantment else 1)))
+     if kind == "weapon":
+-        element = charm["element"] if charm else "physical"
+         mechanics["dice"] = dice_with_bonus(base["dice"], bonus)
+-        mechanics["element"] = element
+-        damage = ELEMENT_LABEL.get(element, element)
++        mechanics["element"] = "physical"
++        damage = ELEMENT_LABEL.get("physical", "physical")
+         description = f"{rarity.capitalize()} {base['name'].lower()}: урон {mechanics['dice']} ({damage})."
++        if charm:
++            mechanics["enchant_dice"] = charm["dice"]
++            mechanics["enchant_element"] = charm["element"]
++            charm_damage = ELEMENT_LABEL.get(charm["element"], charm["element"])
++            description = (f"{rarity.capitalize()} {base['name'].lower()}: урон {mechanics['dice']} ({damage}) "
++                           f"+ {charm['dice']} ({charm_damage}).")
+     elif kind == "armor":
+         mechanics["defense"] = min(ARMOR_DEFENSE_MAX, base["defense"] + bonus)
+         description = f"{rarity.capitalize()} {base['name'].lower()}: КБ {mechanics['defense']}."
+diff --git a/engine/combat.py b/engine/combat.py
+index 8529c55..ea11208 100644
+--- a/engine/combat.py
++++ b/engine/combat.py
+@@ -577,13 +577,22 @@ def strike(attacker, defender, ability, bonus, defense, resistances, roller):
+         hit = f"{move}: {die}{bonus:+} = {check} против КБ {defense}."
+         if die == 1 or (die != 20 and check < defense):
+             return f"{hit} Промах."
++    hits = ability.get("hits", 1)
+     parts = [adjust_damage(total(ability["dice"], roller), ability["element"], resistances)
+-             for _ in range(ability.get("hits", 1))]
++             for _ in range(hits)]
+     damage = sum(parts)
+-    lost = -change_pool(defender, "hp", -damage)
+     display = "+".join(map(str, parts))
+     if ability["element"] != "physical":
+         display += f", {ELEMENT_LABEL[ability['element']]}"
++    if ability.get("enchant_dice"):
++        # Кубик зачарования — отдельный урон своей стихией: сопротивление
++        # считается для каждой части независимо, как и написано в механике.
++        enchant_element = ability.get("enchant_element") or "physical"
++        enchant_parts = [adjust_damage(total(ability["enchant_dice"], roller), enchant_element, resistances)
++                         for _ in range(hits)]
++        damage += sum(enchant_parts)
++        display += f" + {'+'.join(map(str, enchant_parts))} ({ELEMENT_LABEL[enchant_element]})"
++    lost = -change_pool(defender, "hp", -damage)
+     return f"{hit} Урон: {display}. «{target}» теряет {lost} HP и остаётся с {defender['hp']}/{defender['max_hp']} HP."
+ 
+ 
+@@ -722,6 +731,9 @@ def narrated_ranged_check(state, weapon, action, reply, proposal):
+         return None
+     bind_ranged_weapon(state, check, weapon)
+     check.update(world_target_id=target['id'], ranged_dice=weapon['dice'], ranged_element=weapon['element'])
++    if weapon.get('enchant_dice'):
++        check.update(ranged_enchant_dice=weapon['enchant_dice'],
++                     ranged_enchant_element=weapon.get('enchant_element') or 'physical')
+     return check
+ 
+ 
+diff --git a/engine/constructor.py b/engine/constructor.py
+index d9b9247..0ff72a7 100644
+--- a/engine/constructor.py
++++ b/engine/constructor.py
+@@ -55,7 +55,7 @@ def attribute_bonuses(raw):
+ VARIANT_FIELDS = ('base', 'rarity', 'enchantment')
+ VARIANT_BASES = {**BASES['weapon'], **BASES['armor'], **BASES['shield']}
+ # Какие поля mechanics сверяет конструктор с базой: у оружия — кость и стихия, у доспеха — КБ, у щита — бонус.
+-VARIANT_FIELDS_BY_SLOT = {'weapon': ('dice', 'element', 'stat', 'ammo'),
++VARIANT_FIELDS_BY_SLOT = {'weapon': ('dice', 'element', 'stat', 'ammo', 'enchant_dice', 'enchant_element'),
+                           'armor': ('defense', 'dex_cap'), 'shield': ('bonus',)}
+ 
+ 
+@@ -495,5 +495,5 @@ def constructor_context(state, query):
+ 
+ 
+ CONSTRUCTOR_PROMPT = """
+-КОНСТРУКТОР. Для новых проектов, созданных или изучаемых в этой сцене, верни blueprints:[{kind,name,description,mechanics,evidence}]. evidence — дословная фраза с полным названием. kind item: mechanics оружия {slot:weapon,dice,element,stat} или брони {slot:armor,defense,dex_cap}; для обычного предмета опусти mechanics. Для обычного рубящего, колющего и дробящего урона укажи element:physical. Для оружия от Ловкости укажи stat:dex. kind spell/ability: mechanics {dice,element,cost,cooldown,hits,automatic}; если правила явно задают характеристику атаки заклинанием, допиши stat (int/wis/cha). Числа проверяет сервер. kind race/class: mechanics {bonuses:{str/dex/con/int/wis/cha:1..2},trait}; для class также hp_die (6/8/10/12) и casting_stat (int/wis/cha). При создании героя с авторской расой или классом указывай характеристики до бонусов конструктора. Проект хранится отдельно: заклинание можно изучить через /learn, предмет можно получить в истории и экипировать. Для нового оружия укажи механику в blueprints. Вариант из базы: mechanics {base, rarity, enchantment} — base: имя базового оружия («топор», «длинный меч»); rarity: обычный, необычный, редкий, очень редкий или легендарный; enchantment: огня, мороза, молний, яда, света, теней или чар (только для редкого и выше). Кость, стихия, бонус и цену собирает сервер из базы; dice/element/stat не указывай, а если указал — они должны совпадать. Если герой действительно получил предмет, назови полное имя в фразе о вручении и верни его в inventory с resource_events.inventory. Один чертёж без подтверждённой передачи предмет не выдаёт. Используй сохранённые проекты из constructor; не переопределяй уже утверждённые правила.
++КОНСТРУКТОР. Для новых проектов, созданных или изучаемых в этой сцене, верни blueprints:[{kind,name,description,mechanics,evidence}]. evidence — дословная фраза с полным названием. kind item: mechanics оружия {slot:weapon,dice,element,stat} или брони {slot:armor,defense,dex_cap}; для обычного предмета опусти mechanics. Для обычного рубящего, колющего и дробящего урона укажи element:physical. Для оружия от Ловкости укажи stat:dex. kind spell/ability: mechanics {dice,element,cost,cooldown,hits,automatic}; если правила явно задают характеристику атаки заклинанием, допиши stat (int/wis/cha). Числа проверяет сервер. kind race/class: mechanics {bonuses:{str/dex/con/int/wis/cha:1..2},trait}; для class также hp_die (6/8/10/12) и casting_stat (int/wis/cha). При создании героя с авторской расой или классом указывай характеристики до бонусов конструктора. Проект хранится отдельно: заклинание можно изучить через /learn, предмет можно получить в истории и экипировать. Для нового оружия укажи механику в blueprints. Вариант из базы: mechanics {base, rarity, enchantment} — base: имя базового оружия («топор», «длинный меч»); rarity: обычный, необычный, редкий, очень редкий или легендарный; enchantment: огня, мороза, молний, яда, света, теней или чар (только для редкого и выше). Кость, стихия, бонус и цену собирает сервер из базы; dice/element/stat не указывай, а если указал — они должны совпадать. Зачарование оружия добавляет свой кубик урона своей стихии: сервер сам пишет enchant_dice и enchant_element в mechanics, и в уроне он складывается с основным кубиком — не придумывай механику чара вручную. Если герой действительно получил предмет, назови полное имя в фразе о вручении и верни его в inventory с resource_events.inventory. Один чертёж без подтверждённой передачи предмет не выдаёт. Используй сохранённые проекты из constructor; не переопределяй уже утверждённые правила.
+ """
+diff --git a/engine/equipment.py b/engine/equipment.py
+index 1eddb81..f58d49b 100644
+--- a/engine/equipment.py
++++ b/engine/equipment.py
+@@ -2,8 +2,8 @@
+ import re
+ 
+ from campaign import formula_key
+-from engine.arsenal import (ARMOR_BASE, ARMOR_DEFENSE_MAX, ENCHANTMENTS, SHIELD_BASE, SHIELD_BONUS_MAX,
+-                            WEAPON_BASE, dice_with_bonus, parse_variant)
++from engine.arsenal import (ARMOR_BASE, ARMOR_DEFENSE_MAX, ELEMENT_LABEL, ENCHANTMENTS, SHIELD_BASE,
++                            SHIELD_BONUS_MAX, WEAPON_BASE, dice_with_bonus, parse_variant)
+ from engine.world import key, records
+ 
+ ELEMENTS = {'physical','fire','cold','lightning','poison','arcane','radiant','shadow'}
+@@ -39,7 +39,24 @@ def equipment_spec(raw):
+         if stat not in ('str','dex','int','wis','cha'): return None
+         ammo = raw.get('ammo')
+         if ammo is not None and ammo not in ('arrow', 'bolt'): return None
+-        spec = {'slot':slot,'dice':dice,'element':element,'stat':stat}
++        extra = {}
++        if raw.get('enchant_dice') is not None or raw.get('enchant_element') is not None:
++            # Кубик зачарования: своя кость и своя стихия, отличная от физической.
++            enchant_dice, enchant_element = raw.get('enchant_dice'), raw.get('enchant_element')
++            if not isinstance(enchant_dice, str) or not isinstance(enchant_element, str):
++                return None
++            parts = formula_key(enchant_dice)
++            if not parts or parts[0] > 4 or parts[1] > 12 or parts[2] or not -3 <= parts[4] <= 6:
++                return None
++            if parts[0] * parts[1] + parts[4] > 36:
++                return None
++            enchant_element = key(enchant_element)
++            if enchant_element in PHYSICAL_DAMAGE:
++                enchant_element = 'physical'
++            if enchant_element not in ELEMENTS or enchant_element == 'physical':
++                return None
++            extra = {'enchant_dice': enchant_dice, 'enchant_element': enchant_element}
++        spec = {'slot':slot,'dice':dice,'element':element,'stat':stat, **extra}
+         if ammo: spec['ammo'] = ammo
+         return spec
+     if slot == 'armor':
+@@ -73,8 +90,10 @@ def weapon_spec(name):
+     if not base:
+         return None
+     spec = {'slot': 'weapon', 'dice': dice_with_bonus(base['dice'], plus),
+-            'element': ENCHANTMENTS[enchantment]['element'] if enchantment else 'physical',
+-            'stat': base['stat']}
++            'element': 'physical', 'stat': base['stat']}
++    if enchantment:
++        spec['enchant_dice'] = ENCHANTMENTS[enchantment]['dice']
++        spec['enchant_element'] = ENCHANTMENTS[enchantment]['element']
+     if base.get('ammo'):
+         spec['ammo'] = base['ammo']
+     return spec
+@@ -146,6 +165,39 @@ def consume_ammo(state, kind):
+     return f'{label}: −1, осталось {ammo_available(state, kind)}.'
+ 
+ 
++def _upgrade_enchantment(spec, name):
++    """Старое сохранение: оружие-чар хранило стихию вместо отдельного кубика.
++
++    Имя варианта однозначно говорит, какой чар лежит на оружии, поэтому
++    возвращаем кубик чара и оставляем основной кубик физическим.
++    """
++    if (not isinstance(spec, dict) or spec.get('slot') != 'weapon'
++            or spec.get('enchant_dice') or spec.get('element', 'physical') == 'physical'):
++        return spec
++    variant = parse_variant(name)
++    if not variant or not variant[1] or variant[1] not in ENCHANTMENTS:
++        return spec
++    charm = ENCHANTMENTS[variant[1]]
++    return {**spec, 'element': 'physical', 'enchant_dice': charm['dice'],
++            'enchant_element': charm['element']}
++
++
++def weapon_damage_text(spec):
++    """Урон оружия одной строкой: «1d6+2 (физический) + 1d4 (огонь)»."""
++    if not isinstance(spec, dict) or spec.get('slot') != 'weapon' or not spec.get('dice'):
++        return ''
++    element = spec.get('element', 'physical')
++    text = str(spec['dice'])
++    if spec.get('enchant_dice'):
++        if element != 'physical':
++            text += f" ({ELEMENT_LABEL.get(element, element)})"
++        enchant = spec.get('enchant_element', 'physical')
++        text += f" + {spec['enchant_dice']} ({ELEMENT_LABEL.get(enchant, enchant)})"
++    else:
++        text += f" ({ELEMENT_LABEL.get(element, element)})"
++    return text
++
++
+ def item_spec(state, item):
+     name = item.get('name') if isinstance(item,dict) else item
+     builtin = weapon_spec(name)
+@@ -154,6 +206,7 @@ def item_spec(state, item):
+         if spec:
+             if builtin and builtin.get('ammo') and spec['slot'] == 'weapon':
+                 spec.update(ammo=builtin['ammo'], stat='dex')
++            spec = _upgrade_enchantment(spec, name)
+             return spec
+     world_id = item.get('world_id') if isinstance(item,dict) else None
+     matches = [e for e in records(state) if e.get('kind')=='item' and (e['id']==world_id if world_id else key(e['name'])==key(name))]
+@@ -162,6 +215,7 @@ def item_spec(state, item):
+         if spec:
+             if builtin and builtin.get('ammo') and spec['slot'] == 'weapon':
+                 spec.update(ammo=builtin['ammo'], stat='dex')
++            spec = _upgrade_enchantment(spec, name)
+             return spec
+     if builtin: return builtin
+     return armor_spec(name) or shield_spec(name)
+diff --git a/engine/turns.py b/engine/turns.py
+index 605396a..cd580f1 100644
+--- a/engine/turns.py
++++ b/engine/turns.py
+@@ -29,7 +29,7 @@ from engine.economy import (
+ from engine.effects import (
+     EFFECT_PROMPT, PASSIVE_OBSERVATION, control_restriction, effect_context, hero_incapacitated,
+ )
+-from engine.equipment import ammo_available, item_spec, require_ammo
++from engine.equipment import ammo_available, equipped, item_spec, require_ammo, weapon_damage_text
+ from engine.quests import (
+     QUEST_COMPLETION, active_quest_items, apply_combat_quest_events, quest_context, reconcile_quest_transfers,
+ )
+@@ -498,6 +498,14 @@ def prepare_narration(messages, game_state, action, check, result, *,
+             {key: item[key] for key in ("id", "name", "quantity", "mechanics", "world_id") if key in item}
+             if isinstance(item, dict) else item for item in _inventory_with_ids(inventory)
+         ]
++        for entry in state_context["inventory"]:
++            if isinstance(entry, dict) and isinstance(entry.get("mechanics"), dict):
++                damage = weapon_damage_text(entry["mechanics"])
++                if damage:
++                    entry["damage"] = damage
++    held_weapon = equipped(game_state, "weapon")
++    if held_weapon:
++        state_context["weapon_damage"] = weapon_damage_text(held_weapon)
+     skills = game_state.get("skills")
+     if isinstance(skills, list):
+         skill_bonuses = {
+@@ -536,7 +544,11 @@ def prepare_narration(messages, game_state, action, check, result, *,
+                  "Обещанному событию назначай срок проверки, если можешь; не обещай заведомо неизвестное прибытие. "
+                  "Не отправляй игрока снова проверять уже проверенное место без нового повода. "
+                  "Если reward_condition задано, разделяй завершение и право на оплату: сообщи, исполнено ли условие, "
+-                 "а подтверждение фактической выплаты оставь серверу. Начисление XP и монет по любому квесту показывает сервер.")
++                 "а подтверждение фактической выплаты оставь серверу. Начисление XP и монет по любому квесту показывает сервер. "
++                 "У оружия в руке поле weapon_damage, у оружия в сумке поле damage: это готовый урон. "
++                 "Если там две части через плюс (dice и enchant_dice), урон — их сумма: запроси один бросок "
++                 "этой суммы, например /roll 1d6+2+1d4, и назови стихию enchant_element. "
++                 "Не придумывай отдельную механику чара — она уже входит в урон.")
+     length_note = "" if setup_turn else "\n\n" + turn_rule + "\n\n" + LENGTH_NOTE
+     state_note = STATE_NOTE_SETUP if setup_turn else STATE_NOTE
+     # Лист состояния — последним перед действием игрока. Раньше он стоял вторым сообщением,
+diff --git a/templates/index.html b/templates/index.html
+index d527051..60624bd 100644
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -622,6 +622,26 @@ function esc(s) {
+   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ }
+ 
++const DAMAGE_ELEMENT_LABEL = {
++  physical: 'физический', fire: 'огонь', cold: 'холод', lightning: 'молния',
++  poison: 'яд', radiant: 'свет', shadow: 'тень', arcane: 'чары'
++};
++// Урон оружия одной строкой: «1d6+2 (физический) + 1d4 (огонь)». Кубик чара — отдельная часть
++// урона своей стихии; у обычного оружия второй части нет.
++function weaponDamageText(spec) {
++  if (!spec || spec.slot !== 'weapon' || !spec.dice) return '';
++  const element = spec.element || 'physical';
++  const label = code => DAMAGE_ELEMENT_LABEL[code] || code;
++  let text = String(spec.dice);
++  if (spec.enchant_dice) {
++    if (element !== 'physical') text += ` (${label(element)})`;
++    text += ` + ${spec.enchant_dice} (${label(spec.enchant_element || 'physical')})`;
++  } else {
++    text += ` (${label(element)})`;
++  }
++  return text;
++}
++
+ const CHARACTER_CUSTOM_KEY = 'rpg_character_options_v1';
+ const CHARACTER_CUSTOM_ICON = '✦';
+ const CHARACTER_CATEGORIES = [
+@@ -1852,7 +1872,9 @@ async function doSheet() {
+         const count = Number(item?.quantity);
+         // Вариант из базы оружия (редкость, зачарование) подсказывает редкость при наведении.
+         const rarity = typeof item === 'object' && item !== null && typeof item.rarity === 'string' ? item.rarity : '';
+-        return `<span class="tag"${rarity ? ` title="${esc(rarity)}"` : ''}>${esc(label)}${count > 1 ? ` ×${esc(count)}` : ''}</span>`;
++        const damage = typeof item === 'object' && item !== null ? weaponDamageText(item.mechanics) : '';
++        const hint = [rarity, damage].filter(Boolean).join(' · ');
++        return `<span class="tag"${hint ? ` title="${esc(hint)}"` : ''}>${esc(label)}${count > 1 ? ` ×${esc(count)}` : ''}</span>`;
+       }).join('')
+     : '<span class="tag empty">пусто</span>';
+   const cd = (state.conditions || []).length
+diff --git a/tests/test_alpha642_inventory_world.py b/tests/test_alpha642_inventory_world.py
+index d36826f..4137932 100644
+--- a/tests/test_alpha642_inventory_world.py
++++ b/tests/test_alpha642_inventory_world.py
+@@ -250,14 +250,17 @@ class WeaponBaseTest(unittest.TestCase):
+         variant = arsenal.make_variant('топор', rarity='редкий', enchantment='огня')
+         self.assertEqual(variant['name'], 'Топор огня +2')
+         self.assertEqual(variant['mechanics'], {'slot': 'weapon', 'dice': '1d6+2',
+-                                                'element': 'fire', 'stat': 'str'})
++                                                'element': 'physical', 'stat': 'str',
++                                                'enchant_dice': '1d4', 'enchant_element': 'fire'})
+         self.assertGreater(variant['price'], arsenal.WEAPON_BASE['топор']['price'])
+ 
+     def test_bow_variant_keeps_ammo(self):
+         variant = arsenal.make_variant('длинный лук', rarity='очень редкий', enchantment='молний')
+         self.assertEqual(variant['mechanics']['ammo'], 'arrow')
+         self.assertEqual(variant['mechanics']['stat'], 'dex')
+-        self.assertEqual(variant['mechanics']['element'], 'lightning')
++        self.assertEqual(variant['mechanics']['element'], 'physical')
++        self.assertEqual(variant['mechanics']['enchant_dice'], '1d4')
++        self.assertEqual(variant['mechanics']['enchant_element'], 'lightning')
+         self.assertEqual(variant['mechanics']['dice'], '1d8+3')
+ 
+     def test_plain_rarity_forbids_enchantment(self):
+@@ -284,8 +287,9 @@ class WeaponBaseTest(unittest.TestCase):
+ 
+     def test_prose_variant_keeps_ammo_and_stat(self):
+         self.assertEqual(equipment.weapon_spec('Длинный лук молний +3'),
+-                         {'slot': 'weapon', 'dice': '1d8+3', 'element': 'lightning',
+-                          'stat': 'dex', 'ammo': 'arrow'})
++                         {'slot': 'weapon', 'dice': '1d8+3', 'element': 'physical',
++                          'stat': 'dex', 'ammo': 'arrow',
++                          'enchant_dice': '1d4', 'enchant_element': 'lightning'})
+ 
+     def test_unknown_variant_name_is_not_a_weapon(self):
+         self.assertIsNone(equipment.weapon_spec('Топор-разрушитель'))
+@@ -298,7 +302,8 @@ class WeaponBaseTest(unittest.TestCase):
+         state, reply = turns._engine_command(state, f"/equip {variant['name']}", None)
+         self.assertIn('Экипировано', reply)
+         spec = equipment.equipped(state, 'weapon')
+-        self.assertEqual((spec['dice'], spec['element']), ('1d8+2', 'cold'))
++        self.assertEqual((spec['dice'], spec['element']), ('1d8+2', 'physical'))
++        self.assertEqual((spec['enchant_dice'], spec['enchant_element']), ('1d4', 'cold'))
+         self.assertEqual(equipment.item_spec(state, state['inventory'][0])['dice'], '1d8+2')
+ 
+ 
+diff --git a/tests/test_alpha642_variants_shop.py b/tests/test_alpha642_variants_shop.py
+index 6cf9f99..7fcd9dc 100644
+--- a/tests/test_alpha642_variants_shop.py
++++ b/tests/test_alpha642_variants_shop.py
+@@ -67,7 +67,9 @@ class BlueprintVariantTest(unittest.TestCase):
+         self.assertEqual((recipe['base'], recipe['rarity'], recipe['enchantment']),
+                          ('топор', 'редкий', 'огня'))
+         self.assertEqual(recipe['mechanics']['dice'], '1d6+2')
+-        self.assertEqual(recipe['mechanics']['element'], 'fire')
++        self.assertEqual(recipe['mechanics']['element'], 'physical')
++        self.assertEqual((recipe['mechanics']['enchant_dice'], recipe['mechanics']['enchant_element']),
++                         ('1d4', 'fire'))
+ 
+     def test_base_is_inferred_from_the_name(self):
+         state = self.record(rarity='редкий', enchantment='огня')
+diff --git a/tests/test_alpha648_enchant_dice.py b/tests/test_alpha648_enchant_dice.py
+new file mode 100644
+index 0000000..1edc18e
+--- /dev/null
++++ b/tests/test_alpha648_enchant_dice.py
+@@ -0,0 +1,214 @@
++"""Alpha 6.4.8: чары оружия добавляют к основному кубику свой кубик урона.
++
++«Топор огня +2» — это 1d6+2 физическим плюс отдельный 1d4 огнём. Кубик чара
++живёт в mechanics (enchant_dice/enchant_element), а не в прозе игрока:
++его видят мастер, обычный бой и выстрел из лука.
++"""
++import importlib
++import os
++import sys
++import unittest
++from copy import deepcopy
++from unittest.mock import patch
++
++import campaign
++from engine import arsenal, equipment
++from engine.combat import narrated_ranged_check, narrated_weapon, strike
++from engine.constructor import apply_blueprints, recipes
++from engine.state import DEFAULT_STATE
++from engine.turns import prepare_narration
++
++STATE_NOTE_PREFIX = "["  # лист состояния начинается с маркера
++
++
++def app_roll_dice():
++    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++                                 "OPENAI_BASE_URL": "http://invalid.invalid"}):
++        module = sys.modules.get("app") or importlib.import_module("app")
++    return module.roll_dice
++
++
++class EnchantDiceBaseTest(unittest.TestCase):
++    def test_every_enchantment_has_its_own_die(self):
++        for name, charm in arsenal.ENCHANTMENTS.items():
++            with self.subTest(charm=name):
++                self.assertEqual(charm['dice'], '1d4')
++                self.assertIn(charm['element'], equipment.ELEMENTS)
++                self.assertNotEqual(charm['element'], 'physical')
++
++    def test_fire_axe_adds_fire_die(self):
++        variant = arsenal.make_variant('топор', rarity='редкий', enchantment='огня')
++        self.assertEqual(variant['mechanics']['dice'], '1d6+2')
++        self.assertEqual(variant['mechanics']['element'], 'physical')
++        self.assertEqual(variant['mechanics']['enchant_dice'], '1d4')
++        self.assertEqual(variant['mechanics']['enchant_element'], 'fire')
++        self.assertIn('1d6+2', variant['description'])
++        self.assertIn('1d4', variant['description'])
++        self.assertIn('огонь', variant['description'])
++
++    def test_plain_weapon_has_no_enchant_die(self):
++        variant = arsenal.make_variant('топор')
++        self.assertNotIn('enchant_dice', variant['mechanics'])
++        self.assertNotIn('enchant_element', variant['mechanics'])
++
++    def test_variant_name_restores_the_enchant_die(self):
++        variant = arsenal.make_variant('топор', rarity='редкий', enchantment='огня')
++        self.assertEqual(equipment.weapon_spec(variant['name']), variant['mechanics'])
++        self.assertEqual(equipment.item_spec({}, variant['name']), variant['mechanics'])
++
++    def test_legacy_save_with_element_only_gets_the_enchant_die(self):
++        # Старое сохранение: стихия в mechanics, отдельного кубика ещё нет.
++        legacy = {'name': 'Топор огня +2', 'quantity': 1,
++                  'mechanics': {'slot': 'weapon', 'dice': '1d6+2', 'element': 'fire', 'stat': 'str'}}
++        spec = equipment.item_spec({'world_entities': [], 'inventory': [legacy]}, legacy)
++        self.assertEqual(spec['element'], 'physical')
++        self.assertEqual((spec['enchant_dice'], spec['enchant_element']), ('1d4', 'fire'))
++
++    def test_equipment_spec_validates_enchant_die(self):
++        good = {'slot': 'weapon', 'dice': '1d6+2', 'element': 'physical', 'stat': 'str',
++                'enchant_dice': '1d4', 'enchant_element': 'fire'}
++        self.assertEqual(equipment.equipment_spec(good), good)
++        broken = [
++            {**good, 'enchant_dice': 'много'},
++            {**good, 'enchant_dice': '9d20'},
++            {**good, 'enchant_element': 'physical'},
++            {**good, 'enchant_element': 'кислота'},
++            {k: v for k, v in good.items() if k != 'enchant_element'},
++        ]
++        for bad in broken:
++            with self.subTest(bad=bad):
++                self.assertIsNone(equipment.equipment_spec(bad))
++
++    def test_constructor_keeps_the_enchant_die(self):
++        story = 'Мастер выковывает «Топор огня +2» и записывает проект: редкость редкая, зачарование огня.'
++        state = {'level': 3}
++        apply_blueprints(state, [{'kind': 'item', 'name': 'Топор огня +2', 'description': 'Пламенный топор.',
++                                  'mechanics': {'base': 'топор', 'rarity': 'редкий', 'enchantment': 'огня'},
++                                  'evidence': story}], story)
++        recipe, = recipes(state)
++        self.assertEqual(recipe['mechanics']['dice'], '1d6+2')
++        self.assertEqual((recipe['mechanics']['enchant_dice'], recipe['mechanics']['enchant_element']),
++                         ('1d4', 'fire'))
++
++    def test_damage_text_shows_both_parts(self):
++        spec = equipment.weapon_spec('Топор огня +2')
++        self.assertEqual(equipment.weapon_damage_text(spec), '1d6+2 + 1d4 (огонь)')
++        self.assertEqual(equipment.weapon_damage_text(equipment.weapon_spec('топор')), '1d6 (физический)')
++        self.assertEqual(equipment.weapon_damage_text({'slot': 'armor', 'defense': 12}), '')
++
++
++class EnchantDiceCombatTest(unittest.TestCase):
++    def hero(self, weapon):
++        state = deepcopy(DEFAULT_STATE)
++        state.update(name='Мира', race='Человек', class_='Воин', hp=30, max_hp=30,
++                     stats={'str': 10, 'dex': 10, 'con': 10, 'int': 10, 'wis': 10, 'cha': 10},
++                     scene={'location': 'Амбар'}, weapon_in_hand=weapon['name'],
++                     weapon_equipped_id=weapon['id'], inventory=[{**weapon, 'quantity': 1}],
++                     world_entities=[{'id': 'g', 'name': 'Гоблин', 'kind': 'creature', 'location': 'Амбар',
++                                      'hp': 30, 'max_hp': 30, 'threat': 'normal',
++                                      'status': 'враждебен'}])
++        state.pop('class_', None)
++        state['class'] = 'Воин'
++        return state
++
++    def test_strike_adds_enchant_die_to_weapon_die(self):
++        ability = {'name': 'Атака: топор огня', 'dice': '1d6+2', 'element': 'physical',
++                   'enchant_dice': '1d4', 'enchant_element': 'fire'}
++        defender = {'name': 'Гоблин', 'hp': 20, 'max_hp': 20}
++        # d20=15 (попадание), 1d6=4, 1d4=3 → 4+2 + 3 = 9.
++        rolls = iter([15, 4, 3])
++        log = strike({'name': 'Мира'}, defender, ability, 5, 12, {}, lambda *_: next(rolls))
++        self.assertIn('Урон: 6 + 3 (огонь)', log)
++        self.assertEqual(defender['hp'], 11)
++
++    def test_resistance_applies_to_enchant_die_separately(self):
++        ability = {'name': 'Атака: топор огня', 'dice': '1d6+2', 'element': 'physical',
++                   'enchant_dice': '1d4', 'enchant_element': 'fire'}
++        defender = {'name': 'Гоблин', 'hp': 20, 'max_hp': 20}
++        rolls = iter([15, 4, 3])
++        log = strike({'name': 'Мира'}, defender, ability, 5, 12, {'fire': 'resistant'},
++                     lambda *_: next(rolls))
++        # 6 физическим + 3 огнём / 2 = 1 → 7.
++        self.assertIn('Урон: 6 + 1 (огонь)', log)
++        self.assertEqual(defender['hp'], 13)
++
++    def test_combat_turn_uses_enchant_die(self):
++        weapon = arsenal.make_variant('топор', rarity='редкий', enchantment='огня')
++        state = self.hero(weapon)
++        state['combat'] = {'target_id': 'g', 'location': 'Амбар', 'round': 1,
++                           'enemy_ids': ['g'], 'initiative': [None, 'g'], 'enemy_cooldowns': {}}
++        # Атака героя: d20=20, 1d6=3, 1d4=4. Гоблин: d20=1, промах.
++        rolls = iter([20, 3, 4, 1])
++        from engine.combat import combat_turn
++        updated, log = combat_turn(state, '/attack', 'g', lambda *_: next(rolls))
++        self.assertIn('Урон: 5 + 4 (огонь)', log)
++        self.assertEqual(updated['world_entities'][0]['hp'], 21)
++
++    def test_ranged_check_carries_enchant_die(self):
++        state = {'scene': {'location': 'Двор'}, 'stats': {'dex': 16},
++                 'inventory': ['Длинный лук молний +3'],
++                 'world_entities': [{'id': 'g', 'kind': 'creature', 'name': 'Гоблин',
++                                     'location': 'Двор', 'threat': 'minor', 'hp': 8, 'max_hp': 8}]}
++        action = 'Стреляю в гоблина из длинного лука молний.'
++        weapon = narrated_weapon(state, action)
++        check = narrated_ranged_check(state, weapon, action,
++                                      'Гоблин на виду. Проверка: **/roll 1d20+5**.', {'target': 'Гоблин'})
++        self.assertEqual((check['ranged_dice'], check['ranged_element']), ('1d8+3', 'physical'))
++        self.assertEqual((check['ranged_enchant_dice'], check['ranged_enchant_element']),
++                         ('1d4', 'lightning'))
++
++
++class SumDiceTest(unittest.TestCase):
++    def test_formula_key_accepts_a_sum(self):
++        self.assertIsNotNone(campaign.formula_key('1d6+2+1d4'))
++        self.assertIsNotNone(campaign.formula_key('1d6+1d4'))
++        self.assertIsNone(campaign.formula_key('1d6+'))
++        self.assertEqual(campaign.formula_key('1d20+5'), (1, 20, '', 1, 5))
++
++    def test_roll_dice_sums_weapon_and_enchant(self):
++        roll = app_roll_dice()('1d6+2+1d4')
++        self.assertEqual(len(roll['rolls']), 2)
++        self.assertEqual(roll['total'], roll['rolls'][0] + roll['rolls'][1] + 2)
++        result = campaign.roll_result(None, roll)
++        self.assertEqual(result['total'], roll['total'])
++
++    def test_roll_result_rejects_wrong_sum_dice(self):
++        with self.assertRaises(ValueError):
++            campaign.roll_result(None, {'expr': '1d6+2+1d4', 'rolls': [3]})
++        with self.assertRaises(ValueError):
++            campaign.roll_result(None, {'expr': '1d6+2+1d4', 'rolls': [3, 9]})
++
++    def test_pending_check_accepts_sum_formula(self):
++        check = campaign.pending_check('Урон топора: /roll 1d6+2+1d4.', {'kind': 'damage'})
++        self.assertEqual(check['expr'], '1d6+2+1d4')
++
++    def test_master_sees_combined_damage(self):
++        weapon = arsenal.make_variant('топор', rarity='редкий', enchantment='огня')
++        state = deepcopy(DEFAULT_STATE)
++        state.update(name='Мира', race='Человек', class_='Воин', background='Солдат',
++                     hp=20, max_hp=20, scene={'location': 'Амбар'},
++                     weapon_in_hand=weapon['name'], weapon_equipped_id=weapon['id'],
++                     inventory=[{**weapon, 'quantity': 1}])
++        messages = prepare_narration(
++            [{'role': 'system', 'content': 'Ты мастер.'}, {'role': 'user', 'content': 'Смотрю топор.'}],
++            state, {'content': 'Смотрю топор.'}, None, None,
++            setup_turn=False, party={'id': 'p', 'revision': 1}, inline_state_enabled=True)[0]
++        sheet = [m for m in messages if m.get('role') == 'system'
++                 and isinstance(m.get('content'), str) and STATE_NOTE_PREFIX in m['content']][-1]
++        self.assertIn('1d6+2 + 1d4 (огонь)', sheet['content'])
++        self.assertIn('/roll 1d6+2+1d4', sheet['content'])
++
++
++class EnchantDiceUiTest(unittest.TestCase):
++    """Подсказка предмета в листе показывает урон обеих частей."""
++
++    def test_sheet_hint_shows_both_dice_parts(self):
++        from pathlib import Path
++        text = (Path(__file__).resolve().parent.parent / "templates" / "index.html").read_text(encoding="utf-8")
++        self.assertIn("function weaponDamageText(spec)", text)
++        self.assertIn("enchant_dice", text)
++        self.assertIn("weaponDamageText(item.mechanics)", text)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index 12b62bd..8225c2b 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -1,7 +1,7 @@
+ """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
+ 
+ С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (34 раздела,
+-от 6.4.7 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
++от 6.4.8 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+ README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
+ правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
+ это документация подпапки агента, на неё ссылается workflow.
+@@ -35,7 +35,7 @@ class ReadmeSingleFile(unittest.TestCase):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+         self.assertGreaterEqual(len(heads), 30)
+-        self.assertTrue(heads[0].startswith("Alpha 6.4.7"))
++        self.assertTrue(heads[0].startswith("Alpha 6.4.8"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):

@@ -1,0 +1,502 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.3.8"
++APP_REVISION = "world-alpha6.4.0"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/campaign.py b/campaign.py
+--- a/campaign.py
++++ b/campaign.py
+@@ -6,6 +6,7 @@
+ from uuid import uuid4
+ 
+ from engine.rejections import DUPLICATE, EVIDENCE, OVERFLOW, collect
++from engine.death import DEATH_SAVE_DC, death_save_like
+ 
+ ROLL_COMMAND = re.compile(r"/roll\s+((?:\d*)d\d+(?:k[hl]\d+)?(?:[+-]\d+)?)", re.I)
+ DICE_PARTS = re.compile(r"(\d*)d(\d+)(?:(k[hl])(\d+))?([+-]\d+)?", re.I)
+@@ -308,6 +309,11 @@
+     kept = sorted(dice, reverse=mode == "kh")[:keep_count] if mode else dice
+     result = {"expr": roll["expr"], "rolls": dice, "kept": kept, "mod": bonus, "total": sum(kept) + bonus}
+     if check:
++        if death_save_like(check) and (check.get("dc") != DEATH_SAVE_DC
++                                       or check.get("death_save") is not True):
++            # Спасбросок от смерти — всегда DC 10 и флаг сервера: даже старая карточка
++            # с другим числом в поле dc бросается против порога движка.
++            check = {**check, "dc": DEATH_SAVE_DC, "death_save": True}
+         result["check"] = check
+         effect_bonus = check.get("effect_bonus", 0)
+         if type(effect_bonus) is int and -10 <= effect_bonus <= 10 and effect_bonus:
+diff --git a/engine/death.py b/engine/death.py
+--- a/engine/death.py
++++ b/engine/death.py
+@@ -28,7 +28,8 @@
+ HARDCORE = "hardcore"
+ 
+ DEATH_SAVE_DC = 10
+-SAVE_TARGET = 3             # успехов до стабилизации и провалов до смерти — поравну
++DEATH_SAVE_TITLE = "Спасбросок от смерти"
++SAVE_TARGET = 3             # успехов до стабилизации и провалов до смерти — поровну
+ SOFT_WAKE_MINUTES = 10      # мягкий: очнулся сам через десять минут сцены
+ STABLE_WAKE_MINUTES = 60    # обычный: стабилен, очнулся через час
+ 
+@@ -296,7 +297,7 @@
+         "id": uuid4().hex,
+         "scene_id": (state.get("scene") or {}).get("id", "") if isinstance(state.get("scene"), dict) else "",
+         "kind": "save",
+-        "title": "Спасбросок от смерти",
++        "title": DEATH_SAVE_TITLE,
+         "description": (f"Герой при смерти. Бросок d20: {DEATH_SAVE_DC} и выше — успех, ниже — провал. "
+                         f"{SAVE_TARGET} успеха стабилизируют, {SAVE_TARGET} провала означают смерть."),
+         "target": state.get("name") or "Герой",
+@@ -311,6 +312,57 @@
+     }
+ 
+ 
++def death_save_like(check):
++    """Похоже ли предложение на спасбросок от смерти.
++
++    Своя карточка помечена флагом death_save — его ставит только death_save_check().
++    Заголовок ловим отдельно: им мастер (или карточка из старого сохранения) называет
++    спасбросок текстом, и такую проверку нельзя принимать за обычную.
++    """
++    if not isinstance(check, dict):
++        return False
++    if check.get("death_save") is True:
++        return True
++    title = check.get("title")
++    return isinstance(title, str) and DEATH_SAVE_TITLE.casefold() in title.casefold()
++
++
++def server_death_save(check, state):
++    """Серверная карточка спасброска, годная для текущего счёта при смерти.
++
++    Сравниваются и счётчики: после разрешённого броска они меняются, и старая карточка
++    с прежними success/failures больше не действительна.
++    """
++    if not isinstance(check, dict) or check.get("death_save") is not True:
++        return False
++    down = down_state(state) or {}
++    return (check.get("kind") == "save"
++            and check.get("title") == DEATH_SAVE_TITLE
++            and check.get("dc") == DEATH_SAVE_DC
++            and check.get("expr") == "1d20"
++            and check.get("successes") == int(down.get("successes", 0) or 0)
++            and check.get("failures") == int(down.get("failures", 0) or 0)
++            and isinstance(check.get("id"), str) and bool(check.get("id")))
++
++
++def normalize_death_check(state):
++    """Один спасбросок от смерти — серверный, с DC 10.
++
++    Пока герой при смерти, ждать броска можно только от спасброска: предложенная мастером
++    проверка (и своим флагом, и заголовком «Спасбросок от смерти») уступает место карточке
++    death_save_check(). У героя не при смерти такая карточка не живёт вовсе — мастер не
++    может назначить спасбросок от смерти ни флагом, ни заголовком.
++    """
++    down = down_state(state) or {}
++    check = state.get("pending_check")
++    if down.get("state") == DYING:
++        if not server_death_save(check, state):
++            state["pending_check"] = death_save_check(state)
++    elif death_save_like(check):
++        state["pending_check"] = None
++    return state
++
++
+ def revive(state):
+     """Воскрешение: единственный путь назад из мёртвых. Требует объявленного чуда."""
+     state.pop("down", None)
+@@ -347,7 +399,7 @@
+         return state
+ 
+     # 1. Спасбросок от смерти разрешается до всех остальных правил.
+-    if check.get("death_save") or check.get("title") == "Спасбросок от смерти":
++    if death_save_like(check):
+         rolls = (result or {}).get("rolls") or []
+         natural = rolls[0] if rolls and type(rolls[0]) is int else None
+         if natural is not None:
+diff --git a/engine/state.py b/engine/state.py
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -12,7 +12,8 @@
+ from copy import deepcopy
+ from engine.clock import advance_action
+ from engine.death import (
+-    DEATH_PROMPT, announced_revival, death_save_check, death_mode_catalog, settle_zero,
++    DEATH_PROMPT, announced_revival, death_save_like, death_mode_catalog,
++    normalize_death_check, settle_zero,
+     CHOICE_PROMPT, begin_choice, choice_catalog, death_choice_pending, down_state, is_finished,
+     normalize_death_mode, revive, status_line as death_status, sync as sync_death,
+ )
+@@ -737,6 +738,10 @@
+     restore_scene_people(entities, campaign_scene, latest, current.get("scene"),
+                          new_state.get("name") if new_character else current.get("name"))
+     proposed = new_state.pop("pending_check", None)
++    if death_save_like(proposed):
++        # Спасбросок от смерти назначает только сервер: предложенную мастером карточку
++        # (флагом или заголовком) не разбираем вовсе — normalize_death_check() поставит свою.
++        proposed = None
+     cancellation = new_state.pop("cancel_check", None)
+     cancel_check = (isinstance(cancellation, dict) and grounded(cancellation.get("evidence")))
+     resolved_check = (result.get("check") or {}) if result else {}
+@@ -1229,9 +1234,10 @@
+         if was_dead and (down_state(merged) or {}).get("state") == "dead":
+             if announced_revival(latest, merged.get("name")):
+                 revive(merged)
+-        # Спасбросок от смерти предлагает сервер, а не мастер: иначе он забудет.
+-        if (down_state(merged) or {}).get("state") == "dying" and not merged.get("pending_check"):
+-            merged["pending_check"] = death_save_check(merged)
++        # Спасбросок от смерти один и он серверный: флаг, 1d20, DC 10. Мастер не может
++        # предложить свой — ни полем pending_check, ни заголовком в прозе, — а пока герой
++        # при смерти, любая другая проверка уступает место карточке спасброска.
++        normalize_death_check(merged)
+     previous_level = max(1, int(current.get("level", 1) or 1))
+     derived_level = level_for_xp(merged["xp"])
+     merged["level"] = derived_level
+diff --git a/engine/turn_protocol.py b/engine/turn_protocol.py
+--- a/engine/turn_protocol.py
++++ b/engine/turn_protocol.py
+@@ -3,6 +3,8 @@
+ import re
+ import math
+ 
++from engine.death import DEATH_SAVE_TITLE
++
+ START = '[[STATE_DELTA]]'
+ END = '[[/STATE_DELTA]]'
+ DELIMITERS = {START: END, '⟦STATE_DELTA⟧': '⟦/STATE_DELTA⟧'}
+@@ -39,6 +41,15 @@
+ }
+ 
+ 
++def _death_save_proposal(val):
++    """Мастер не назначает спасбросок от смерти: это серверная карточка (флаг, DC 10)."""
++    if not isinstance(val, dict):
++        return False
++    title = val.get("title")
++    return val.get("death_save") is True or (
++        isinstance(title, str) and DEATH_SAVE_TITLE.casefold() in title.casefold())
++
++
+ def _classify(key, val):
+     """(ok, expected, numeric) for a field the engine understands; None for anything else.
+ 
+@@ -110,6 +121,11 @@
+         if key in SERVER_OWNED:
+             rejected.append(f"{key}: поле сервера")
+             continue
++        if key == "pending_check" and _death_save_proposal(val):
++            # Спасбросок от смерти — только серверная карточка (death_save_check):
++            # ни флагом, ни заголовком мастер её не подменяет.
++            rejected.append("pending_check: спасбросок от смерти назначает сервер")
++            continue
+         verdict = _classify(key, val)
+         if verdict is None:
+             rejected.append(f"{key}: неизвестное поле")
+diff --git a/tests/test_alpha640_death_save_server.py b/tests/test_alpha640_death_save_server.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_alpha640_death_save_server.py
+@@ -0,0 +1,295 @@
++"""Alpha 6.4.0: один спасбросок от смерти — серверный.
++
++Карточка спасброска узнаётся по флагу death_save, а не по заголовку: флаг ставит только
++death_save_check(). Мастер не может назначить свой спасбросок от смерти — ни полем
++pending_check (дельту отклонит validate_delta_report), ни заголовком в прозе, — а пока
++герой при смерти, pending_check всегда серверная карточка: флаг, 1d20, DC 10.
++
++Раньше карточка мастера проходила в том же ходу, где герой падал: она вставала с DC 12
++(серверная сложность check/save) и без флага, а серверный спасбросок не появлялся, потому
++что место уже было занято.
++"""
++import os
++import tempfile
++import unittest
++from copy import deepcopy
++from unittest.mock import patch
++
++from campaign import roll_result
++from engine.death import (DEAD, DEATH_SAVE_DC, DYING, SAVE_TARGET, STABLE, STANDARD,
++                          death_save_check, death_save_like, normalize_death_check,
++                          server_death_save)
++from engine.state import DEFAULT_STATE, apply_state
++from engine.turn_protocol import validate_delta_report
++
++HIT = "Стрела впивается в плечо, кровь проступает."
++
++
++def no_network(*args):
++    raise AssertionError("сеть в тестах не нужна")
++
++
++def hero(mode=STANDARD, hp=4, max_hp=12, minute=600):
++    state = deepcopy(DEFAULT_STATE)
++    state.update({"name": "Пук пук", "race": "человек", "class": "воин",
++                  "hp": hp, "max_hp": max_hp, "character_setup_pending": False,
++                  "death_mode": mode, "world_minute": minute,
++                  "scene": {"id": "s1", "location": "Дорога в Фандалин",
++                            "time": "День 1, 10:00", "goal": "Отбиться от засады",
++                            "participants": ["Пук пук"], "situation": "бой"},
++                  "world_entities": [], "pending_check": None})
++    return state
++
++
++def dying(successes=0, failures=0, check=True):
++    state = hero(hp=0)
++    state["down"] = {"state": DYING, "since": 600,
++                     "successes": successes, "failures": failures}
++    if check:
++        state["pending_check"] = death_save_check(state)
++    return state
++
++
++def gun():
++    return patch.dict(os.environ, {"OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++                                   "OPENAI_BASE_URL": "http://invalid.invalid",
++                                   "SAVES_DIR": tempfile.mkdtemp(prefix="alpha640-")})
++
++
++def turn(state, reply, delta=None, result=None, action="лежу на земле"):
++    return apply_state([{"role": "user", "content": action},
++                        {"role": "assistant", "content": reply}],
++                       state, None, result, inline_delta=delta or {},
++                       fetch_delta=no_network)
++
++
++def card(check):
++    """Что видит игрок в карточке: только значимые поля."""
++    check = check if isinstance(check, dict) else {}
++    return {key: check.get(key) for key in
++            ("kind", "title", "dc", "expr", "death_save", "successes", "failures")}
++
++
++class ProtocolRefusalTest(unittest.TestCase):
++    """Мастер не назначает спасбросок от смерти ни флагом, ни заголовком."""
++
++    def test_death_save_by_title_is_refused(self):
++        clean, rejected = validate_delta_report({"pending_check": {
++            "kind": "save", "title": "Спасбросок от смерти", "expr": "1d20", "dc": 15}})
++        self.assertNotIn("pending_check", clean)
++        self.assertTrue(any(reason.startswith("pending_check:") for reason in rejected), rejected)
++
++    def test_death_save_by_flag_is_refused_even_under_another_title(self):
++        clean, rejected = validate_delta_report({"pending_check": {
++            "kind": "save", "title": "Ловкость", "expr": "1d20", "dc": 10, "death_save": True}})
++        self.assertNotIn("pending_check", clean)
++        self.assertTrue(any("спасбросок от смерти" in reason for reason in rejected), rejected)
++
++    def test_refusal_is_field_level_not_whole_delta(self):
++        clean, rejected = validate_delta_report({
++            "hp_delta": -2, "pending_check": {"kind": "save", "title": "Спасбросок от смерти"}})
++        self.assertEqual(clean, {"hp_delta": -2})
++        self.assertEqual(len(rejected), 1)
++
++    def test_ordinary_check_is_not_refused(self):
++        clean, rejected = validate_delta_report({"pending_check": {
++            "kind": "check", "title": "Ловкость", "expr": "1d20+2", "dc": 12}})
++        self.assertIn("pending_check", clean)
++        self.assertEqual(rejected, [])
++
++    def test_death_save_helper_needs_flag_or_title(self):
++        self.assertTrue(death_save_like({"death_save": True}))
++        self.assertTrue(death_save_like({"title": "Спасбросок от смерти"}))
++        self.assertFalse(death_save_like({"title": "Ловкость", "kind": "save"}))
++        self.assertFalse(death_save_like(None))
++
++
++class AliveHeroTest(unittest.TestCase):
++    """У героя не при смерти карточки спасброска нет вовсе."""
++
++    def setUp(self):
++        self.env = gun()
++        self.env.start()
++
++    def tearDown(self):
++        self.env.stop()
++
++    def test_flag_proposal_does_not_create_a_card(self):
++        out = turn(hero(), "Идёшь дальше.",
++                   {"pending_check": {"kind": "save", "title": "Спасбросок от смерти",
++                                      "expr": "1d20", "dc": 10, "death_save": True}})
++        self.assertIsNone(out.get("pending_check"))
++
++    def test_prose_does_not_create_a_card(self):
++        out = turn(hero(), "Спасбросок от смерти: /roll 1d20, DC 15.")
++        self.assertIsNone(out.get("pending_check"))
++
++    def test_ordinary_check_stays_for_a_living_hero(self):
++        # Обычная проверка живого героя остаётся как была.
++        out = turn(hero(), "Проверь Ловкость, DC 12. /roll 1d20+2.",
++                   {"pending_check": {"kind": "check", "title": "Ловкость",
++                                      "expr": "1d20+2", "dc": 12}})
++        self.assertEqual(out["pending_check"].get("title"), "Ловкость")
++
++
++class DyingCardTest(unittest.TestCase):
++    """Пока герой при смерти, бросают только серверный спасбросок: флаг, 1d20, DC 10."""
++
++    def setUp(self):
++        self.env = gun()
++        self.env.start()
++
++    def tearDown(self):
++        self.env.stop()
++
++    def assertServerCard(self, check, successes=0, failures=0):
++        self.assertIsInstance(check, dict)
++        self.assertIs(check.get("death_save"), True)
++        self.assertEqual(check.get("dc"), DEATH_SAVE_DC)
++        self.assertEqual(check.get("expr"), "1d20")
++        self.assertEqual(check.get("kind"), "save")
++        self.assertEqual(check.get("title"), "Спасбросок от смерти")
++        self.assertEqual(check.get("successes"), successes)
++        self.assertEqual(check.get("failures"), failures)
++        self.assertTrue(check.get("id"))
++
++    def test_master_card_on_the_falling_turn_is_replaced(self):
++        # Герой падает в этот ход, и мастер тут же подсовывает свой спасбросок с DC 15.
++        out = turn(hero(), "Стрела впивается в плечо, кровь проступает. "
++                           "Спасбросок от смерти. /roll 1d20, DC 15.",
++                   {"hp_delta": -8, "hp_event": HIT,
++                    "pending_check": {"kind": "save", "title": "Спасбросок от смерти",
++                                      "expr": "1d20", "dc": 15}})
++        self.assertEqual(out["down"]["state"], DYING)
++        self.assertServerCard(out["pending_check"])
++
++    def test_master_prose_on_the_falling_turn_is_replaced(self):
++        out = turn(hero(), "Стрела впивается в плечо, кровь проступает. "
++                           "Спасбросок от смерти, /roll 1d20, DC 15.",
++                   {"hp_delta": -8, "hp_event": HIT})
++        self.assertEqual(out["down"]["state"], DYING)
++        self.assertServerCard(out["pending_check"])
++
++    def test_master_other_check_on_the_falling_turn_yields_to_death_save(self):
++        out = turn(hero(), "Стрела впивается в плечо, кровь проступает. "
++                           "Проверь Ловкость, DC 12. /roll 1d20+2.",
++                   {"hp_delta": -8, "hp_event": HIT,
++                    "pending_check": {"kind": "check", "title": "Ловкость",
++                                      "expr": "1d20+2", "dc": 12}})
++        self.assertEqual(out["down"]["state"], DYING)
++        self.assertServerCard(out["pending_check"])
++
++    def test_dying_hero_without_a_card_gets_the_server_one_not_the_masters(self):
++        state = dying(successes=1, failures=1, check=False)
++        out = turn(state, "Проверь Ловкость, DC 12. /roll 1d20+2.",
++                   {"pending_check": {"kind": "check", "title": "Ловкость",
++                                      "expr": "1d20+2", "dc": 12}})
++        self.assertServerCard(out["pending_check"], successes=1, failures=1)
++
++    def test_dying_hero_gets_the_server_card_from_prose_alone(self):
++        state = dying(successes=1, failures=1, check=False)
++        out = turn(state, "Проверь Ловкость, DC 12. /roll 1d20+2.")
++        self.assertServerCard(out["pending_check"], successes=1, failures=1)
++
++    def test_valid_server_card_keeps_its_id_on_a_quiet_turn(self):
++        state = dying(successes=1, failures=1)
++        known = state["pending_check"]["id"]
++        out = turn(state, "Ты лежишь на земле, кровь уходит.")
++        self.assertEqual(out["pending_check"]["id"], known)
++        self.assertServerCard(out["pending_check"], successes=1, failures=1)
++
++    def test_legacy_card_without_flag_is_replaced_by_the_server_card(self):
++        state = dying(successes=1, failures=1, check=False)
++        state["pending_check"] = {"id": "old", "kind": "save", "title": "Спасбросок от смерти",
++                                  "dc": 12, "expr": "1d20", "successes": 1, "failures": 1}
++        out = turn(state, "Ты лежишь.")
++        self.assertServerCard(out["pending_check"], successes=1, failures=1)
++        self.assertNotEqual(out["pending_check"]["id"], "old")
++
++    def test_roll_result_counts_a_legacy_card_against_dc_10(self):
++        legacy = {"id": "old", "kind": "save", "title": "Спасбросок от смерти",
++                  "dc": 15, "expr": "1d20"}
++        result = roll_result(legacy, {"expr": "1d20", "rolls": [11], "check_id": "old"})
++        self.assertTrue(result["success"])
++        self.assertEqual(result["check"]["dc"], DEATH_SAVE_DC)
++        self.assertIs(result["check"]["death_save"], True)
++
++    def test_answer_counts_against_dc_10_through_apply_state(self):
++        state = dying(successes=0, failures=0)
++        legacy = state["pending_check"]
++        legacy = {**legacy, "dc": 15}
++        legacy.pop("death_save", None)
++        state["pending_check"] = legacy
++        result = roll_result(legacy, {"expr": "1d20", "rolls": [11], "check_id": legacy["id"]})
++        out = turn(state, "Выпало 11.",
++                   result=result)
++        self.assertEqual(out["down"]["successes"], 1)
++        self.assertEqual(out["down"]["state"], DYING)
++
++    def test_resolved_save_reissues_the_card_with_new_counters(self):
++        state = dying(successes=0, failures=0)
++        check = state["pending_check"]
++        result = roll_result(check, {"expr": "1d20", "rolls": [15], "check_id": check["id"]})
++        out = turn(state, "Выпало 15.", result=result)
++        self.assertServerCard(out["pending_check"], successes=1, failures=0)
++        self.assertNotEqual(out["pending_check"]["id"], check["id"])
++
++    def test_failed_save_reissues_the_card_with_new_failures(self):
++        state = dying(successes=0, failures=0)
++        check = state["pending_check"]
++        result = roll_result(check, {"expr": "1d20", "rolls": [4], "check_id": check["id"]})
++        out = turn(state, "Выпало 4.", result=result)
++        self.assertServerCard(out["pending_check"], successes=0, failures=1)
++
++    def test_stable_hero_has_no_death_save_card(self):
++        state = dying(successes=2, failures=0)
++        check = state["pending_check"]
++        result = roll_result(check, {"expr": "1d20", "rolls": [17], "check_id": check["id"]})
++        out = turn(state, "Выпало 17.", result=result)
++        self.assertEqual(out["down"]["state"], STABLE)
++        self.assertIsNone(out.get("pending_check"))
++
++    def test_third_failure_ends_the_saves(self):
++        state = dying(successes=0, failures=2)
++        check = state["pending_check"]
++        result = roll_result(check, {"expr": "1d20", "rolls": [3], "check_id": check["id"]})
++        out = turn(state, "Выпало 3.", result=result)
++        self.assertEqual(out["down"]["state"], DEAD)
++        self.assertIsNone(out.get("pending_check"))
++
++
++class NormalizeDirectTest(unittest.TestCase):
++    """normalize_death_check — одна точка, куда смотрит apply_state."""
++
++    def test_server_check_predicate(self):
++        state = dying()
++        self.assertTrue(server_death_save(state["pending_check"], state))
++        self.assertFalse(server_death_save({**state["pending_check"], "dc": 12}, state))
++        self.assertFalse(server_death_save({**state["pending_check"], "death_save": 1}, state))
++        self.assertFalse(server_death_save({**state["pending_check"], "title": "Ловкость"}, state))
++        self.assertFalse(server_death_save(state["pending_check"], dying(successes=1)))
++
++    def test_normalize_leaves_a_valid_card(self):
++        state = dying()
++        known = state["pending_check"]["id"]
++        normalize_death_check(state)
++        self.assertEqual(state["pending_check"]["id"], known)
++
++    def test_normalize_puts_the_server_card_in_place_of_the_masters(self):
++        state = dying(check=False)
++        state["pending_check"] = {"kind": "save", "title": "Спасбросок от смерти", "dc": 3}
++        normalize_death_check(state)
++        self.assertIs(state["pending_check"]["death_save"], True)
++        self.assertEqual(state["pending_check"]["dc"], DEATH_SAVE_DC)
++
++    def test_normalize_clears_a_death_card_outside_dying(self):
++        state = hero()
++        state["pending_check"] = {"kind": "save", "title": "Спасбросок от смерти", "dc": 10}
++        normalize_death_check(state)
++        self.assertIsNone(state["pending_check"])
++
++    def test_normalize_does_not_touch_an_ordinary_check(self):
++        state = hero()
++        state["pending_check"] = {"kind": "check", "title": "Ловкость", "dc": 12}
++        normalize_death_check(state)
++        self.assertEqual(state["pending_check"]["title"], "Ловкость")

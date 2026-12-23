@@ -1,0 +1,805 @@
+diff --git a/README.txt b/README.txt
+index ca1074f..926ca62 100644
+--- a/README.txt
++++ b/README.txt
+@@ -4,11 +4,19 @@
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+ 2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4, 6.4.5, 6.4.6, 6.4.7 и 6.4.8 (APP_REVISION = "world-alpha6.4.8").
+ 2026-12-22 — выпуском 6.5.0 (APP_REVISION = "world-alpha6.5.0").
++2026-12-22 — выпуском 7.0.0 (APP_REVISION = "world-alpha7.0.0").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+ к старым и приведены дословно. Код, тесты и патчи — рядом, в полном архиве проекта;
+ манифест в архиве один — текущего выпуска, манифесты прошлых выпусков убраны (см. 6.4.5).
+ 
++Релиз 7.0.0 — сводка хода: часть хода движок считает сам. Рассказчик больше не приносит дельту
++состояния, и отдельного вызова модели за ней нет: время, урон герою и монеты движок читает из той же
++прозы, что видит игрок (engine/brief.py), и применяет обычной дельтой через тот же apply_state с теми
++же проверками улик. Числа мира собраны в один модуль engine/rules.py. Включается переменной
++ENGINE_BRIEF=1; по умолчанию выключено — старые тесты и eval меряют прежний путь. Подробности — в
++разделе Alpha 7.0.0 ниже и в alpha700-engine-brief.patch.
++
+ Релиз 6.5.0 — режимы истории: обычный, облегчённый и свободный. Режим — настройка рассказчика, а не
+ правило мира: Защита, урон, сложность проверок, цены и смерть от выбора не меняются. В обычном всё
+ по-прежнему идёт через кубик. В облегчённом кубик только за значимое и рискованное, а обычную проверку
+@@ -78,6 +86,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 7.0.0 — сводка хода: движок сам читает рассказ (время, урон, монеты); числа мира в engine/rules.py
+   Alpha 6.5.0 — режимы истории: обычный, облегчённый и свободный; /skip-check и спасбросок от смерти без броска
+   Alpha 6.4.8 — чары оружия: свой кубик урона к основному кубику, сумма бросков
+   Alpha 6.4.7 — HTTP 500 на /api/state: gunicorn был sync-воркером с таймаутом 30 с
+@@ -116,6 +125,53 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 7.0.0 — сводка хода: движок сам читает рассказ
++================================================================================
++
++Собрано 2026-12-22 (APP_REVISION = "world-alpha7.0.0"). Патч: alpha700-engine-brief.patch.
++
++Что было. Ход целиком приносила модель: в соло — отдельным вызовом
++(app._fetch_state_delta), в партии — блоком [[STATE_DELTA]] в самой реплике. Движок
++проверял написанное (улики, типы, границы), но не решал ничего сам: если модель
++писала «проходит час» и забывала elapsed, час не наступал.
++
++Что стало. Часть хода движок считает сам — engine/brief.py читает ту же прозу, что
++видит игрок, и собирает обычную дельту той же формы:
++
++  * время — «Проходит час», «Прошло десять минут», «Спустя полчаса» → elapsed с
++    дословной уликой (её всё так же сверяет campaign.advance_clock);
++  * урон герою — «ты теряешь 3 урона» → hp_delta и hp_event (damage_from_story,
++    который и раньше выручал пустую дельту);
++  * монеты — «находишь 3 золотых и 5 медяков» → абсолютные gold/silver/copper.
++
++Правило одно: в сводку попадает только сказанное прямо. «Если бы», «мог бы»,
++пересказ старого, «через час вернётся» (обещание, а не потраченное время), «в
++кошельке десять золотых» (состояние, а не доход) — не попадают. Пустая сводка —
++законный ответ: ход ничего не меняет, и второго вызова модели нет.
++
++Переключатель — ENGINE_BRIEF=1 (по умолчанию 0). При нём:
++
++  * prepare_narration получает inline_state_enabled=False: протокола [[STATE_DELTA]]
++    в промпте рассказчика нет;
++  * app.extract_state при отсутствии присланной дельты считает её сам (turn_brief) и
++    не зовёт модель — ход стоит один вызов, а не два;
++  * ответ /api/health показывает "engine_brief": true.
++
++Почему по умолчанию выключено. Старые тесты (test_alpha645_master_state.py,
++test_inline_integration.py) и eval меряют прежний путь, и переписывать их нельзя —
++они описывают, как работает протокол. Переключение — одна переменная окружения,
++без правки кода.
++
++Числа мира — engine/rules.py. DC по классу угрозы, боевой профиль, опыт за победу,
++длительности и лут жили в двух модулях (campaign и engine.combat) и могли
++разойтись. Теперь это один словарь; campaign.CREATURE_DC, campaign.CHECK_DC_BASE,
++engine.combat.PROFILES и VICTORY_XP — те же имена, но импортированные. Ни одно
++число не изменилось (это проверяет tests/test_alpha700_rules.py).
++
++Тесты: tests/test_alpha700_rules.py (свод правил), tests/test_alpha700_engine_brief.py
++(сводка, проводка, отсутствие вызова модели и протокола в промпте).
++
+ ================================================================================
+ Alpha 6.5.0 — режимы истории: обычный, облегчённый и свободный
+ ================================================================================
+diff --git a/app.py b/app.py
+index d910fb8..82dbb0d 100644
+--- a/app.py
++++ b/app.py
+@@ -28,6 +28,7 @@ from openai import OpenAI
+ 
+ from campaign import CANCEL_CHECK_COMMAND, CANCEL_CHECK_REPLY, active_check, formula_key, roll_result
+ from engine.api_budget import ApiBudget, BudgetExceeded, estimated_units
++from engine.brief import turn_brief
+ from engine.combat import adjust_damage, profile
+ from engine.death import (choice_catalog, death_mode_catalog, normalize_choice,
+                           normalize_death_mode)
+@@ -62,7 +63,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.5.0"
++APP_REVISION = "world-alpha7.0.0"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+@@ -137,6 +138,11 @@ FREQ_PENALTY = float(os.getenv("OPENAI_FREQ_PENALTY", "0.15"))
+ PRES_PENALTY = float(os.getenv("OPENAI_PRES_PENALTY", "0.0"))
+ NARRATION_MAX_TOKENS = max(256, int(os.getenv("NARRATION_MAX_TOKENS", "2300")))
+ INLINE_STATE_ENABLED = os.getenv("INLINE_STATE_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
++# 7.0.0: сводка хода. Движок сам читает рассказ и считает время, урон и монеты
++# (engine/brief.py); рассказчик дельту не приносит, отдельного вызова модели нет.
++# По умолчанию выключено: старые тесты и eval меряют прежний путь, и включать
++# его надо осознанно, одной переменной.
++ENGINE_BRIEF = os.getenv("ENGINE_BRIEF", "0").strip().lower() in {"1", "true", "yes"}
+ INLINE_STATE_EXTRA_TOKENS = max(256, int(os.getenv("INLINE_STATE_EXTRA_TOKENS", "700")))
+ # Создание героя длиннее: блок листа плюс открывающая сцена. 2200, потому что
+ # обрыв на середине листа стоит целого хода.
+@@ -847,6 +853,14 @@ def extract_state(messages, current_state, turn_id=None, result=None, *, inline_
+     captured = {}
+     refusals = Rejections()
+     refusals.extend(rejected)
++    if inline_delta is None and ENGINE_BRIEF and not current_state.get("character_setup_pending"):
++        # 7.0.0: рассказчик больше не приносит дельту. Что видно из его же прозы —
++        # время, урон герою, монеты — считает движок (engine/brief.py), и дальше идёт
++        # тот же apply_state с теми же проверками улик. Пустая сводка — не ошибка:
++        # ход просто ничего не меняет, и второго вызова модели тоже нет.
++        reply_text = messages[-1].get("content", "") if messages else ""
++        action_text = messages[-2].get("content", "") if len(messages) > 1 else ""
++        inline_delta = turn_brief(current_state, action_text, reply_text, result=result)
+ 
+     def _capturing_fetch(state_turn_id, state_messages, is_setup):
+         delta = _fetch_state_delta(state_turn_id, state_messages, is_setup)
+@@ -1004,6 +1018,7 @@ def api_health():
+         },
+         "narration_max_tokens": NARRATION_MAX_TOKENS,
+         "inline_state_enabled": INLINE_STATE_ENABLED,
++        "engine_brief": ENGINE_BRIEF,
+         "inline_state_extra_tokens": INLINE_STATE_EXTRA_TOKENS,
+         "presence_limit": PRESENCE_LIMIT,
+         "access_required": bool(ACCESS_CODES),
+@@ -1405,7 +1420,7 @@ def api_chat():
+     try:
+         messages, inline_enabled = prepare_narration(
+             messages, game_state, action, check, result, setup_turn=setup_turn,
+-            party=party, inline_state_enabled=INLINE_STATE_ENABLED,
++            party=party, inline_state_enabled=INLINE_STATE_ENABLED and not ENGINE_BRIEF,
+         )
+     except UnsignedRoll as exc:
+         return jsonify({"error": str(exc)}), 409
+@@ -1457,7 +1472,7 @@ def _commit_party_turn(data):
+     revision = _revision(data)
+     saved = commit_party_turn(
+         PARTIES, owner, party_id, revision, request_id,
+-        inline_state_enabled=INLINE_STATE_ENABLED, extract_state=extract_state,
++        inline_state_enabled=INLINE_STATE_ENABLED and not ENGINE_BRIEF, extract_state=extract_state,
+         schedule_summary=_schedule_summary, logger=app.logger,
+     )
+     return _snapshot_response(saved)
+diff --git a/campaign.py b/campaign.py
+index f4cba61..6fcf77c 100644
+--- a/campaign.py
++++ b/campaign.py
+@@ -7,6 +7,10 @@ from uuid import uuid4
+ 
+ from engine.rejections import DUPLICATE, EVIDENCE, OVERFLOW, collect
+ from engine.death import DEATH_SAVE_DC, death_save_like
++from engine.rules import (
++    CHECK_DC as CREATURE_DC, CHECK_DC_BASE, CHECK_DC_DEFAULT as CREATURE_DC_DEFAULT,
++    CHECK_DC_LIMIT, DC_MODIFIER_LIMIT,
++)
+ 
+ ROLL_COMMAND = re.compile(r"/roll\s+((?:\d*)d\d+(?:k[hl]\d+)?(?:[+-](?:\d*d\d+(?:k[hl]\d+)?|\d+))*)", re.I)
+ DICE_PARTS = re.compile(r"(\d*)d(\d+)(?:(k[hl])(\d+))?([+-]\d+)?", re.I)
+@@ -135,17 +139,14 @@ SPECIAL_ABILITIES = ("Второе дыхание", "Дыхание дракон
+ # Сложность проверки/спасброска назначает движок: число в прозе мастера — подсказка, а не
+ # механика. База — «средняя» по шкале правил; сцена двигает её полем dc_modifier
+ # (структурная дельта состояния), а не текстом ответа.
+-CHECK_DC_BASE = 12
+-DC_MODIFIER_LIMIT = 10
+-CHECK_DC_LIMIT = (5, 30)
++# С 7.0.0 сами числа живут в engine/rules.py: их читают и этот модуль, и engine/brief.py.
+ # Класс сложности особи: голый гоблин — 8, обычный человек — 10, тролль — 16–18.
+ # Ступень угрозы (relative power в мире) и есть уровень существа; по ней класс
+ # считается один раз и запоминается в combat_profile, чтобы один и тот же враг
+ # не менял DC от хода к ходу и одинаковые враги получали одинаковое число.
+ # civilian — мирный житель: сложность проверок против него как у обычного человека (10),
+ # как и было, пока у мирного NPC не было класса угрозы.
+-CREATURE_DC = {"civilian": 10, "minor": 8, "normal": 10, "dangerous": 13, "elite": 16, "legendary": 18}
+-CREATURE_DC_DEFAULT = 10
++# (сам словарь CREATURE_DC и CREATURE_DC_DEFAULT приходят из engine.rules)
+ 
+ 
+ def creature_difficulty(entity):
+diff --git a/engine/combat.py b/engine/combat.py
+index ea11208..429b136 100644
+--- a/engine/combat.py
++++ b/engine/combat.py
+@@ -9,17 +9,11 @@ from engine.clock import advance_action
+ from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, shield_bonus, WEAPONS
+ from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, migrate_legacy_peaceful, records, text, is_present, life_state
+ from engine.crime import record_civilian_kill
++from engine.rules import THREAT_PROFILE as PROFILES, VICTORY_XP
+ 
+ ELEMENTS = {"physical", "fire", "cold", "lightning", "thunder", "poison", "arcane", "radiant", "shadow"}
+ STYLE = {"balanced", "aggressive", "defensive", "caster"}
+-PROFILES = {
+-    "civilian": (10, 1, "1d4", 0),
+-    "minor": (10, 2, "1d4", 4),
+-    "normal": (12, 3, "1d6+1", 8),
+-    "dangerous": (14, 5, "1d8+2", 12),
+-    "elite": (16, 7, "2d6+3", 18),
+-    "legendary": (18, 9, "2d8+4", 24),
+-}
++# PROFILES и VICTORY_XP живут в engine/rules.py с 7.0.0: их читает и сводка хода.
+ ELEMENT_LABEL = {"physical": "физический", "fire": "огонь", "cold": "холод",
+                  "lightning": "молния", "thunder": "гром", "poison": "яд", "arcane": "магия",
+                  "radiant": "свет", "shadow": "тьма"}
+@@ -30,9 +24,6 @@ BUILTIN_ABILITIES = {
+     "волшебная стрела": {"dice": "1d4+1", "element": "arcane", "cost": 2,
+                          "cooldown": 0, "hits": 3, "automatic": True},
+ }
+-VICTORY_XP = {"civilian": 5, "minor": 25, "normal": 50, "dangerous": 100, "elite": 200, "legendary": 400}
+-
+-
+ def bounded_int(value, low, high, default):
+     return value if type(value) is int and low <= value <= high else default
+ 
+diff --git a/tests/README.md b/tests/README.md
+index b4aefb8..2b3294a 100644
+--- a/tests/README.md
++++ b/tests/README.md
+@@ -113,6 +113,11 @@
+ 
+ ## Как устроены отдельные файлы
+ 
++  * `test_alpha700_engine_brief.py` — новый в 7.0.0: сводка хода (engine/brief.py) —
++    время, урон герою и монеты из прозы; флаг ENGINE_BRIEF снимает протокол дельты и
++    второй вызов модели;
++  * `test_alpha700_rules.py` — новый в 7.0.0: числа мира в engine/rules.py, копии в
++    campaign и engine.combat — те же объекты, ни одно число не сдвинулось;
+   * `test_alpha647_gunicorn_timeout.py` — новый в 6.4.7: настройки gunicorn из
+     gunicorn.conf.py (gthread, threads 8, timeout 780, порт из PORT), согласие Procfile и
+     railway.json и живой прогон: запрос на 2 с под таймаутом 1 с отвечает 200 у gthread
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index 73e715d..d21e035 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -35,7 +35,7 @@ class ReadmeSingleFile(unittest.TestCase):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+         self.assertGreaterEqual(len(heads), 30)
+-        self.assertTrue(heads[0].startswith("Alpha 6.5.0"))
++        self.assertTrue(heads[0].startswith("Alpha 7.0.0"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):
+diff --git a/engine/rules.py b/engine/rules.py
+new file mode 100644
+index 0000000..78abfac
+--- /dev/null
++++ b/engine/rules.py
+@@ -0,0 +1,103 @@
++"""Свод правил мира: числа в одном месте.
++
++Зачем. До 7.0.0 одни и те же числа лежали в двух модулях: сложность проверки
++против существа — в campaign.CREATURE_DC, его боевой профиль и опыт за победу —
++в engine.combat.PROFILES и VICTORY_XP. Пока числа приносила модель, расхождение
++между копиями было не видно: она приносила свои. С 7.0.0 часть хода считает
++движок (engine/brief.py) — время, урон, лут и проверку, — и ему нужен один
++список, по которому можно сверить и DC, и кость урона, и длительность.
++
++Модуль ничего не импортирует: его читают campaign.py, engine/combat.py и
++engine/brief.py, поэтому цикла здесь быть не может.
++"""
++
++THREATS = ("civilian", "minor", "normal", "dangerous", "elite", "legendary")
++
++# Сложность проверки против существа этого класса. Тот же словарь, что
++# campaign.CREATURE_DC: там он теперь просто имя этого.
++CHECK_DC = {"civilian": 10, "minor": 8, "normal": 10, "dangerous": 13, "elite": 16, "legendary": 18}
++CHECK_DC_DEFAULT = 10
++# Проверка против препятствия, а не существа: дверь, след, обрыв.
++CHECK_DC_BASE = 12
++CHECK_DC_LIMIT = (5, 30)
++DC_MODIFIER_LIMIT = 10
++
++# Боевой профиль класса угрозы: (Защита, бонус атаки, кость урона, запас маны).
++# Тот же словарь, что engine.combat.PROFILES.
++THREAT_PROFILE = {
++    "civilian": (10, 1, "1d4", 0),
++    "minor": (10, 2, "1d4", 4),
++    "normal": (12, 3, "1d6+1", 8),
++    "dangerous": (14, 5, "1d8+2", 12),
++    "elite": (16, 7, "2d6+3", 18),
++    "legendary": (18, 9, "2d8+4", 24),
++}
++
++# Опыт за победу над существом класса угрозы (engine.combat.VICTORY_XP).
++VICTORY_XP = {"civilian": 5, "minor": 25, "normal": 50, "dangerous": 100, "elite": 200, "legendary": 400}
++
++# Сколько минут занимает действие, если рассказ не назвал время сам.
++# Ключи — намерения (engine/intent.py), а не команды: это нижняя граница
++# «сколько это вообще может длиться», а не расписание.
++DURATIONS = {
++    "look": 5,
++    "talk": 5,
++    "search": 10,
++    "travel": 60,
++    "rest_short": 60,
++    "rest_long": 480,
++}
++
++# Сколько монет оставляет побеждённый: (золото, серебро, медь).
++# Мирный житель не оставляет ничего: он не добыча.
++LOOT = {
++    "civilian": (0, 0, 0),
++    "minor": (0, 0, 5),
++    "normal": (0, 1, 5),
++    "dangerous": (1, 0, 0),
++    "elite": (2, 5, 0),
++    "legendary": (5, 0, 0),
++}
++
++COINS = ("gold", "silver", "copper")
++
++
++def clamp_dc(value):
++    """DC всегда в пределах, которые принимает карточка проверки."""
++    low, high = CHECK_DC_LIMIT
++    return max(low, min(high, value))
++
++
++def check_dc(threat=None, modifier=0):
++    """DC проверки: против существа — по классу, против препятствия — базовая.
++
++    Поправка сцены (dc_modifier) ограничена DC_MODIFIER_LIMIT, как и в
++    campaign.server_check_dc: иначе один ход мог бы увести сложность куда угодно.
++    """
++    base = CHECK_DC[threat] if isinstance(threat, str) and threat in CHECK_DC else CHECK_DC_BASE
++    if type(modifier) is not int:
++        modifier = 0
++    modifier = max(-DC_MODIFIER_LIMIT, min(DC_MODIFIER_LIMIT, modifier))
++    return clamp_dc(base + modifier)
++
++
++def damage_dice(threat=None):
++    """Кость урона существа этого класса; для неизвестного — как у normal."""
++    profile = THREAT_PROFILE.get(threat) if isinstance(threat, str) else None
++    return (profile or THREAT_PROFILE["normal"])[2]
++
++
++def threat_defense(threat=None):
++    """Защита существа этого класса — DC попадания по нему."""
++    profile = THREAT_PROFILE.get(threat) if isinstance(threat, str) else None
++    return (profile or THREAT_PROFILE["normal"])[0]
++
++
++def duration_minutes(kind):
++    """Сколько минут занимает действие этого вида; 0 — движок не знает."""
++    return DURATIONS.get(kind, 0) if isinstance(kind, str) else 0
++
++
++def loot_coins(threat=None):
++    """(золото, серебро, медь) с побеждённого; для неизвестного — пусто."""
++    return LOOT.get(threat, (0, 0, 0)) if isinstance(threat, str) else (0, 0, 0)
+diff --git a/engine/brief.py b/engine/brief.py
+new file mode 100644
+index 0000000..13d4eda
+--- /dev/null
++++ b/engine/brief.py
+@@ -0,0 +1,146 @@
++"""Сводка хода: движок сам читает рассказ.
++
++Alpha 7.0.0. До неё ход целиком приносила модель: отдельным вызовом (соло) или
++блоком [[STATE_DELTA]] в самой реплике (партия). Движок проверял то, что она
++написала, но не решал ничего сам.
++
++Теперь часть хода считается здесь: сколько прошло времени, сколько урона
++получил герой, сколько монет он нашёл. Читается та же проза, которую видит
++игрок, и собирается обычная дельта — той же формы, что присылала модель, чтобы
++дальше шёл тот же apply_state с теми же проверками улик. Ничего нового не
++применяется: сводка проходит через validate_delta и все правила улик.
++
++Правило одно: в сводку попадает только то, что в рассказе сказано прямо.
++«Если бы», «мог бы», пересказ старого, число в перечислении — не попадает.
++Лучше ход без времени, чем ход с выдуманным временем.
++"""
++import re
++
++from engine.effects import damage_from_story
++
++# Числительные словами: рассказ пишет «проходит десять минут», а не «10 минут».
++NUMERALS = {
++    "один": 1, "одна": 1, "одно": 1, "два": 2, "две": 2, "три": 3, "четыре": 4,
++    "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10,
++    "одиннадцать": 11, "двенадцать": 12, "пятнадцать": 15, "двадцать": 20,
++    "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
++}
++
++HALF_HOUR = re.compile(r"\bполчас\w*", re.I)
++HOUR_UNIT = re.compile(r"\bчас(?:а|ов|у|ик)?\b", re.I)
++MINUTE_UNIT = re.compile(r"\bминут\w*", re.I)
++# Слово, по которому видно, что время действительно прошло, а не обсуждается.
++TIME_TRIGGER = re.compile(
++    r"(?:проход\w*|прошл\w*|минул\w*|спустя|длит\w*|уходит|тянется|"
++    r"прожда\w*|выжида\w*|позже|потрати\w*)", re.I)
++
++COIN_WORDS = (("золот", "gold"), ("серебр", "silver"), ("медн", "copper"), ("медяк", "copper"))
++COIN_AMOUNT = re.compile(r"(?<![\w-])(\d{1,4})\s*(\w+)(?:\s+\w+)?", re.I)
++# Глагол получения: монеты прибавились, а не «в кошельке десять золотых».
++COIN_VERB = re.compile(
++    r"\b(?:наход\w*|наш[её]л\w*|нашла\w*|получ\w*|забира\w*|забра\w*|подбира\w*|"
++    r"подня\w*|отсчит\w*|прибав\w*|перепад\w*|вруча\w*|вручи\w*|да[её]т|дают|"
++    r"платят|отда\w*)\b", re.I)
++
++
++def _sentences(text):
++    """Предложения рассказа вместе с исходной подстрокой.
++
++    Улика должна быть дословной цитатой: движок потом сверяет её с репликой.
++    Поэтому здесь не пересобираю предложение, а отдаю его кусок как есть.
++    """
++    start = 0
++    for match in re.finditer(r"(?<=[.!?])\s+|\n+", text):
++        piece = text[start:match.start()].strip()
++        if piece:
++            yield piece
++        start = match.end()
++    tail = text[start:].strip()
++    if tail:
++        yield tail
++
++
++def _clean(value):
++    return re.sub(r"[*_`]", "", value)
++
++
++def _number(word):
++    word = word.casefold()
++    if word.isdigit():
++        return int(word)
++    return NUMERALS.get(word, 0)
++
++
++def duration_in(sentence):
++    """Сколько минут названо в предложении; 0 — не названо."""
++    clean = _clean(sentence)
++    if HALF_HOUR.search(clean):
++        return 30
++    for unit in (HOUR_UNIT, MINUTE_UNIT):
++        match = unit.search(clean)
++        if not match:
++            continue
++        before = re.findall(r"[A-Za-zА-Яа-яЁё]+|\d+", clean[:match.start()])
++        count = 1
++        if before:
++            candidate = _number(before[-1])
++            if candidate:
++                count = candidate
++        return count * (60 if unit is HOUR_UNIT else 1)
++    return 0
++
++
++def narration_elapsed(reply):
++    """{minutes, evidence} по прямой фразе о прошедшем времени; иначе None."""
++    if not isinstance(reply, str) or not reply:
++        return None
++    for sentence in _sentences(reply):
++        if not TIME_TRIGGER.search(_clean(sentence)):
++            continue
++        minutes = duration_in(sentence)
++        if 1 <= minutes <= 43200:
++            return {"minutes": minutes, "evidence": sentence}
++    return None
++
++
++def narration_coins(reply):
++    """Сколько монет герой получил по рассказу: {'gold': 2} и т.п."""
++    found = {}
++    if not isinstance(reply, str) or not reply:
++        return found
++    for sentence in _sentences(reply):
++        clean = _clean(sentence)
++        if not COIN_VERB.search(clean):
++            continue
++        for match in COIN_AMOUNT.finditer(clean):
++            amount, word = int(match.group(1)), match.group(2).casefold()
++            name = next((name for stem, name in COIN_WORDS if word.startswith(stem)), None)
++            if not name or not 1 <= amount <= 10000:
++                continue
++            if COIN_VERB.search(clean[:match.start()]):
++                found[name] = found.get(name, 0) + amount
++    return found
++
++
++def turn_brief(state, action, reply, *, result=None):
++    """Дельта, которую движок считает сам по рассказу.
++
++    Пустой словарь — законный ответ: в этом ходу из прозы ничего не следует.
++    `result` здесь не нужен: бросок движок применяет сам, раньше сводки, и
++    hp_delta поверх разрешённого броска не идёт (см. _apply_hp_and_death).
++    """
++    state = state if isinstance(state, dict) else {}
++    if not isinstance(reply, str) or not reply:
++        return {}
++    brief = {}
++    elapsed = narration_elapsed(reply)
++    if elapsed:
++        brief["elapsed"] = elapsed
++    damage = damage_from_story(state, action if isinstance(action, str) else "", reply)
++    if damage:
++        brief["hp_delta"] = -sum(entry["amount"] for entry in damage)
++        brief["hp_event"] = damage[0]["evidence"]
++    for name, amount in narration_coins(reply).items():
++        current = state.get(name, 0)
++        brief[name] = (current if type(current) is int else 0) + amount
++    return brief
+diff --git a/tests/test_alpha700_rules.py b/tests/test_alpha700_rules.py
+new file mode 100644
+index 0000000..c7a628d
+--- /dev/null
++++ b/tests/test_alpha700_rules.py
+@@ -0,0 +1,88 @@
++"""Alpha 7.0.0 — свод правил мира в одном месте.
++
++Числа мира лежали в двух модулях: сложность против существа — в campaign,
++боевой профиль и опыт — в engine.combat. Пока числа приносила модель, копии
++могли расходиться незаметно. Сводка хода считает часть хода сама, поэтому ей
++нужен один список, по которому можно сверить и DC, и кость урона.
++"""
++import unittest
++
++from engine import rules
++
++
++class RulesTablesTest(unittest.TestCase):
++    def test_campaign_reads_dc_from_rules(self):
++        import campaign
++        self.assertIs(campaign.CREATURE_DC, rules.CHECK_DC)
++        self.assertEqual(campaign.CHECK_DC_BASE, rules.CHECK_DC_BASE)
++        self.assertEqual(campaign.CHECK_DC_LIMIT, rules.CHECK_DC_LIMIT)
++        self.assertEqual(campaign.DC_MODIFIER_LIMIT, rules.DC_MODIFIER_LIMIT)
++
++    def test_combat_reads_profiles_and_xp_from_rules(self):
++        from engine import combat
++        self.assertIs(combat.PROFILES, rules.THREAT_PROFILE)
++        self.assertIs(combat.VICTORY_XP, rules.VICTORY_XP)
++
++    def test_values_did_not_move(self):
++        # Ни одно число не изменилось: 7.0.0 только собрала их в один модуль.
++        self.assertEqual(rules.CHECK_DC["minor"], 8)
++        self.assertEqual(rules.CHECK_DC["legendary"], 18)
++        self.assertEqual(rules.THREAT_PROFILE["normal"], (12, 3, "1d6+1", 8))
++        self.assertEqual(rules.VICTORY_XP["civilian"], 5)
++        self.assertEqual(rules.VICTORY_XP["legendary"], 400)
++
++    def test_every_threat_has_all_three_rows(self):
++        for threat in rules.THREATS:
++            self.assertIn(threat, rules.CHECK_DC)
++            self.assertIn(threat, rules.THREAT_PROFILE)
++            self.assertIn(threat, rules.VICTORY_XP)
++            self.assertIn(threat, rules.LOOT)
++
++
++class CheckDcTest(unittest.TestCase):
++    def test_dc_by_threat(self):
++        self.assertEqual(rules.check_dc("minor"), 8)
++        self.assertEqual(rules.check_dc("elite"), 16)
++
++    def test_unknown_threat_falls_back_to_obstacle_dc(self):
++        self.assertEqual(rules.check_dc(None), rules.CHECK_DC_BASE)
++        self.assertEqual(rules.check_dc("нечто"), rules.CHECK_DC_BASE)
++        self.assertEqual(rules.check_dc(7), rules.CHECK_DC_BASE)
++
++    def test_scene_modifier_is_bounded(self):
++        self.assertEqual(rules.check_dc("normal", 3), 13)
++        self.assertEqual(rules.check_dc("normal", 99), 10 + rules.DC_MODIFIER_LIMIT)
++        # поправка ограничена, а сам DC всё равно не выходит из пределов карточки
++        self.assertEqual(rules.check_dc("normal", -99), rules.CHECK_DC_LIMIT[0])
++        self.assertEqual(rules.check_dc("normal", "три"), 10)
++
++    def test_dc_stays_inside_card_limits(self):
++        low, high = rules.CHECK_DC_LIMIT
++        self.assertEqual(rules.clamp_dc(-5), low)
++        self.assertEqual(rules.clamp_dc(500), high)
++
++
++class ThreatHelpersTest(unittest.TestCase):
++    def test_damage_dice_by_threat(self):
++        self.assertEqual(rules.damage_dice("minor"), "1d4")
++        self.assertEqual(rules.damage_dice("elite"), "2d6+3")
++        self.assertEqual(rules.damage_dice(None), "1d6+1")
++
++    def test_defense_by_threat(self):
++        self.assertEqual(rules.threat_defense("dangerous"), 14)
++        self.assertEqual(rules.threat_defense("нет такого"), 12)
++
++    def test_duration_known_and_unknown(self):
++        self.assertEqual(rules.duration_minutes("look"), 5)
++        self.assertEqual(rules.duration_minutes("travel"), 60)
++        self.assertEqual(rules.duration_minutes("попрыгать"), 0)
++        self.assertEqual(rules.duration_minutes(None), 0)
++
++    def test_loot_coins(self):
++        self.assertEqual(rules.loot_coins("civilian"), (0, 0, 0))
++        self.assertEqual(rules.loot_coins("normal"), (0, 1, 5))
++        self.assertEqual(rules.loot_coins(None), (0, 0, 0))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_alpha700_engine_brief.py b/tests/test_alpha700_engine_brief.py
+new file mode 100644
+index 0000000..3588369
+--- /dev/null
++++ b/tests/test_alpha700_engine_brief.py
+@@ -0,0 +1,186 @@
++"""Alpha 7.0.0 — сводка хода: движок сам читает рассказ.
++
++Рассказчик больше не обязан приносить дельту. Что видно из его же прозы —
++сколько прошло времени, сколько урона получил герой, сколько монет нашёл —
++движок считает сам (engine/brief.py) и применяет тем же apply_state, что и
++раньше. Правило одно: только сказанное прямо.
++"""
++import importlib.util
++import logging
++import os
++import sys
++import tempfile
++import types
++import unittest
++from copy import deepcopy
++from pathlib import Path
++from unittest.mock import patch
++
++from engine.brief import narration_coins, narration_elapsed, turn_brief
++from engine.state import DEFAULT_STATE
++from engine.turn_protocol import validate_delta
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def hero_state(**overrides):
++    state = deepcopy(DEFAULT_STATE)
++    state.update({"name": "Руна", "race": "человек", "class": "маг",
++                  "hp": 12, "max_hp": 12, "world_minute": 480})
++    state.update(overrides)
++    return state
++
++
++class ElapsedTest(unittest.TestCase):
++    def test_hour_is_sixty_minutes(self):
++        self.assertEqual(narration_elapsed("Ты идёшь по тракту. Проходит час.")["minutes"], 60)
++
++    def test_numeral_word(self):
++        self.assertEqual(narration_elapsed("Прошло десять минут.")["minutes"], 10)
++
++    def test_half_hour(self):
++        self.assertEqual(narration_elapsed("Спустя полчаса ты у двери.")["minutes"], 30)
++
++    def test_two_hours(self):
++        self.assertEqual(narration_elapsed("Проходит два часа.")["minutes"], 120)
++
++    def test_evidence_is_a_verbatim_quote(self):
++        reply = "Ты ждёшь у ворот. Проходит час. Никто не выходит."
++        elapsed = narration_elapsed(reply)
++        self.assertIn(elapsed["evidence"], reply)
++
++    def test_small_talk_is_not_time(self):
++        self.assertIsNone(narration_elapsed("В прошлый раз ты был здесь."))
++        self.assertIsNone(narration_elapsed("Тракт пуст."))
++        self.assertIsNone(narration_elapsed(""))
++
++    def test_a_plan_is_not_time_spent(self):
++        # «Через час» — это обещание, а не прошедшее время.
++        self.assertIsNone(narration_elapsed("Через час стражник вернётся."))
++
++
++class CoinsTest(unittest.TestCase):
++    def test_two_denominations_in_one_sentence(self):
++        self.assertEqual(narration_coins("Ты находишь 3 золотых и 5 медяков в кошеле."),
++                         {"gold": 3, "copper": 5})
++
++    def test_wallet_state_is_not_income(self):
++        self.assertEqual(narration_coins("В кошельке у тебя десять золотых."), {})
++
++    def test_silver(self):
++        self.assertEqual(narration_coins("Ты забираешь 2 серебряных."), {"silver": 2})
++
++
++class TurnBriefTest(unittest.TestCase):
++    def test_damage_becomes_a_negative_hp_delta(self):
++        brief = turn_brief(hero_state(), "бью гоблина",
++                           "Гоблин бьёт тебя: ты теряешь 3 урона.")
++        self.assertEqual(brief["hp_delta"], -3)
++        self.assertIn(brief["hp_event"], "Гоблин бьёт тебя: ты теряешь 3 урона.")
++
++    def test_time_and_damage_together(self):
++        brief = turn_brief(hero_state(), "бью гоблина",
++                           "Гоблин бьёт тебя: ты теряешь 3 урона. Проходит час.")
++        self.assertEqual(brief["elapsed"]["minutes"], 60)
++        self.assertEqual(brief["hp_delta"], -3)
++
++    def test_quiet_narration_gives_an_empty_brief(self):
++        self.assertEqual(turn_brief(hero_state(), "иду", "Тракт пуст."), {})
++
++    def test_brief_survives_the_protocol_check(self):
++        # Сводка — обычная дельта: её принимает validate_delta, как дельту модели.
++        brief = turn_brief(hero_state(), "бью гоблина",
++                           "Гоблин бьёт тебя: ты теряешь 3 урона. Проходит час.")
++        self.assertIsNotNone(validate_delta(deepcopy(brief)))
++
++    def test_coins_are_absolute(self):
++        state = hero_state(gold=10)
++        brief = turn_brief(state, "обыскиваю", "Ты находишь 3 золотых.")
++        self.assertEqual(brief["gold"], 13)
++
++    def test_no_state_no_crash(self):
++        self.assertEqual(turn_brief(None, None, None), {})
++
++
++class AppWiringTest(unittest.TestCase):
++    """Флаг ENGINE_BRIEF: рассказчик не приносит дельту, второго вызова нет."""
++
++    @classmethod
++    def setUpClass(cls):
++        cls.temp = tempfile.TemporaryDirectory()
++        cls.stack = patch.dict(os.environ, {
++            "OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++            "SAVES_DIR": cls.temp.name, "INLINE_STATE_ENABLED": "1",
++            "OPENAI_BASE_URL": "http://invalid.invalid",
++        })
++        cls.stack.__enter__()
++        modules = {}
++        if importlib.util.find_spec("flask") is None:
++            fake = types.ModuleType("flask")
++            class Flask:
++                logger = logging.getLogger("rpg-test")
++                def __init__(self, *a): pass
++                def add_url_rule(self, *a, **kw): pass
++                def route(self, *a, **kw): return lambda f: f
++                def errorhandler(self, *a, **kw): return lambda f: f
++                def before_request(self, f): return f
++            fake.Flask = Flask
++            for name in ("request", "jsonify", "Response", "render_template",
++                         "stream_with_context", "current_app"):
++                setattr(fake, name, object())
++            modules["flask"] = fake
++        if importlib.util.find_spec("openai") is None:
++            fake = types.ModuleType("openai")
++            fake.OpenAI = lambda **kwargs: object()
++            modules["openai"] = fake
++        with patch.dict(sys.modules, modules):
++            spec = importlib.util.spec_from_file_location("rpg_test_app_brief", ROOT / "app.py")
++            mod = importlib.util.module_from_spec(spec)
++            sys.modules[spec.name] = mod
++            spec.loader.exec_module(mod)
++        cls.m = mod
++
++    @classmethod
++    def tearDownClass(cls):
++        cls.stack.__exit__(None, None, None)
++        cls.temp.cleanup()
++
++    def test_flag_is_off_by_default(self):
++        self.assertFalse(self.m.ENGINE_BRIEF, "сводка включается осознанно, одной переменной")
++
++    def test_brief_replaces_the_model_call(self):
++        messages = [{"role": "user", "content": "бью гоблина"},
++                    {"role": "assistant", "content": "Гоблин бьёт тебя: ты теряешь 3 урона. Проходит час."}]
++        with patch.object(self.m, "ENGINE_BRIEF", True), \
++                patch.object(self.m, "_fetch_state_delta", side_effect=AssertionError("модель позвали")):
++            updated = self.m.extract_state(messages, hero_state(), "turn-brief-1")
++        self.assertEqual(updated["hp"], 9)
++        self.assertEqual(updated["world_minute"], 540)
++
++    def test_quiet_turn_does_not_call_the_model_either(self):
++        messages = [{"role": "user", "content": "иду"},
++                    {"role": "assistant", "content": "Тракт пуст."}]
++        with patch.object(self.m, "ENGINE_BRIEF", True), \
++                patch.object(self.m, "_fetch_state_delta", side_effect=AssertionError("модель позвали")):
++            updated = self.m.extract_state(messages, hero_state(), "turn-brief-2")
++        self.assertEqual(updated["hp"], 12)
++        self.assertEqual(updated["world_minute"], 480)
++
++    def test_flag_switches_the_delta_protocol_off_in_the_prompt(self):
++        from engine.turns import prepare_narration
++        state = hero_state()
++        messages = [{"role": "system", "content": "S"}, {"role": "user", "content": "осматриваюсь"},
++                    {"role": "assistant", "content": "Ты видишь тракт."}]
++        plain, inline = prepare_narration(list(messages), state, {"content": "осматриваюсь"}, None, None,
++                                          setup_turn=False, party={"id": "p"}, inline_state_enabled=False)
++        self.assertFalse(inline)
++        self.assertNotIn("[[STATE_DELTA]]", plain[0]["content"])
++        with_protocol, inline = prepare_narration(list(messages), state, {"content": "осматриваюсь"}, None,
++                                                   None, setup_turn=False, party={"id": "p"},
++                                                   inline_state_enabled=True)
++        self.assertTrue(inline)
++        self.assertIn("[[STATE_DELTA]]", with_protocol[0]["content"])
++
++
++if __name__ == "__main__":
++    unittest.main()

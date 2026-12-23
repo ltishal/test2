@@ -1,0 +1,2047 @@
+diff --git a/.coveragerc b/.coveragerc
+new file mode 100644
+index 0000000..91a049b
+--- /dev/null
++++ b/.coveragerc
+@@ -0,0 +1,16 @@
++[run]
++branch = True
++source =
++    engine
++    app
++    campaign
++    party_store
++    journal_admin
++    token_usage
++    tools
++    eval
++
++[report]
++# Ниже 80% не опускаемся: замер на 6.4.6 — 81%. Порог — страховка от новых
++# веток без тестов, а не самоцель.
++fail_under = 80
+diff --git a/.github/workflows/tests.yml b/.github/workflows/tests.yml
+index 7ed4db6..c5cff66 100644
+--- a/.github/workflows/tests.yml
++++ b/.github/workflows/tests.yml
+@@ -37,8 +37,21 @@ jobs:
+           python -m pip install --upgrade pip
+           pip install -q -r requirements.txt pytest pyyaml
+ 
+-      - name: Тесты
+-        run: python -m pytest -q
++      - name: Тесты и покрытие
++        run: |
++          pip install -q coverage
++          python -m coverage run -m pytest -q
++          python -m coverage report
+ 
+       - name: Инварианты — сплошной аудит
+         run: python -m tools.agent.invariants --paths engine app.py campaign.py
++
++      - name: Линтер
++        run: |
++          pip install -q ruff
++          ruff check .
++
++      - name: Eval — scripted-прогон сверяется с отчётом
++        run: |
++          python -m eval.run --provider scripted --out /tmp/eval-scripted >/dev/null
++          python -c "import json; a=json.load(open('/tmp/eval-scripted.json')); b=json.load(open('eval/report-scripted.json')); assert a['summary']==b['summary'] and len(a['rows'])==len(b['rows']), 'отчёт eval устарел'; print('eval: отчёт совпадает')"
+diff --git a/.gitignore b/.gitignore
+index 7a53d4d..65bc6f4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -10,7 +10,11 @@ __pycache__/
+ venv/
+ .DS_Store
+ .idea/
+-.vscode/
+-.pytest_cache/
+-*.zip
+-
++.vscode/
++.pytest_cache/
++*.zip
++.coverage
++.coverage.*
++coverage.xml
++htmlcov/
++.ruff_cache/
+diff --git a/README.txt b/README.txt
+index 3d12499..458b9b5 100644
+--- a/README.txt
++++ b/README.txt
+@@ -2,12 +2,17 @@
+ ================================================================================
+ 
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+-2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4 и 6.4.5 (APP_REVISION = "world-alpha6.4.5").
++2026-12-20 дополнено выпусками 6.4.1, 6.4.2, 6.4.3, 6.4.4, 6.4.5 и 6.4.6 (APP_REVISION = "world-alpha6.4.6").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+ к старым и приведены дословно. Код, тесты и патчи — рядом, в полном архиве проекта;
+ манифест в архиве один — текущего выпуска, манифесты прошлых выпусков убраны (см. 6.4.5).
+ 
++Релиз 6.4.6 — без изменения поведения: apply_state разрезан на доменные шаги (было 775
++строк, стало 362), покрытие измерено и держится порогом 80% в CI, шесть мёртвых функций
++убраны, в CI добавлены линтер ruff и сверка eval-отчёта. Подробности — в разделе
++Alpha 6.4.6 ниже.
++
+ Релиз 6.4.5 — мастеру актуальное состояние: лист состояния (hp, деньги, инвентарь, бой, квесты)
+ приходит последним сообщением перед действием игрока, а не вторым после системного промпта, и не
+ растворяется в системном блоке при пересборке контекста; формулировка листа — «единственные верные».
+@@ -53,6 +58,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 6.4.6 — качество без изменения поведения: apply_state по шагам, покрытие с порогом 80%, мёртвый код, CI
+   Alpha 6.4.5 — мастеру актуальное состояние: лист последним перед действием игрока
+   Alpha 6.4.4 — варианты редкости и зачарования для доспехов и щитов: КБ доспеха, бонус щита, конструктор и проза
+   Alpha 6.4.3 — баланс мелких существ (крыса — minor, 8 HP против 14 HP у героя) и длинная партия: 40 ходов через HTTP и SQLite
+@@ -87,6 +93,103 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 6.4.6 — качество без изменения поведения: apply_state по шагам, покрытие с порогом, мёртвый код, CI
++================================================================================
++
++Собрано 2026-12-20 из рабочего дерева (APP_REVISION = "world-alpha6.4.6").
++
++Что было
++--------
++
++1. apply_state в engine/state.py — 775 строк одним куском: снимок для промпта, часы и
++   отдых, мир и бой, торговля, списки, hp и смерть, уровни, нормализация, конструктор,
++   эффекты хода — всё в одном теле функции.
++2. Покрытие тестами не измерялось: coverage не был установлен ни локально, ни в CI,
++   и было неизвестно, какие ветки не проверяются.
++3. Шесть функций не вызывались ниоткуда: death_mode_info, is_down, is_dying, finished_story
++   (engine/death.py) и base_names, catalog_text (engine/arsenal.py); в combat.py лежала
++   копия ROLL_COMMAND из campaign.
++4. В CI не было линтера и явной сверки eval-отчёта: свежесть eval/report-scripted.json
++   проверял только тест test_alpha632_eval_truncated.py.
++
++Что добавлено и изменено
++------------------------
++
++engine/state.py (apply_state 775 -> 362 строки, файл 1345 -> 1405):
++
++  * _model_state_for_extraction, _advance_clock_and_rest, _resolve_combat_and_world,
++    _apply_trade, _merge_array_fields, _apply_hp_and_death, _apply_level_progress,
++    _normalize_merged, _apply_designs, _resolve_turn_effects — именованные шаги вместо
++    одного тела; порядок вызовов и поведение прежние (1063 passed на момент рефакторинга).
++
++Покрытие:
++
++  * .coveragerc — branch = True, source (engine, app, campaign, party_store, journal_admin,
++    token_usage, tools, eval), fail_under = 80; замер 6.4.6 — 81%.
++  * .github/workflows/tests.yml — тесты идут под coverage: coverage run -m pytest -q,
++    coverage report (порог роняет сборку).
++  * tests/test_alpha646_observability.py — новый файл, 21 тест: журнал токенов (запись,
++    битая база, latency, пагинация), панель /admin/tokens (без пароля, 401, 404, 503),
++    каталоги режимов смерти и исходов, бросок без проверки, партии (создать/список/
++    удалить/заметка/режим смерти), сохранения (запись, список, переименование, удаление,
++    загрузка), CiGuardsTest (порог, шаги CI, ruff-конфиг, ruff clean).
++  * token_usage.py 56% -> 94%, app.py 61% -> 71%, всего 81% (ветви).
++
++Мёртвый код:
++
++  * engine/death.py — убраны death_mode_info, is_down, is_dying, finished_story;
++  * engine/arsenal.py — убраны base_names, catalog_text;
++  * engine/combat.py — больше не переопределяет ROLL_COMMAND, берёт из campaign;
++  * ruff --select F,E9 чист по всему дереву (ruff.toml: только F и E9, стиль не диктуем).
++
++Репозиторий:
++
++  * из индекса git убраны 24 файла engine/__pycache__/*.pyc (cpython-315), eval/__pycache__/*,
++    tests/__pycache__/*, tools/agent/__pycache__/* — попали в репозиторий ещё «Add files via
++    upload», в архиве их никогда не было, а .gitignore их и так игнорирует;
++  * .coverage убран из индекса; .gitignore дополнен .coverage, .coverage.*, coverage.xml,
++    htmlcov/, .ruff_cache/ (в 6.4.5 был *.zip и .pytest_cache/).
++
++CI:
++
++  * .github/workflows/tests.yml — шаги «Линтер» (ruff check .) и «Eval — scripted-прогон
++    сверяется с отчётом» (eval.run --provider scripted, сверка summary и числа строк с
++    eval/report-scripted.json).
++
++Индекс тестов:
++
++  * tests/README.md — что проверяет каждый из 58 файлов, где искать тесты по темам,
++    правила написания и команды запуска.
++
++Проверка: 1084 passed, 445 subtests; покрытие 81% (порог 80); eval scripted 16/16.
++
++Как поставить
++-------------
++
++Заменить содержимое репозитория целиком (сохранив свои saves/ и .env) или поверх 6.4.5:
++
++    patch -p1 < alpha646-quality.patch
++    python3 -m pytest -q
++
++После деплоя в логах Railway: `[boot] app_revision=world-alpha6.4.6`.
++
++Состав архива
++-------------
++
++Архив alpha646-full-project.zip — 146 записей (в 6.4.5 было 141), около 0,9 МБ; манифест один —
++manifest-alpha646-full-project.json (манифест 6.4.5 из дерева убран):
++
++  * добавились: ruff.toml, .coveragerc, tests/test_alpha646_observability.py, tests/README.md,
++    alpha646-quality.patch;
++  * из индекса git ушли 24 файла __pycache__/*.pyc — в архиве их не было и раньше;
++  * патчи прошлых выпусков остались на месте (на них ссылаются разделы «Как поставить»).
++
++Патч alpha646-quality.patch манифест не трогает: он несёт только код, тесты и README.
++Если ставите патчем поверх 6.4.5 — удалите manifest-alpha645-full-project.json вручную
++или возьмите полный архив.
++
++
+ ================================================================================
+ Alpha 6.4.5 — мастеру актуальное состояние: лист последним перед действием игрока
+ ================================================================================
+diff --git a/app.py b/app.py
+index 247f44d..7e1797c 100644
+--- a/app.py
++++ b/app.py
+@@ -36,7 +36,7 @@ from engine.equipment import require_ammo
+ from engine import repair
+ from engine.memory import fold as fold_memory
+ from engine.rejections import Rejections
+-from engine.turn_protocol import check_delta_types, payload_json, validate_delta
++from engine.turn_protocol import check_delta_types, payload_json
+ from engine.provider import ProviderConfigError, resolve_provider
+ from copy import deepcopy
+ 
+@@ -44,7 +44,7 @@ from engine.journal import inert_fields, journal_from_env, meaningful_changes, r
+ from journal_admin import journal_view
+ from engine.state import (
+     DEFAULT_STATE, STATE_NOTE, STATE_NOTE_SETUP, StateUnavailable, _budgeted_dialogue,
+-    apply_state, message_event_id, normalize_note,
++    apply_state, message_event_id,
+ )
+ from engine.turns import (
+     TURN_COMPLETE, NarrationOptions, UnsignedRoll, _engine_command, commit_party_turn,
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.4.5"
++APP_REVISION = "world-alpha6.4.6"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/engine/arsenal.py b/engine/arsenal.py
+index d56d28f..00230a9 100644
+--- a/engine/arsenal.py
++++ b/engine/arsenal.py
+@@ -172,11 +172,6 @@ def parse_variant(name):
+     return text, enchantment, plus
+ 
+ 
+-def base_names(kind="weapon"):
+-    """Имена базовых записей: weapon / armor / shield."""
+-    return sorted(BASES[kind])
+-
+-
+ def base_kind(base_id):
+     """Вид снаряжения для базовой записи: weapon / armor / shield или None."""
+     key = _key(base_id)
+@@ -287,11 +282,3 @@ def roll_variant(rng=None, *, rarity=None, enchantment=None, base_id=None, kind=
+     return make_variant(base_id, rarity=rarity, enchantment=enchantment)
+ 
+ 
+-def catalog_text(kind="weapon"):
+-    """Короткая строка для мастера: что есть в базе, без вариантов."""
+-    rows = BASES[kind]
+-    if kind == "weapon":
+-        return "; ".join(f"{row['name']} {row['dice']}" for row in rows.values())
+-    if kind == "armor":
+-        return "; ".join(f"{row['name']} КБ {row['defense']}" for row in rows.values())
+-    return "; ".join(f"{row['name']} +{row['bonus']} КБ" for row in rows.values())
+diff --git a/engine/combat.py b/engine/combat.py
+index 715008e..8529c55 100644
+--- a/engine/combat.py
++++ b/engine/combat.py
+@@ -6,7 +6,7 @@ import re
+ from campaign import ROLL_COMMAND, ability_key, apply_ability_event, creature_difficulty, formula_key, pending_check
+ from engine.effects import change_pool, effect_context, check_bonus, hero_incapacitated
+ from engine.clock import advance_action
+-from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, shield_bonus, WEAPONS, ARMOR
++from engine.equipment import equipped, item_spec, require_ammo, consume_ammo, shield_bonus, WEAPONS
+ from engine.world import combat_ready, default_threat, encounter_position, entity_names, hostile, key, migrate_legacy_peaceful, records, text, is_present, life_state
+ from engine.crime import record_civilian_kill
+ 
+@@ -141,7 +141,6 @@ INTO_MELEE = re.compile(r"\b(?:вплотную|в упор|в свалке|оп
+ 
+ # Формула броска в реплике: /roll 2d20kh1+5. Буквы kh/kl означают преимущество
+ # или помеху — тогда льгота за ситуацию уже оплачена самой формулой.
+-ROLL_COMMAND = re.compile(r"/roll\s+(\d{1,2}d\d{1,3}(?:kh\d+|kl\d+)?(?:[+-]\d{1,3})?)", re.I)
+ 
+ 
+ def announced_advantage(reply):
+diff --git a/engine/death.py b/engine/death.py
+index d517950..e67d1b4 100644
+--- a/engine/death.py
++++ b/engine/death.py
+@@ -153,13 +153,6 @@ def normalize_death_mode(value):
+     return MODE_ALIASES.get(mode, STANDARD)
+ 
+ 
+-def death_mode_info(value):
+-    """Карточка режима для интерфейса: код, название, описание."""
+-    mode = normalize_death_mode(value)
+-    info = DEATH_MODES[mode]
+-    return {"mode": mode, **info}
+-
+-
+ def death_mode_catalog():
+     """Полный список для выбора. Один и тот же порядок в интерфейсе и в промпте."""
+     return [{"mode": mode, **DEATH_MODES[mode]} for mode in (SOFT, STANDARD, HARDCORE)]
+@@ -179,20 +172,11 @@ def down_state(state):
+     return value
+ 
+ 
+-def is_down(state):
+-    return down_state(state) is not None
+-
+-
+ def is_dead(state):
+     value = down_state(state)
+     return bool(value and value.get("state") == DEAD)
+ 
+ 
+-def is_dying(state):
+-    value = down_state(state)
+-    return bool(value and value.get("state") == DYING)
+-
+-
+ def _minute(state):
+     value = state.get("world_minute")
+     return value if type(value) is int and value >= 0 else 0
+@@ -511,7 +495,6 @@ def status_line(state):
+     down = down_state(state)
+     if not down:
+         return ""
+-    mode = normalize_death_mode(state.get("death_mode"))
+     if down["state"] == DEAD:
+         return "погиб"
+     if down["state"] == DYING:
+@@ -715,11 +698,6 @@ def is_finished(state):
+     return isinstance(state.get("finished"), dict)
+ 
+ 
+-def finished_story(state):
+-    value = state.get("finished")
+-    return value if isinstance(value, dict) else None
+-
+-
+ def begin_choice(state):
+     """Герой погиб окончательно — предлагаем решить, что дальше.
+ 
+diff --git a/engine/effects.py b/engine/effects.py
+index 4b5e1bf..a9b6087 100644
+--- a/engine/effects.py
++++ b/engine/effects.py
+@@ -6,7 +6,7 @@ from copy import deepcopy
+ import re
+ from uuid import uuid4
+ from engine.world import records, merge_entities, key, text, KINDS, life_state
+-from engine.death import ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, entity_terminal, write_zero_state
++from engine.death import write_zero_state
+ 
+ STATS = {'str','dex','con','int','wis','cha'}
+ CONTROLS = {'sleep','paralysis','hypnosis','fear','restrained','stun','silence','other'}
+diff --git a/engine/journal.py b/engine/journal.py
+index 9f33937..f471398 100644
+--- a/engine/journal.py
++++ b/engine/journal.py
+@@ -205,7 +205,7 @@ def usable_entries(path, limit=None):
+ 
+ def read_entries(path, limit=None):
+     """Oldest first. Malformed lines are skipped: a truncated write must not poison the log."""
+-    entries, seen = [], 0
++    entries = []
+     path = Path(path)
+     if not path.exists():
+         return entries
+diff --git a/engine/state.py b/engine/state.py
+index 769e3ea..d623307 100644
+--- a/engine/state.py
++++ b/engine/state.py
+@@ -12,10 +12,10 @@ from campaign import (
+ from copy import deepcopy
+ from engine.clock import advance_action
+ from engine.death import (
+-    DEATH_PROMPT, announced_revival, death_save_like, death_mode_catalog,
++    DEATH_PROMPT, announced_revival, death_save_like,
+     normalize_death_check, settle_zero,
+-    CHOICE_PROMPT, begin_choice, choice_catalog, death_choice_pending, down_state, is_finished,
+-    normalize_death_mode, revive, status_line as death_status, sync as sync_death,
++    CHOICE_PROMPT, begin_choice, down_state,
++    normalize_death_mode, revive, sync as sync_death,
+ )
+ from engine.combat import (
+     COMBAT_PROMPT, SHOT_EVENT, announced_advantage, attack_defense, attack_target,
+@@ -568,37 +568,8 @@ class StateUnavailable(Exception):
+ 
+ STATE_HISTORY_CHARS = 1800
+ 
+-def apply_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None, fetch_delta,
+-                rejected=None):
+-    current = dict(DEFAULT_STATE)
+-    if isinstance(current_state, dict):
+-        current.update(deepcopy(current_state))
+-    # Старые сохранения: мирный NPC с классом normal из alpha ≤ 6.3.0 — в civilian.
+-    migrate_legacy_peaceful(current.get("world_entities"))
+-    if (len(messages) >= 2 and messages[-2].get("role") == "user"
+-            and messages[-2].get("content") == CANCEL_CHECK_COMMAND
+-            and messages[-1].get("content") == CANCEL_CHECK_REPLY):
+-        check = active_check(current, messages[:-2])
+-        if not check or check.get("kind") != "check":
+-            raise ValueError("Нет необязательной проверки для отмены.")
+-        return {**current, "pending_check": None, "effect_log": []}
+-    current["abilities"] = normalize_abilities(current.get("abilities"))
+-    next_upgrade_level = _next_upgrade_level(current)
+-    last_index = len(messages) - 1
+-    last_reply = messages[-1] if messages and messages[-1].get("role") == "assistant" else None
+-    last_event_id = message_event_id(last_reply, last_index) if last_reply else None
+-    if last_event_id and current.get("last_state_event_id") == last_event_id:
+-        return current
+-    latest = last_reply.get("content", "") if last_reply else ""
+-    action_turn = messages[-2] if last_reply and len(messages) >= 2 else None
+-    action = action_turn.get("content", "") if action_turn and action_turn.get("role") == "user" else ""
+-    context_messages = _budgeted_dialogue(messages[-3:-2], STATE_HISTORY_CHARS)
+-    plan = wait_plan(current, action)
+-    result_check = (result or {}).get("check") or {}
+-    restriction = control_restriction(current, action, waiting=bool(plan) or result_check.get("kind") == "save")
+-    if restriction and not current.get("character_setup_pending"):
+-        raise ValueError(restriction)
+-    context = "\n".join(f"{m['role']}: {m['content']}" for m in context_messages if m.get("content"))
++def _model_state_for_extraction(current, action, latest, result, plan, next_upgrade_level):
++    """Снимок состояния для промпта извлечения: что видит мастер, а не весь лист."""
+     model_state = {key: value for key, value in current.items()
+                    if key not in {"xp_event_ids", "quest_xp_awards", "quest_xp_paid_ids",
+                                   "last_state_event_id", "level_history", "world_entities", "active_effects", "effect_log"}}
+@@ -639,45 +610,16 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+             if isinstance(item, dict) else item
+             for item in _inventory_with_ids(model_inventory)
+         ][:40]
+-    prompt = (f"ТЕКУЩЕЕ СОСТОЯНИЕ:\n{json.dumps(model_state, ensure_ascii=False)}\n\n"
+-              f"ПРЕДЫДУЩИЙ КОНТЕКСТ (события уже учтены):\n{context}\n\n"
+-              f"ТЕКУЩЕЕ ДЕЙСТВИЕ ИГРОКА:\n{action}\n\n"
+-              f"НОВАЯ РЕПЛИКА МАСТЕРА:\n{latest}\n\nВерни JSON только с изменёнными полями.")
+-    new_character = (current.get("character_setup_pending")
+-                     or not (current.get("race") and current.get("class")))
+-    state_messages = [{"role": "system", "content": STATE_EXTRACT_PROMPT + NPC_CONTINUITY_PROMPT + WORLD_PROMPT + EFFECT_PROMPT
+-                       + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT},
+-                      {"role": "user", "content": prompt}]
+-    if inline_delta is not None and not new_character:
+-        new_state = validate_delta(inline_delta)
+-        if new_state is None:
+-            raise StateUnavailable("Некорректный встроенный блок состояния.")
+-    else:
+-        new_state = fetch_delta(turn_id, state_messages, new_character or next_upgrade_level is not None)
+-    if new_character:
+-        identity = initial_identity(latest, current)
+-        if not identity:
+-            raise StateUnavailable("В ответе мастера не удалось прочитать имя, расу, класс и предысторию.")
+-        new_state.update(identity)
+-    previous_minute = campaign_minute(current)
++    return model_state
++
++
++def _advance_clock_and_rest(new_state, current, campaign_scene, previous_minute, previous_check, resolved_previous, plan, action, latest, new_character, grounded):
++    """Часы хода и отдых: сколько прошло времени, был ли длинный отдых, сдвиг повестки. Возвращает также elapsed — он нужен карточке проверки."""
+     proposed_minute = new_state.pop("world_minute", None)
+     elapsed = new_state.pop("elapsed", None)
+     clock_end = new_state.pop("clock_end", None)
+     scheduled = new_state.pop("schedule", None)
+     resolved_events = new_state.pop("resolve_events", None)
+-    reward_outcomes = new_state.pop("reward_outcomes", None)
+-    quest_events = new_state.pop("quest_events", None)
+-    quest_inventory = deepcopy(current["inventory"]) if isinstance(current.get("inventory"), list) else []
+-    achievements = new_state.pop("achievement_events", None)
+-    campaign_scene = merge_scene(current.get("scene"), new_state.pop("scene", None))
+-    campaign_scene = dict(campaign_scene)
+-    history = messages[:max(0, last_index - 1)]
+-    previous_check = active_check(current, history)
+-    if plan and hero_incapacitated(current) and (previous_check or {}).get("kind") != "save":
+-        previous_check = None
+-    resolved_id = (result.get("check") or {}).get("id") if result else None
+-    resolved_previous = previous_check and resolved_id == previous_check.get("id")
+-    grounded = lambda evidence: grounded_event(evidence, latest)
+     minute = previous_minute
+     if minute is None:
+         minute = (proposed_minute if type(proposed_minute) is int and 0 <= proposed_minute < 1440
+@@ -709,30 +651,11 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+         close_overdue_events(new_state["agenda"], minute)
+     else:
+         new_state.pop("agenda", None)
+-    fact_updates = new_state.pop("facts", None)
+-    campaign_facts = merge_facts(current.get("facts"), [])
+-    npc_actions = new_state.pop("npc_actions", None)
+-    npc_actions = npc_actions[:8] if isinstance(npc_actions, list) else []
+-    # Some replies put NPC actions under facts. Keep the same evidence checks.
+-    for fact in fact_updates[:12] if isinstance(fact_updates, list) else []:
+-        if not isinstance(fact, dict) or fact.get("status") != "confirmed":
+-            continue
+-        fact_id = fact.get("id")
+-        if isinstance(fact_id, str) and fact_id.startswith("npc-action:"):
+-            npc_actions.append({"id": fact_id.removeprefix("npc-action:"),
+-                                "actor": fact.get("subject"), "evidence": fact.get("detail")})
+-    campaign_facts = record_npc_actions(campaign_facts, npc_actions, campaign_scene, minute, grounded,
+-                                        rejected=rejected)
+-    effect_proposals = new_state.pop("effects", None)
+-    # Never trust direct writes to engine-owned fields, including legacy extraction.
+-    for protected in ("active_effects", "effect_log", "mana", "max_mana", "hero_form",
+-                      "combat", "combat_rounds", "ability_cooldowns", "armor_equipped", "shield_equipped",
+-                      "world_second", "life_state", "weapon_equipped_id", "armor_equipped_id", "shield_equipped_id"):
+-        new_state.pop(protected, None)
+-    blueprint_proposals = new_state.pop("blueprints", None)
+-    for field in ("constructor", "casting_stat", "character_blueprints"):
+-        new_state.pop(field, None)
+-    world_patches = new_state.pop("world_entities", None)
++    return minute, rest, elapsed
++
++
++def _resolve_combat_and_world(current, new_state, campaign_scene, world_patches, latest, action, result, plan, previous_check, resolved_previous, previous_minute, minute, elapsed, last_event_id, new_character, grounded):
++    """Мир и бой: слияние сущностей, урон, следующая проверка, защита цели дальнего удара."""
+     # Урон считаем до слияния: нужно знать, кого он оставил живым, чтобы описание
+     # не могло отменить результат броска.
+     npc_outcome = npc_damage(current, result)
+@@ -857,120 +780,11 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+     if moved:
+         new_state.setdefault("position", "стоит")
+         new_state.setdefault("cover", "нет")
+-    new_state["scene"] = campaign_scene
+-    new_state["facts"] = campaign_facts
+-    ability_event = new_state.pop("ability_event", None)
+-    used_ability = (ability_event.get("name") if isinstance(ability_event, dict)
+-                    and grounded_event(ability_event.get("evidence"), latest) else "")
+-    if resolved_check.get("kind") == "damage" and resolved_check.get("ability") == "Дыхание дракона":
+-        used_ability = "Дыхание дракона"
+-    if (next_check and next_check != previous_check and next_check.get("kind") == "heal"
+-            and next_check.get("ability") == "Второе дыхание"):
+-        used_ability = "Второе дыхание"
+-        next_check["charge_spent"] = True
+-        if "воин" in str(current.get("class", "")).casefold() and not new_character:
+-            next_check["expr"] = f"1d10+{current.get('level', 1)}"
+-    elif resolved_check.get("kind") == "heal" and resolved_check.get("ability") == "Второе дыхание":
+-        used_ability = "" if resolved_check.get("charge_spent") else "Второе дыхание"
+-    if "abilities" in new_state:
+-        new_state["abilities"] = normalize_abilities(new_state["abilities"])
+-        for entry in new_state["abilities"]:
+-            data = entry.pop("mechanics", None)
+-            if isinstance(data, dict) and (mechanics := safe_ability({**data, "name": entry["name"]}, power=max(1,min(20,current.get("level",1))))):
+-                entry["mechanics"] = mechanics
+-    if not new_character:
+-        rest = rest if rest in ("short_rest", "long_rest") else ""
+-        used_ability = used_ability if isinstance(used_ability, str) else ""
+-        before_abilities = current.get("abilities") or []
+-        changed_abilities = new_state.get("abilities")
+-        if isinstance(changed_abilities, list):
+-            existing = {_item_name(entry): entry for entry in before_abilities if isinstance(entry, dict)}
+-            for entry in changed_abilities:
+-                if not isinstance(entry, dict):
+-                    continue
+-                previous = existing.get(_item_name(entry))
+-                if previous:
+-                    for field in ("uses_left", "uses_max", "recharge"):
+-                        entry.pop(field, None)
+-        abilities, spent = apply_ability_event(before_abilities, used_ability, rest)
+-        if used_ability and not spent:
+-            raise StateUnavailable(f"Умение «{used_ability}» сейчас недоступно.")
+-        current["abilities"] = abilities
+-        if rest == "long_rest" and type(current.get("max_mana")) is int:
+-            current["mana"] = current["max_mana"]
+-
+-    transfers = new_state.pop("item_transfers", None)
+-    letter_log = []
+-    letter_transfer = None
+-    if not new_character:
+-        items = _inventory_with_ids(current.get("inventory"))
+-        managed_items = active_quest_items(current.get("quests") or [])
+-        managed_ids = {item["id"] for item in items if world_key(item.get("name")) in managed_items}
++    return entities, next_check, npc_outcome, previous_location, proposed, protected_target, ranged_target, resolved_ammo, resolved_check, shot_weapon
+ 
+-        def quest_item(item):
+-            return (world_key(item.get("name") if isinstance(item, dict) else item) in managed_items
+-                    or (isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in managed_ids))
+ 
+-        for field in ("inventory", "inventory_remove"):
+-            if isinstance(new_state.get(field), list):
+-                new_state[field] = [item for item in new_state[field] if not quest_item(item)]
+-        letter_ids = {item["id"] for item in items if SEALED_LETTER.search(_item_name(item)) and not quest_item(item)}
+-        transfers = transfers if isinstance(transfers, list) else []
+-        transfers = [event for event in transfers if not quest_item(event)]
+-        proposed_letter = any(isinstance(event, dict) and isinstance(event.get("id"), str)
+-                              and event["id"] in letter_ids for event in transfers)
+-        protect_letter = letter_ids and (LETTER_HANDOFF.search(action) or proposed_letter)
+-        if protect_letter:
+-            letter_transfer = narrated_letter_transfer([item for item in items if not quest_item(item)], action, latest,
+-                                                      entities, campaign_scene.get("location"))
+-            transfers = [event for event in transfers if not isinstance(event, dict)
+-                         or not isinstance(event.get("id"), str) or event["id"] not in letter_ids]
+-            if letter_transfer:
+-                transfers.append(letter_transfer)
+-            else:
+-                letter_log.append("Отклонено: передача письма не подтверждена. Уточните получателя.")
+-            for field in ("inventory", "inventory_remove"):
+-                if isinstance(new_state.get(field), list):
+-                    new_state[field] = [item for item in new_state[field]
+-                                        if not SEALED_LETTER.search(_item_name(item))
+-                                        and not (isinstance(item, dict) and isinstance(item.get("id"), str)
+-                                                 and item["id"] in letter_ids)]
+-            if isinstance(fact_updates, list):
+-                letter_facts = {fact["id"] for fact in campaign_facts if SEALED_LETTER.search(fact.get("subject", ""))}
+-                fact_updates = [patch for patch in fact_updates if not isinstance(patch, dict) or not (
+-                    isinstance(patch.get("subject"), str) and SEALED_LETTER.search(patch["subject"])
+-                    or isinstance(patch.get("id"), str) and patch["id"].casefold() in letter_facts)]
+-    new_state["facts"] = merge_facts(new_state["facts"], fact_updates, rejected=rejected)
+-    owned_ammo = resolved_ammo or (shot_weapon or {}).get("ammo")
+-    ammo_log = []
+-    if resolved_ammo or (shot_weapon and not next_check and not ROLL_COMMAND.search(latest) and SHOT_EVENT.search(latest)
+-                         and not re.search(r"\bне\s+(?:стреляешь|выпускаешь|выстреливаешь)\b", latest, re.I)):
+-        ammo_log.append(consume_ammo(current, owned_ammo))
+-    if owned_ammo and ammo_log:
+-        # Движок уже списал патрон — правку модели выбрасываем, иначе выстрел съест два.
+-        # Если движок НЕ списывал (выстрел без готовой проверки), правка модели остаётся:
+-        # иначе проза говорит «стрела ушла», а в инвентаре всё ещё пять.
+-        for field in ("inventory", "inventory_remove"):
+-            if isinstance(new_state.get(field), list):
+-                new_state[field] = [item for item in new_state[field] if ammo_kind(item) != owned_ammo]
+-        if isinstance(transfers, list):
+-            ammo_ids = {item.get("id") for item in current.get("inventory", [])
+-                        if isinstance(item, dict) and ammo_kind(item) == owned_ammo}
+-            transfers = [item for item in transfers if ammo_kind(item) != owned_ammo
+-                         and (not isinstance(item, dict) or item.get("id") not in ammo_ids)]
+-    if transfers and not new_character:
+-        current["inventory"], transfer_facts = _transfer_items(
+-            _inventory_with_ids(current.get("inventory")), transfers, latest, letter_transfer=letter_transfer,
+-            rejected=rejected,
+-        )
+-        new_state["facts"] = merge_facts(new_state["facts"], transfer_facts)
+-        transferred_names = {_item_name(fact["subject"]) for fact in transfer_facts}
+-        transferred_ids = {fact["item_id"] for fact in transfer_facts}
+-        for field in ("inventory", "inventory_remove"):
+-            if isinstance(new_state.get(field), list):
+-                new_state[field] = [item for item in new_state[field]
+-                                    if _item_name(item) not in transferred_names
+-                                    and (not isinstance(item, dict) or item.get("id") not in transferred_ids)]
++def _apply_trade(current, new_state, campaign_scene, entities, latest, action, new_character):
++    """Торговля: витрины, размен, покупка; возвращает журнал и текст для квитанции снаряжения."""
+     trade_log = []
+     price_proposals = new_state.pop("shop_offers", None)
+     purchase = new_state.pop("purchase", None)
+@@ -1037,175 +851,49 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+                             current["shop_offers"] = [old if offer.get("offer_id") == old["offer_id"] else offer
+                                                       for offer in current["shop_offers"]]
+                 trade_log.append(f"Отклонено: {exc}")
+-    resources = new_state.pop("resource_events", {})
+-    resources = resources if isinstance(resources, dict) else {}
+-    if not new_character:
+-        inventory_evidence = resources.get("inventory")
+-        wallet_evidence = resources.get("wallet")
+-        cancelled = PURCHASE_CANCELLED.search(latest) and any(
+-            isinstance(value, str) and re.search(r"покуп|прод|па[её]к|серебрян|золот|медн|цен|плат", value, re.I)
+-            for value in (inventory_evidence, wallet_evidence))
+-        if cancelled:
+-            for field in ("inventory", "inventory_remove", *COINS):
+-                new_state.pop(field, None)
+-        else:
+-            # Поле resource_events больше не обязательно и больше не решает всё за нас.
+-            # Раньше его отсутствие стирало ЛЮБЫЕ изменения инвентаря и кошелька — вместе
+-            # с патронами, израсходованными движком, и с наградой, которую проза уже
+-            # объявила. Теперь правило читает саму реплику: новый предмет принимается,
+-            # только если он назван и передан герою, а списание — если предмет упомянут.
+-            proposed = new_state.get("inventory")
+-            if isinstance(proposed, list):
+-                owned = {_item_name(item) for item in current.get("inventory") or []}
+-                kept = [item for item in proposed
+-                        if _item_name(item) and (_item_name(item) in owned
+-                                                 or item_handoff(_item_name(item), latest, inventory_evidence))]
+-                if kept:
+-                    new_state["inventory"] = kept
+-                else:
+-                    new_state.pop("inventory", None)
+-            removals = new_state.get("inventory_remove")
+-            if isinstance(removals, list):
+-                kept = [item for item in removals
+-                        if _item_name(item) and (mentions_item(_item_name(item), latest)
+-                                                 or grounded_event(inventory_evidence, latest))]
+-                if kept:
+-                    new_state["inventory_remove"] = kept
+-                else:
+-                    new_state.pop("inventory_remove", None)
+-            for coin in COINS:
+-                if coin in new_state and not coin_change_grounded(
+-                        coin, current.get(coin, 0), new_state[coin], latest, wallet_evidence):
+-                    new_state.pop(coin, None)
+-    inventory = current.get("inventory")
+-    if isinstance(inventory, list):
+-        removals = new_state.get("inventory_remove")
+-        removals = removals if isinstance(removals, list) else []
+-        if not new_character:
+-            # Зелье, паёк, факел: проза уже израсходовала предмет — списываем,
+-            # даже если модель не прислала inventory_remove. Только когда предмет
+-            # ещё не в списке списаний, иначе одна порция съест две.
+-            for entry in consumed_items(inventory, latest, action):
+-                if not any(_item_name(row) == _item_name(entry) for row in removals if isinstance(row, dict)):
+-                    removals = [*removals, entry]
+-        installation = history[-1].get("content", "") if resolved_previous and result.get("success") and history else action
+-        pin = installed_pin(inventory, installation, latest) if not new_character else None
+-        if pin:
+-            pin_id = pin.get("id") if isinstance(pin, dict) else None
+-            removals = [item for item in removals if not isinstance(item, dict) or not (
+-                PIN.search(_item_name(item)) or pin_id and item.get("id") == pin_id)]
+-            removals.append({"name": _item_name(pin), "id": pin_id, "quantity": 1})
+-            if isinstance(new_state.get("inventory"), list):
+-                new_state["inventory"] = [item for item in new_state["inventory"] if not PIN.search(_item_name(item))]
+-        current["inventory"] = _remove_inventory_items(inventory, removals, rejected=rejected)
+-        proposed_items = new_state.get("inventory")
+-        proposed_items = proposed_items if isinstance(proposed_items, list) else []
+-        if not new_character and receives_sealed_letter(action, latest) and not any(
+-                SEALED_LETTER.search(_item_name(item))
+-                for item in [*current["inventory"], *proposed_items]):
+-            current["inventory"].extend(_inventory_with_ids(["Запечатанное письмо"]))
+-        loan = narrated_loan(action, latest) if not new_character else ""
+-        if loan and not any(_item_name(item) == _item_name(loan)
+-                            for item in [*current["inventory"], *proposed_items]):
+-            current["inventory"].extend(_inventory_with_ids([loan]))
+-    merged = dict(current)
+-    merged["pending_check"] = next_check
+-    dropped = set()
+-    for k, v in new_state.items():
+-        if v is None or k in {"inventory_remove", "level_upgrade", "level_history", "hp_delta",
+-                              "hp_event", "quests", "quest_xp_awards", "quest_xp_paid_ids",
+-                              "xp_event_ids", "last_state_event_id"}:
+-            continue
+-        # Серверные поля и незнакомые ключи не переносятся: лист — не место,
+-        # куда рассказ пишет что угодно. Раньше «bogus» оседал в состоянии,
+-        # а «down» убивал живого героя.
+-        # Разрешено то, что уже есть в листе, плюс поля протокола: иначе
+-        # отсечение мусора задевало бы настоящие поля вроде agenda.
+-        if k in SERVER_OWNED or (k not in KNOWN_FIELDS and k not in current):
+-            dropped.add(k)
+-            continue
+-        merged[k] = v
+-    if isinstance(current.get("stats"), dict) and isinstance(new_state.get("stats"), dict):
+-        merged["stats"] = {**current["stats"], **new_state["stats"]}
+-    old_quests = current.get("quests")
+-    old_quests = old_quests if isinstance(old_quests, list) else []
+-    letter_rejected = bool(letter_log)
+-    quest_changes = new_state.get("quests")
+-    if letter_rejected:
+-        # Quest progress and rewards cannot depend on a transfer the server rejected.
+-        merged["quests"] = old_quests
+-        reward_outcomes = None
+-    else:
+-        merged["quests"] = merge_quests(
+-            old_quests, quest_changes if isinstance(quest_changes, list) else [], rejected=rejected,
+-        )
+-    # Preserve arrays when the model accidentally returns empty/missing arrays.
+-    for f in ("inventory", "notes", "conditions", "relationships", "faction_clocks",
+-              "dc_modifier_reasons", "proficiencies", "skills", "abilities"):
+-        if f not in new_state:
+-            continue
+-        if f in ("conditions", "dc_modifier_reasons") and isinstance(new_state[f], list):
+-            merged[f] = new_state[f]
+-            continue
+-        old = current.get(f, [])
+-        new_items = merged.get(f, [])
+-        if not isinstance(old, list): old = []
+-        if not isinstance(new_items, list): new_items = old
+-        if not new_items and old:
+-            merged[f] = old
+-        elif old and new_items:
+-            # Keep existing entries omitted by a model response. Identity by id/name/title,
+-            # otherwise stable JSON; this conservative merge avoids accidental data loss.
+-            def ident(item):
+-                if f == "inventory" and _item_name(item):
+-                    return _item_name(item)
+-                if isinstance(item, dict):
+-                    return item.get("id") or item.get("name") or item.get("title") or json.dumps(item, sort_keys=True, ensure_ascii=False)
+-                return str(item)
+-            old_by_id = {ident(item): item for item in old}
+-            seen = {ident(item) for item in new_items}
+-            if f in ("notes", "skills", "abilities"):
+-                updated_items = []
+-                for item in new_items:
+-                    previous = old_by_id.get(ident(item))
+-                    if isinstance(item, dict) and isinstance(previous, dict):
+-                        item = {**previous, **item}
+-                    updated_items.append(item)
+-                new_items = updated_items
+-            merged[f] = list(new_items) + [item for item in old if ident(item) not in seen]
+-    if not new_character and isinstance(merged.get("inventory"), list):
+-        for name in narrated_receipts(merged["inventory"], entities, latest,
+-                                      (campaign_scene or {}).get("location")):
+-            merged["inventory"].extend(_inventory_with_ids([name]))
+-    quest_notes = []
+-    if not letter_rejected:
+-        quest_notes = apply_quest_events(merged, quest_inventory, quest_events, action, latest, result, npc_outcome,
+-                                         previous_location=previous_location, previous_quests=old_quests)
+-    if quest_notes:
+-        previous_facts = {fact["id"]: fact for fact in current.get("facts") or []
+-                          if isinstance(fact, dict) and isinstance(fact.get("id"), str)}
+-        verified_facts = []
+-        for fact in merged["facts"]:
+-            previous_fact = previous_facts.get(fact["id"])
+-            detail = fact.get("detail", "")
+-            if (fact != previous_fact and fact.get("status") == "confirmed"
+-                    and reconcile_quest_transfers(detail, merged, action) != detail):
+-                if previous_fact:
+-                    verified_facts.append(previous_fact)
+-            else:
+-                verified_facts.append(fact)
+-        merged["facts"] = verified_facts
+-    settle_rewards(
+-        merged, current, old_quests, outcomes=reward_outcomes, latest=latest,
+-        achievements=achievements, result=result, npc_outcome=npc_outcome,
+-        letter_rejected=letter_rejected, new_character=new_character, wallet_evidence=resources.get("wallet"),
+-    )
+-    if last_event_id:
+-        merged["last_state_event_id"] = last_event_id
+-    # Protect core scalar values from blank/null model output.
+-    for f in ("name", "race", "class", "background", "position"):
+-        if not merged.get(f) and current.get(f):
+-            merged[f] = current[f]
++    return trade_log, equipment_receipt_story
++
++
++def _merge_array_fields(current, new_state, merged):
++    """Слияние списковых полей: модель не должна стирать записи, которых не прислала."""
++    # Preserve arrays when the model accidentally returns empty/missing arrays.
++    for f in ("inventory", "notes", "conditions", "relationships", "faction_clocks",
++              "dc_modifier_reasons", "proficiencies", "skills", "abilities"):
++        if f not in new_state:
++            continue
++        if f in ("conditions", "dc_modifier_reasons") and isinstance(new_state[f], list):
++            merged[f] = new_state[f]
++            continue
++        old = current.get(f, [])
++        new_items = merged.get(f, [])
++        if not isinstance(old, list): old = []
++        if not isinstance(new_items, list): new_items = old
++        if not new_items and old:
++            merged[f] = old
++        elif old and new_items:
++            # Keep existing entries omitted by a model response. Identity by id/name/title,
++            # otherwise stable JSON; this conservative merge avoids accidental data loss.
++            def ident(item):
++                if f == "inventory" and _item_name(item):
++                    return _item_name(item)
++                if isinstance(item, dict):
++                    return item.get("id") or item.get("name") or item.get("title") or json.dumps(item, sort_keys=True, ensure_ascii=False)
++                return str(item)
++            old_by_id = {ident(item): item for item in old}
++            seen = {ident(item) for item in new_items}
++            if f in ("notes", "skills", "abilities"):
++                updated_items = []
++                for item in new_items:
++                    previous = old_by_id.get(ident(item))
++                    if isinstance(item, dict) and isinstance(previous, dict):
++                        item = {**previous, **item}
++                    updated_items.append(item)
++                new_items = updated_items
++            merged[f] = list(new_items) + [item for item in old if ident(item) not in seen]
++
++
++def _apply_hp_and_death(current, merged, new_state, result, rest, history, latest, new_character):
++    """Здоровье и смерть: hp из броска или улики, затем режим смерти и выбор исхода."""
+     if not new_character:
+         # A status line can describe old damage. Only apply a delta tied to the new narration.
+         before = int(current.get("hp", 0) or 0)
+@@ -1253,6 +941,10 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+         # предложить свой — ни полем pending_check, ни заголовком в прозе, — а пока герой
+         # при смерти, любая другая проверка уступает место карточке спасброска.
+         normalize_death_check(merged)
++
++
++def _apply_level_progress(current, merged, new_state, messages, next_upgrade_level):
++    """Уровень из опыта: порог, подтверждённое повышение, сколько повышений ещё не выдано."""
+     previous_level = max(1, int(current.get("level", 1) or 1))
+     derived_level = level_for_xp(merged["xp"])
+     merged["level"] = derived_level
+@@ -1263,6 +955,10 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+                        and _apply_level_upgrade(merged, new_state.get("level_upgrade"), next_upgrade_level))
+     pending = (previous_level - next_upgrade_level + 1) if next_upgrade_level is not None else 0
+     merged["level_pending"] = max(0, pending + max(0, derived_level - previous_level) - int(applied_upgrade))
++
++
++def _normalize_merged(current, merged):
++    """Нормализация листа после слияния: деньги, укрытие, строковые поля, механика предметов."""
+     for currency in ("gold", "silver", "copper"):
+         amount = merged.get(currency)
+         if type(amount) is not int:
+@@ -1283,6 +979,10 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+             if spec: item['mechanics']=spec
+             else: item.pop('mechanics',None)
+     merged["notes"] = [n for n in (normalize_note(x) for x in merged["notes"]) if n]
++
++
++def _apply_designs(merged, latest, action, blueprint_proposals, world_patches, equipment_receipt_story, inline_delta, new_character):
++    """Конструктор: проекты из прозы, заклинания и квитанции снаряжения."""
+     proposed_spells = learned_spell_from_story(latest, merged.get("name"))
+     blueprints = blueprint_proposals if isinstance(blueprint_proposals, list) else []
+     item_projects = equipment_blueprints(world_patches, merged["inventory"], equipment_receipt_story)
+@@ -1292,6 +992,11 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+     attach_item_blueprints(merged, equipment_receipt_story)
+     if inline_delta is not None and not new_character and unrecorded_weapon_receipt(merged, equipment_receipt_story):
+         raise StateUnavailable("Нужна отдельная сверка полученного оружия.")
++    return design_log
++
++
++def _resolve_turn_effects(merged, current, result, npc_outcome, ranged_target, protected_target, effect_proposals, action, latest, rest, minute, previous_minute, plan, resolved_previous, previous_check, ammo_log, letter_log, trade_log, proposed, new_character):
++    """Эффекты хода: урон/яды/горение, расход времени на действие, лог эффектов, карточка проверки."""
+     if new_character:
+         apply_character_blueprints(merged)
+         merged.pop("character_setup_pending", None)
+@@ -1333,6 +1038,361 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
+             if isinstance(stat, str) and stat in STATS and check.get("kind") in ("check", "attack", "save"):
+                 check["stat"] = stat
+                 check["effect_bonus"] = check_bonus(merged, stat)
++    return merged
++
++
++def apply_state(messages, current_state, turn_id=None, result=None, *, inline_delta=None, fetch_delta,
++                rejected=None):
++    current = dict(DEFAULT_STATE)
++    if isinstance(current_state, dict):
++        current.update(deepcopy(current_state))
++    # Старые сохранения: мирный NPC с классом normal из alpha ≤ 6.3.0 — в civilian.
++    migrate_legacy_peaceful(current.get("world_entities"))
++    if (len(messages) >= 2 and messages[-2].get("role") == "user"
++            and messages[-2].get("content") == CANCEL_CHECK_COMMAND
++            and messages[-1].get("content") == CANCEL_CHECK_REPLY):
++        check = active_check(current, messages[:-2])
++        if not check or check.get("kind") != "check":
++            raise ValueError("Нет необязательной проверки для отмены.")
++        return {**current, "pending_check": None, "effect_log": []}
++    current["abilities"] = normalize_abilities(current.get("abilities"))
++    next_upgrade_level = _next_upgrade_level(current)
++    last_index = len(messages) - 1
++    last_reply = messages[-1] if messages and messages[-1].get("role") == "assistant" else None
++    last_event_id = message_event_id(last_reply, last_index) if last_reply else None
++    if last_event_id and current.get("last_state_event_id") == last_event_id:
++        return current
++    latest = last_reply.get("content", "") if last_reply else ""
++    action_turn = messages[-2] if last_reply and len(messages) >= 2 else None
++    action = action_turn.get("content", "") if action_turn and action_turn.get("role") == "user" else ""
++    context_messages = _budgeted_dialogue(messages[-3:-2], STATE_HISTORY_CHARS)
++    plan = wait_plan(current, action)
++    result_check = (result or {}).get("check") or {}
++    restriction = control_restriction(current, action, waiting=bool(plan) or result_check.get("kind") == "save")
++    if restriction and not current.get("character_setup_pending"):
++        raise ValueError(restriction)
++    context = "\n".join(f"{m['role']}: {m['content']}" for m in context_messages if m.get("content"))
++    model_state = _model_state_for_extraction(current, action, latest, result, plan, next_upgrade_level)
++    prompt = (f"ТЕКУЩЕЕ СОСТОЯНИЕ:\n{json.dumps(model_state, ensure_ascii=False)}\n\n"
++              f"ПРЕДЫДУЩИЙ КОНТЕКСТ (события уже учтены):\n{context}\n\n"
++              f"ТЕКУЩЕЕ ДЕЙСТВИЕ ИГРОКА:\n{action}\n\n"
++              f"НОВАЯ РЕПЛИКА МАСТЕРА:\n{latest}\n\nВерни JSON только с изменёнными полями.")
++    new_character = (current.get("character_setup_pending")
++                     or not (current.get("race") and current.get("class")))
++    state_messages = [{"role": "system", "content": STATE_EXTRACT_PROMPT + NPC_CONTINUITY_PROMPT + WORLD_PROMPT + EFFECT_PROMPT
++                       + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT + TRADE_PROMPT + CONSTRUCTOR_PROMPT},
++                      {"role": "user", "content": prompt}]
++    if inline_delta is not None and not new_character:
++        new_state = validate_delta(inline_delta)
++        if new_state is None:
++            raise StateUnavailable("Некорректный встроенный блок состояния.")
++    else:
++        new_state = fetch_delta(turn_id, state_messages, new_character or next_upgrade_level is not None)
++    if new_character:
++        identity = initial_identity(latest, current)
++        if not identity:
++            raise StateUnavailable("В ответе мастера не удалось прочитать имя, расу, класс и предысторию.")
++        new_state.update(identity)
++    previous_minute = campaign_minute(current)
++    reward_outcomes = new_state.pop("reward_outcomes", None)
++    quest_events = new_state.pop("quest_events", None)
++    quest_inventory = deepcopy(current["inventory"]) if isinstance(current.get("inventory"), list) else []
++    achievements = new_state.pop("achievement_events", None)
++    campaign_scene = merge_scene(current.get("scene"), new_state.pop("scene", None))
++    campaign_scene = dict(campaign_scene)
++    history = messages[:max(0, last_index - 1)]
++    previous_check = active_check(current, history)
++    if plan and hero_incapacitated(current) and (previous_check or {}).get("kind") != "save":
++        previous_check = None
++    resolved_id = (result.get("check") or {}).get("id") if result else None
++    resolved_previous = previous_check and resolved_id == previous_check.get("id")
++    grounded = lambda evidence: grounded_event(evidence, latest)
++    minute, rest, elapsed = _advance_clock_and_rest(new_state, current, campaign_scene, previous_minute, previous_check, resolved_previous, plan, action, latest, new_character, grounded)
++    fact_updates = new_state.pop("facts", None)
++    campaign_facts = merge_facts(current.get("facts"), [])
++    npc_actions = new_state.pop("npc_actions", None)
++    npc_actions = npc_actions[:8] if isinstance(npc_actions, list) else []
++    # Some replies put NPC actions under facts. Keep the same evidence checks.
++    for fact in fact_updates[:12] if isinstance(fact_updates, list) else []:
++        if not isinstance(fact, dict) or fact.get("status") != "confirmed":
++            continue
++        fact_id = fact.get("id")
++        if isinstance(fact_id, str) and fact_id.startswith("npc-action:"):
++            npc_actions.append({"id": fact_id.removeprefix("npc-action:"),
++                                "actor": fact.get("subject"), "evidence": fact.get("detail")})
++    campaign_facts = record_npc_actions(campaign_facts, npc_actions, campaign_scene, minute, grounded,
++                                        rejected=rejected)
++    effect_proposals = new_state.pop("effects", None)
++    # Never trust direct writes to engine-owned fields, including legacy extraction.
++    for protected in ("active_effects", "effect_log", "mana", "max_mana", "hero_form",
++                      "combat", "combat_rounds", "ability_cooldowns", "armor_equipped", "shield_equipped",
++                      "world_second", "life_state", "weapon_equipped_id", "armor_equipped_id", "shield_equipped_id"):
++        new_state.pop(protected, None)
++    blueprint_proposals = new_state.pop("blueprints", None)
++    for field in ("constructor", "casting_stat", "character_blueprints"):
++        new_state.pop(field, None)
++    world_patches = new_state.pop("world_entities", None)
++    (entities, next_check, npc_outcome, previous_location, proposed, protected_target,
++     ranged_target, resolved_ammo, resolved_check, shot_weapon) = _resolve_combat_and_world(
++        current, new_state, campaign_scene, world_patches, latest, action, result, plan,
++        previous_check, resolved_previous, previous_minute, minute, elapsed, last_event_id,
++        new_character, grounded)
++    new_state["scene"] = campaign_scene
++    new_state["facts"] = campaign_facts
++    ability_event = new_state.pop("ability_event", None)
++    used_ability = (ability_event.get("name") if isinstance(ability_event, dict)
++                    and grounded_event(ability_event.get("evidence"), latest) else "")
++    if resolved_check.get("kind") == "damage" and resolved_check.get("ability") == "Дыхание дракона":
++        used_ability = "Дыхание дракона"
++    if (next_check and next_check != previous_check and next_check.get("kind") == "heal"
++            and next_check.get("ability") == "Второе дыхание"):
++        used_ability = "Второе дыхание"
++        next_check["charge_spent"] = True
++        if "воин" in str(current.get("class", "")).casefold() and not new_character:
++            next_check["expr"] = f"1d10+{current.get('level', 1)}"
++    elif resolved_check.get("kind") == "heal" and resolved_check.get("ability") == "Второе дыхание":
++        used_ability = "" if resolved_check.get("charge_spent") else "Второе дыхание"
++    if "abilities" in new_state:
++        new_state["abilities"] = normalize_abilities(new_state["abilities"])
++        for entry in new_state["abilities"]:
++            data = entry.pop("mechanics", None)
++            if isinstance(data, dict) and (mechanics := safe_ability({**data, "name": entry["name"]}, power=max(1,min(20,current.get("level",1))))):
++                entry["mechanics"] = mechanics
++    if not new_character:
++        rest = rest if rest in ("short_rest", "long_rest") else ""
++        used_ability = used_ability if isinstance(used_ability, str) else ""
++        before_abilities = current.get("abilities") or []
++        changed_abilities = new_state.get("abilities")
++        if isinstance(changed_abilities, list):
++            existing = {_item_name(entry): entry for entry in before_abilities if isinstance(entry, dict)}
++            for entry in changed_abilities:
++                if not isinstance(entry, dict):
++                    continue
++                previous = existing.get(_item_name(entry))
++                if previous:
++                    for field in ("uses_left", "uses_max", "recharge"):
++                        entry.pop(field, None)
++        abilities, spent = apply_ability_event(before_abilities, used_ability, rest)
++        if used_ability and not spent:
++            raise StateUnavailable(f"Умение «{used_ability}» сейчас недоступно.")
++        current["abilities"] = abilities
++        if rest == "long_rest" and type(current.get("max_mana")) is int:
++            current["mana"] = current["max_mana"]
++
++    transfers = new_state.pop("item_transfers", None)
++    letter_log = []
++    letter_transfer = None
++    if not new_character:
++        items = _inventory_with_ids(current.get("inventory"))
++        managed_items = active_quest_items(current.get("quests") or [])
++        managed_ids = {item["id"] for item in items if world_key(item.get("name")) in managed_items}
++
++        def quest_item(item):
++            return (world_key(item.get("name") if isinstance(item, dict) else item) in managed_items
++                    or (isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in managed_ids))
++
++        for field in ("inventory", "inventory_remove"):
++            if isinstance(new_state.get(field), list):
++                new_state[field] = [item for item in new_state[field] if not quest_item(item)]
++        letter_ids = {item["id"] for item in items if SEALED_LETTER.search(_item_name(item)) and not quest_item(item)}
++        transfers = transfers if isinstance(transfers, list) else []
++        transfers = [event for event in transfers if not quest_item(event)]
++        proposed_letter = any(isinstance(event, dict) and isinstance(event.get("id"), str)
++                              and event["id"] in letter_ids for event in transfers)
++        protect_letter = letter_ids and (LETTER_HANDOFF.search(action) or proposed_letter)
++        if protect_letter:
++            letter_transfer = narrated_letter_transfer([item for item in items if not quest_item(item)], action, latest,
++                                                      entities, campaign_scene.get("location"))
++            transfers = [event for event in transfers if not isinstance(event, dict)
++                         or not isinstance(event.get("id"), str) or event["id"] not in letter_ids]
++            if letter_transfer:
++                transfers.append(letter_transfer)
++            else:
++                letter_log.append("Отклонено: передача письма не подтверждена. Уточните получателя.")
++            for field in ("inventory", "inventory_remove"):
++                if isinstance(new_state.get(field), list):
++                    new_state[field] = [item for item in new_state[field]
++                                        if not SEALED_LETTER.search(_item_name(item))
++                                        and not (isinstance(item, dict) and isinstance(item.get("id"), str)
++                                                 and item["id"] in letter_ids)]
++            if isinstance(fact_updates, list):
++                letter_facts = {fact["id"] for fact in campaign_facts if SEALED_LETTER.search(fact.get("subject", ""))}
++                fact_updates = [patch for patch in fact_updates if not isinstance(patch, dict) or not (
++                    isinstance(patch.get("subject"), str) and SEALED_LETTER.search(patch["subject"])
++                    or isinstance(patch.get("id"), str) and patch["id"].casefold() in letter_facts)]
++    new_state["facts"] = merge_facts(new_state["facts"], fact_updates, rejected=rejected)
++    owned_ammo = resolved_ammo or (shot_weapon or {}).get("ammo")
++    ammo_log = []
++    if resolved_ammo or (shot_weapon and not next_check and not ROLL_COMMAND.search(latest) and SHOT_EVENT.search(latest)
++                         and not re.search(r"\bне\s+(?:стреляешь|выпускаешь|выстреливаешь)\b", latest, re.I)):
++        ammo_log.append(consume_ammo(current, owned_ammo))
++    if owned_ammo and ammo_log:
++        # Движок уже списал патрон — правку модели выбрасываем, иначе выстрел съест два.
++        # Если движок НЕ списывал (выстрел без готовой проверки), правка модели остаётся:
++        # иначе проза говорит «стрела ушла», а в инвентаре всё ещё пять.
++        for field in ("inventory", "inventory_remove"):
++            if isinstance(new_state.get(field), list):
++                new_state[field] = [item for item in new_state[field] if ammo_kind(item) != owned_ammo]
++        if isinstance(transfers, list):
++            ammo_ids = {item.get("id") for item in current.get("inventory", [])
++                        if isinstance(item, dict) and ammo_kind(item) == owned_ammo}
++            transfers = [item for item in transfers if ammo_kind(item) != owned_ammo
++                         and (not isinstance(item, dict) or item.get("id") not in ammo_ids)]
++    if transfers and not new_character:
++        current["inventory"], transfer_facts = _transfer_items(
++            _inventory_with_ids(current.get("inventory")), transfers, latest, letter_transfer=letter_transfer,
++            rejected=rejected,
++        )
++        new_state["facts"] = merge_facts(new_state["facts"], transfer_facts)
++        transferred_names = {_item_name(fact["subject"]) for fact in transfer_facts}
++        transferred_ids = {fact["item_id"] for fact in transfer_facts}
++        for field in ("inventory", "inventory_remove"):
++            if isinstance(new_state.get(field), list):
++                new_state[field] = [item for item in new_state[field]
++                                    if _item_name(item) not in transferred_names
++                                    and (not isinstance(item, dict) or item.get("id") not in transferred_ids)]
++    trade_log, equipment_receipt_story = _apply_trade(current, new_state, campaign_scene, entities, latest, action, new_character)
++    resources = new_state.pop("resource_events", {})
++    resources = resources if isinstance(resources, dict) else {}
++    if not new_character:
++        inventory_evidence = resources.get("inventory")
++        wallet_evidence = resources.get("wallet")
++        cancelled = PURCHASE_CANCELLED.search(latest) and any(
++            isinstance(value, str) and re.search(r"покуп|прод|па[её]к|серебрян|золот|медн|цен|плат", value, re.I)
++            for value in (inventory_evidence, wallet_evidence))
++        if cancelled:
++            for field in ("inventory", "inventory_remove", *COINS):
++                new_state.pop(field, None)
++        else:
++            # Поле resource_events больше не обязательно и больше не решает всё за нас.
++            # Раньше его отсутствие стирало ЛЮБЫЕ изменения инвентаря и кошелька — вместе
++            # с патронами, израсходованными движком, и с наградой, которую проза уже
++            # объявила. Теперь правило читает саму реплику: новый предмет принимается,
++            # только если он назван и передан герою, а списание — если предмет упомянут.
++            proposed = new_state.get("inventory")
++            if isinstance(proposed, list):
++                owned = {_item_name(item) for item in current.get("inventory") or []}
++                kept = [item for item in proposed
++                        if _item_name(item) and (_item_name(item) in owned
++                                                 or item_handoff(_item_name(item), latest, inventory_evidence))]
++                if kept:
++                    new_state["inventory"] = kept
++                else:
++                    new_state.pop("inventory", None)
++            removals = new_state.get("inventory_remove")
++            if isinstance(removals, list):
++                kept = [item for item in removals
++                        if _item_name(item) and (mentions_item(_item_name(item), latest)
++                                                 or grounded_event(inventory_evidence, latest))]
++                if kept:
++                    new_state["inventory_remove"] = kept
++                else:
++                    new_state.pop("inventory_remove", None)
++            for coin in COINS:
++                if coin in new_state and not coin_change_grounded(
++                        coin, current.get(coin, 0), new_state[coin], latest, wallet_evidence):
++                    new_state.pop(coin, None)
++    inventory = current.get("inventory")
++    if isinstance(inventory, list):
++        removals = new_state.get("inventory_remove")
++        removals = removals if isinstance(removals, list) else []
++        if not new_character:
++            # Зелье, паёк, факел: проза уже израсходовала предмет — списываем,
++            # даже если модель не прислала inventory_remove. Только когда предмет
++            # ещё не в списке списаний, иначе одна порция съест две.
++            for entry in consumed_items(inventory, latest, action):
++                if not any(_item_name(row) == _item_name(entry) for row in removals if isinstance(row, dict)):
++                    removals = [*removals, entry]
++        installation = history[-1].get("content", "") if resolved_previous and result.get("success") and history else action
++        pin = installed_pin(inventory, installation, latest) if not new_character else None
++        if pin:
++            pin_id = pin.get("id") if isinstance(pin, dict) else None
++            removals = [item for item in removals if not isinstance(item, dict) or not (
++                PIN.search(_item_name(item)) or pin_id and item.get("id") == pin_id)]
++            removals.append({"name": _item_name(pin), "id": pin_id, "quantity": 1})
++            if isinstance(new_state.get("inventory"), list):
++                new_state["inventory"] = [item for item in new_state["inventory"] if not PIN.search(_item_name(item))]
++        current["inventory"] = _remove_inventory_items(inventory, removals, rejected=rejected)
++        proposed_items = new_state.get("inventory")
++        proposed_items = proposed_items if isinstance(proposed_items, list) else []
++        if not new_character and receives_sealed_letter(action, latest) and not any(
++                SEALED_LETTER.search(_item_name(item))
++                for item in [*current["inventory"], *proposed_items]):
++            current["inventory"].extend(_inventory_with_ids(["Запечатанное письмо"]))
++        loan = narrated_loan(action, latest) if not new_character else ""
++        if loan and not any(_item_name(item) == _item_name(loan)
++                            for item in [*current["inventory"], *proposed_items]):
++            current["inventory"].extend(_inventory_with_ids([loan]))
++    merged = dict(current)
++    merged["pending_check"] = next_check
++    dropped = set()
++    for k, v in new_state.items():
++        if v is None or k in {"inventory_remove", "level_upgrade", "level_history", "hp_delta",
++                              "hp_event", "quests", "quest_xp_awards", "quest_xp_paid_ids",
++                              "xp_event_ids", "last_state_event_id"}:
++            continue
++        # Серверные поля и незнакомые ключи не переносятся: лист — не место,
++        # куда рассказ пишет что угодно. Раньше «bogus» оседал в состоянии,
++        # а «down» убивал живого героя.
++        # Разрешено то, что уже есть в листе, плюс поля протокола: иначе
++        # отсечение мусора задевало бы настоящие поля вроде agenda.
++        if k in SERVER_OWNED or (k not in KNOWN_FIELDS and k not in current):
++            dropped.add(k)
++            continue
++        merged[k] = v
++    if isinstance(current.get("stats"), dict) and isinstance(new_state.get("stats"), dict):
++        merged["stats"] = {**current["stats"], **new_state["stats"]}
++    old_quests = current.get("quests")
++    old_quests = old_quests if isinstance(old_quests, list) else []
++    letter_rejected = bool(letter_log)
++    quest_changes = new_state.get("quests")
++    if letter_rejected:
++        # Quest progress and rewards cannot depend on a transfer the server rejected.
++        merged["quests"] = old_quests
++        reward_outcomes = None
++    else:
++        merged["quests"] = merge_quests(
++            old_quests, quest_changes if isinstance(quest_changes, list) else [], rejected=rejected,
++        )
++    _merge_array_fields(current, new_state, merged)
++    if not new_character and isinstance(merged.get("inventory"), list):
++        for name in narrated_receipts(merged["inventory"], entities, latest,
++                                      (campaign_scene or {}).get("location")):
++            merged["inventory"].extend(_inventory_with_ids([name]))
++    quest_notes = []
++    if not letter_rejected:
++        quest_notes = apply_quest_events(merged, quest_inventory, quest_events, action, latest, result, npc_outcome,
++                                         previous_location=previous_location, previous_quests=old_quests)
++    if quest_notes:
++        previous_facts = {fact["id"]: fact for fact in current.get("facts") or []
++                          if isinstance(fact, dict) and isinstance(fact.get("id"), str)}
++        verified_facts = []
++        for fact in merged["facts"]:
++            previous_fact = previous_facts.get(fact["id"])
++            detail = fact.get("detail", "")
++            if (fact != previous_fact and fact.get("status") == "confirmed"
++                    and reconcile_quest_transfers(detail, merged, action) != detail):
++                if previous_fact:
++                    verified_facts.append(previous_fact)
++            else:
++                verified_facts.append(fact)
++        merged["facts"] = verified_facts
++    settle_rewards(
++        merged, current, old_quests, outcomes=reward_outcomes, latest=latest,
++        achievements=achievements, result=result, npc_outcome=npc_outcome,
++        letter_rejected=letter_rejected, new_character=new_character, wallet_evidence=resources.get("wallet"),
++    )
++    if last_event_id:
++        merged["last_state_event_id"] = last_event_id
++    # Protect core scalar values from blank/null model output.
++    for f in ("name", "race", "class", "background", "position"):
++        if not merged.get(f) and current.get(f):
++            merged[f] = current[f]
++    _apply_hp_and_death(current, merged, new_state, result, rest, history, latest, new_character)
++    _apply_level_progress(current, merged, new_state, messages, next_upgrade_level)
++    _normalize_merged(current, merged)
++    design_log = _apply_designs(merged, latest, action, blueprint_proposals, world_patches, equipment_receipt_story, inline_delta, new_character)
++    merged = _resolve_turn_effects(merged, current, result, npc_outcome, ranged_target, protected_target, effect_proposals, action, latest, rest, minute, previous_minute, plan, resolved_previous, previous_check, ammo_log, letter_log, trade_log, proposed, new_character)
+     merged["effect_log"] = [*(merged.get("effect_log") or []), *design_log, *quest_notes]
+     # Отчёт об отсечённом — здесь, а не в цикле слияния: лог собирается заново
+     # несколькими проходами ниже, и запись из середины пропадала.
+diff --git a/engine/world.py b/engine/world.py
+index c9b90b6..826f2b2 100644
+--- a/engine/world.py
++++ b/engine/world.py
+@@ -6,8 +6,7 @@ from uuid import uuid4
+ 
+ from engine.morph import word_stem
+ from engine.turn_protocol import evidence_ok
+-from engine.death import (ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE,
+-                          entity_terminal, write_zero_state)
++from engine.death import TERMINAL_LIFE, entity_terminal, write_zero_state
+ 
+ KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
+ # Relative power within the world's fiction, not scaled to the player's level.
+diff --git a/eval/providers.py b/eval/providers.py
+index daedc72..0b5227b 100644
+--- a/eval/providers.py
++++ b/eval/providers.py
+@@ -7,7 +7,7 @@ real model scores — they exist so the harness can be trusted before it is poin
+ """
+ import json
+ import time
+-from dataclasses import dataclass, field
++from dataclasses import dataclass
+ 
+ from engine.repair import HEADER as REPAIR_HEADER, PARSE_HEADER
+ 
+diff --git a/party_store.py b/party_store.py
+index 1606476..401bc4c 100644
+--- a/party_store.py
++++ b/party_store.py
+@@ -5,7 +5,7 @@ import sqlite3
+ from contextlib import closing, contextmanager
+ from time import time
+ 
+-from engine.death import (DEAD, END, NEW_LIFE, REWIND, REWIND_LIMIT,
++from engine.death import (END, NEW_LIFE, REWIND, REWIND_LIMIT,
+                           REWIND_SILENCE, death_choice_pending, is_finished,
+                           resolve, rewinds_left)
+ 
+diff --git a/requirements.txt b/requirements.txt
+index ce2472a..f330d87 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,4 +1,4 @@
+-# Точные версии, на которых прогнаны 450 тестов (Alpha 5.4.8).
++# Точные версии, на которых прогнаны 1084 теста (Alpha 6.4.6).
+ # Без верхних границ Railway подтянет новый мажор при пересборке.
+ flask==3.1.3
+ werkzeug==3.1.9
+diff --git a/ruff.toml b/ruff.toml
+new file mode 100644
+index 0000000..ff37883
+--- /dev/null
++++ b/ruff.toml
+@@ -0,0 +1,6 @@
++# Линтер: только то, что ловит настоящие ошибки, — неопределённые имена,
++# мёртвые импорты/переменные, дубли определений, синтаксис. Стиль не диктуем.
++target-version = "py313"
++
++[lint]
++select = ["F", "E9"]
+diff --git a/smoke.py b/smoke.py
+index c2dc718..eb57cc1 100644
+--- a/smoke.py
++++ b/smoke.py
+@@ -11,7 +11,6 @@ finish_reason, token counts and latency.
+ Exit code 0 means both calls returned something the engine could use.
+ """
+ import argparse
+-import json
+ import os
+ import sys
+ import tempfile
+diff --git a/tests/README.md b/tests/README.md
+new file mode 100644
+index 0000000..962176b
+--- /dev/null
++++ b/tests/README.md
+@@ -0,0 +1,122 @@
++# tests/ — индекс тестов
++
++Всё, что проверяет проект, лежит здесь: 58 файлов `test_*.py`, на Alpha 6.4.6 —
++1084 теста и 445 подтестов, около 7 секунд на прогон. Сеть и ключи не нужны:
++модель везде подменяется заглушкой, eval идёт с `--provider scripted`.
++
++## Запуск
++
++    python3 -m pytest -q                              # все тесты
++    python3 -m unittest discover -s tests -q          # то же на unittest
++    coverage run -m pytest -q && coverage report      # с покрытием, порог 80% в .coveragerc
++    ruff check .                                      # линтер (только F и E9, ruff.toml)
++
++## Правила
++
++  * новый выпуск — новый файл `tests/test_alphaNNN_имя.py`; старые файлы не
++    удаляются и не переписываются (как и разделы README.txt);
++  * тест проверяет поведение, а не строку в исходнике: если можно посчитать
++    результат вызовом функции — считаем вызовом;
++  * тесты не ходят в сеть и не требуют переменных окружения;
++  * в CI (`.github/workflows/tests.yml`) идут: coverage-прогон с порогом 80%,
++    сплошной аудит инвариантов, `ruff check .` и сверка eval-отчёта.
++
++## Файлы
++
++| Файл | Тестов | Что проверяет |
++|---|---:|---|
++| `test_agent_tools.py` | 13 | Страховка для самих агентов: сканер ловит известный баг, мутатор видит охрану |
++| `test_alpha31_regression.py` | 15 | Regression cases found in the Alpha 3 audit, no paid model calls |
++| `test_alpha3_rules.py` | 8 | правила 3.x: сервер сам считает попадание, сопротивление, ману и кулдаун; чужую цель атаковать нельзя; профиль не принимает произвольные числа и кости |
++| `test_alpha4.py` | 8 | конструктор: пять типов чертежей за один ход, отклонённая формула не попадает в книгу рецептов, цена из живой сцены, подтверждение покупки |
++| `test_alpha41.py` | 11 | караван: NPC и противники из открытия, карточки гоблинов из следующих сцен, одинаковое стартовое здоровье |
++| `test_alpha411.py` | 5 | прилавок: повторное предложение, остатки, покупка по соседней квитанции, побег сохраняет hp |
++| `test_alpha412.py` | 5 | рынок: цены из живых ответов, подтверждение только по цитате, остатки чужого товара не меняют предложение |
++| `test_alpha5.py` | 4 | групповой бой: смена цели, инициатива, побег, отступление, явные цели |
++| `test_alpha51.py` | 11 | укрытия и выстрелы: одна DC на укрытие, броня, тренировочные существа |
++| `test_alpha52_levels.py` | 13 | Level curve (engine/rewards.py) |
++| `test_alpha52_names.py` | 8 | One name comparison for the whole engine (Alpha 5.3.2) |
++| `test_alpha53_eval.py` | 15 | Guards for the eval harness itself |
++| `test_alpha53_provider.py` | 11 | Provider selection is config, and config that silently flips costs a day of debugging |
++| `test_alpha546_death.py` | 42 | Alpha 5.4.6: режим смерти — мягкий, обычный, жёсткий |
++| `test_alpha547_choices.py` | 70 | Alpha 5.4.7: что делать после гибели — новая жизнь, откат, конец истории |
++| `test_alpha54_runtime.py` | 39 | Alpha 5.4: turn journal, solo delta validation, latency percentiles, smoke test, log corpus |
++| `test_alpha550_offline_fixes.py` | 28 | Alpha 5.4.10: ошибки, найденные независимой проверкой 5.4.6 |
++| `test_alpha55_defense.py` | 33 | Alpha 5.4.3: одна Защита на класс существа, поправка — только на ситуацию |
++| `test_alpha56_evidence.py` | 19 | Alpha 5.4.4: улика по словам, hp решает смерть, льгота не платится дважды |
++| `test_alpha57_hp_evidence.py` | 16 | Alpha 5.4.5: улика для урона по герою сравнивается по словам |
++| `test_alpha58_enemy_hp.py` | 12 | Alpha 5.8: HP противника виден с первого хода боя |
++| `test_alpha592_inventory_economy.py` | 19 | Предмет из рук НПС и деньги за товар должны доходить до листа героя |
++| `test_alpha593_eval_baseline.py` | 16 | The eval must be able to measure silence, not just success |
++| `test_alpha594_per_field_delta.py` | 25 | One bad field used to throw away the whole delta |
++| `test_alpha595_nested_rejections.py` | 22 | The engine already refused nested elements; now it says so |
++| `test_alpha596_repair.py` | 27 | Three fixes, one each: the ruler, the fence, and the second question |
++| `test_alpha597_inert_and_format.py` | 24 | The fourth outcome, one policy for empty deltas, and a retry that says what went wrong |
++| `test_alpha598_parser_and_schema.py` | 17 | One parser, a schema marker, a witness for `inert`, and a fallback that is run, not guessed |
++| `test_alpha599_narration_kept.py` | 11 | The narrator used to be silenced by an internal refusal |
++| `test_alpha59_combat_hp_header.py` | 18 | Alpha 5.9: HP противников виден и в ответе движка, и в повествовании мастера |
++| `test_alpha600_entity_death.py` | 14 | Нулевое состояние существ: один владелец, односторонний переход, честный контекст |
++| `test_alpha601_engine_first.py` | 14 | Alpha 6.1 — движок делает больше, модель зовут реже |
++| `test_alpha630_kill_xp.py` | 9 | Alpha 6.3.0: опыт за победу над существом, на которое герой напал первым |
++| `test_alpha631_civilian_xp.py` | 14 | Alpha 6.3.1: гражданский тариф за мирного NPC без класса угрозы |
++| `test_alpha632_eval_truncated.py` | 9 | Alpha 6.3.2: вторая попытка извлечения и честный отчёт eval |
++| `test_alpha633_access.py` | 12 | Alpha 6.3.3: закрытый контур доступа — коды приглашения, robots/noindex, лимиты аккаунта |
++| `test_alpha633_inv6_guards.py` | 4 | Alpha 6.3.3: охранные проверки INV-6 («патч без цитаты не применяется») под тестом |
++| `test_alpha633_state_fuzz.py` | 8 | Alpha 6.3.3: фаззинг переходов состояния — hp, life_state, инвентарь |
++| `test_alpha634_civilian_consequences.py` | 21 | Alpha 6.3.4: последствия убийства мирных NPC — свидетели и репутация |
++| `test_alpha635_legacy_civilians.py` | 27 | Alpha 6.3.5: старые сохранения — мирный NPC, которому движок до 6.3.1 поставил normal |
++| `test_alpha636_workflows.py` | 18 | Alpha 6.3.6: CI — .github/workflows/agent-review.yml и tests.yml |
++| `test_alpha637_word_forms.py` | 22 | Alpha 6.3.7: русские словоформы в парсерах engine/quests.py и engine/economy.py |
++| `test_alpha638_party_delete.py` | 10 | Alpha 6.3.8: удаление партии — кнопкой 🗑 в окне «Сохранения» и командой DELETE /api/parties/<id> |
++| `test_alpha640_death_save_server.py` | 26 | Alpha 6.4.0: один спасбросок от смерти — серверный |
++| `test_alpha641_quest_accept.py` | 10 | Alpha 6.4.1: квесты — принятие по факту подтверждения, этапы из offered, списание предмета |
++| `test_alpha642_inventory_world.py` | 32 | Alpha 6.4.2: инвентарь, энциклопедия, NPC и каталог |
++| `test_alpha642_variants_shop.py` | 19 | Alpha 6.4.2: варианты из базы в конструкторе и на витрине торговцев |
++| `test_alpha643_balance_long_play.py` | 10 | Alpha 6.4.3: баланс мелких существ и длинная партия (много ходов подряд) |
++| `test_alpha644_armor_variants.py` | 33 | Alpha 6.4.4: варианты редкости и зачарования для доспехов и щитов |
++| `test_alpha645_master_state.py` | 18 | Alpha 6.4.5: мастеру — актуальное состояние перед ответом |
++| `test_alpha646_observability.py` | 21 | Alpha 6.4.6: покрытие — журнал токенов и служебные маршруты без модели |
++| `test_campaign.py` | 18 | campaign.py: проверки и кости, урон и лечение, отдых и траты, дыхание дракона |
++| `test_dynamic_world.py` | 15 | протокол динамического мира: границы чанков, битый/усечённый/null-ответ, защищённые поля |
++| `test_effects.py` | 13 | эффекты: урон и лечение без мутации, смерть не отменяется лечением, дубли и знаки hp |
++| `test_inline_integration.py` | 87 | Core route/SQLite integration with a fake model (no external API calls). If Flask/OpenAI are unavailable, minimal import stubs are used, not HTTP tests |
++| `test_npc_identity.py` | 25 | NPC identity: namesakes, titled names and grammatical forms must not multiply entities |
++| `test_party_store.py` | 6 | party_store: владельцы и персонажи независимы, рестарт, идемпотентный коммит, гонки вкладок |
++| `test_readme_single.py` | 4 | Один README: заметки о выпусках — только в README.txt, не россыпью файлов |
++
++## Где что искать
++
++  * бой, урон, hp, смерть — `test_alpha5.py`, `test_alpha51.py`, `test_alpha55_defense.py`,
++    `test_alpha56_evidence.py`, `test_alpha57_hp_evidence.py`, `test_alpha58_enemy_hp.py`,
++    `test_alpha59_combat_hp_header.py`, `test_alpha546_death.py`, `test_alpha547_choices.py`,
++    `test_alpha600_entity_death.py`, `test_alpha630_kill_xp.py`, `test_alpha631_civilian_xp.py`,
++    `test_alpha634_civilian_consequences.py`, `test_alpha635_legacy_civilians.py`,
++    `test_alpha640_death_save_server.py`, `test_effects.py`;
++  * инвентарь, экономика, ремёсла — `test_alpha4.py`, `test_alpha411.py`, `test_alpha412.py`,
++    `test_alpha592_inventory_economy.py`, `test_alpha642_inventory_world.py`,
++    `test_alpha642_variants_shop.py`, `test_alpha644_armor_variants.py`;
++  * квесты, мир, NPC — `test_alpha41.py`, `test_alpha601_engine_first.py`, `test_campaign.py`,
++    `test_dynamic_world.py`, `test_npc_identity.py`, `test_alpha641_quest_accept.py`;
++  * состояние, ход, протокол — `test_alpha54_runtime.py`, `test_alpha594_per_field_delta.py`,
++    `test_alpha595_nested_rejections.py`, `test_alpha596_repair.py`,
++    `test_alpha597_inert_and_format.py`, `test_alpha598_parser_and_schema.py`,
++    `test_alpha599_narration_kept.py`, `test_alpha633_state_fuzz.py`,
++    `test_alpha645_master_state.py`, `test_inline_integration.py`;
++  * сервер, доступ, партии, сохранения — `test_alpha53_provider.py`, `test_alpha633_access.py`,
++    `test_alpha638_party_delete.py`, `test_alpha640_death_save_server.py`,
++    `test_alpha646_observability.py`, `test_party_store.py`;
++  * eval и его защита — `test_alpha53_eval.py`, `test_alpha593_eval_baseline.py`,
++    `test_alpha632_eval_truncated.py`;
++  * инфраструктура и мета-правила — `test_agent_tools.py`, `test_readme_single.py`,
++    `test_alpha633_inv6_guards.py`, `test_alpha636_workflows.py`.
++
++## Как устроены отдельные файлы
++
++  * `test_alpha646_observability.py` — новый в 6.4.6: журнал токенов, панель
++    `/admin/tokens`, каталоги режимов смерти, партии, сохранения и `CiGuardsTest`
++    (порог покрытия, шаги CI, конфиг ruff, чистота `ruff check .`);
++  * `test_alpha636_workflows.py` — проверяет сам workflow: шаги, порог, отсутствие
++    отключённых проверок;
++  * `test_alpha633_inv6_guards.py` — охраняет инвариант «патч без цитаты не применяется»;
++  * `test_readme_single.py` — правило одного README: разделы только в `README.txt`,
++    верхний раздел — текущий выпуск.
+diff --git a/tests/test_agent_tools.py b/tests/test_agent_tools.py
+index 5b5c31c..3e4877b 100644
+--- a/tests/test_agent_tools.py
++++ b/tests/test_agent_tools.py
+@@ -4,7 +4,6 @@
+ запись life_state без охраны, лучше узнать это здесь, а не на следующем Йорене.
+ """
+ import tempfile
+-import textwrap
+ import unittest
+ from pathlib import Path
+ 
+diff --git a/tests/test_alpha53_eval.py b/tests/test_alpha53_eval.py
+index 10a628b..4f11be0 100644
+--- a/tests/test_alpha53_eval.py
++++ b/tests/test_alpha53_eval.py
+@@ -4,13 +4,12 @@ The dangerous failure of an eval is not a wrong number — it is a harness that
+ success while measuring nothing. So: parsing must match production, corpus expectations
+ must actually apply, and each scripted archetype must behave as its label claims.
+ """
+-import json
+ import os
+ import unittest
+ from copy import deepcopy
+ from unittest.mock import patch
+ 
+-from engine.state import StateUnavailable, apply_state
++from engine.state import apply_state
+ from engine.turn_protocol import DeltaStream
+ 
+ from eval.corpus import SCENARIOS, get_path, scenario_state
+@@ -47,7 +46,7 @@ class ParsingEquivalenceTest(unittest.TestCase):
+             with self.subTest(text=text[:20]):
+                 try:
+                     expected = clean(text)
+-                except Exception as exc:            # noqa: BLE001
++                except Exception:            # noqa: BLE001
+                     with self.assertRaises(Exception):
+                         parse_json_payload(text)
+                     continue
+diff --git a/tests/test_alpha546_death.py b/tests/test_alpha546_death.py
+index 7d086cd..cef69d8 100644
+--- a/tests/test_alpha546_death.py
++++ b/tests/test_alpha546_death.py
+@@ -19,7 +19,6 @@ from engine.death import (DEAD, DEATH_SAVE_DC, DYING, HARDCORE, SAVE_TARGET, SOF
+                           death_mode_catalog, death_save, death_save_check, enter_zero,
+                           normalize_death_mode, player_rules)
+ from engine.state import DEFAULT_STATE, apply_state
+-from engine.turn_protocol import grounded_event
+ 
+ HIT = "Стрела впивается в плечо, кровь проступает."
+ 
+diff --git a/tests/test_alpha547_choices.py b/tests/test_alpha547_choices.py
+index 857e2dd..495ff21 100644
+--- a/tests/test_alpha547_choices.py
++++ b/tests/test_alpha547_choices.py
+@@ -12,7 +12,6 @@ import tempfile
+ import unittest
+ from unittest.mock import patch
+ 
+-from campaign import roll_result
+ from engine.death import (END, NEW_LIFE, REWIND, REWIND_LIMIT, REWIND_SILENCE,
+                           begin_choice,
+                           capture_checkpoint, choice_catalog, death_choice_pending,
+@@ -301,7 +300,6 @@ class StoreIntegrationTest(unittest.TestCase):
+ 
+     def play(self, revision, turn_id, hp_after, dead):
+         """Один ход: stage + commit с подставленным состоянием."""
+-        party = self.store.get(self.owner, "p1")
+         action = {"role": "user", "content": f"действие {turn_id}"}
+         reply = {"role": "assistant", "content": f"ответ {turn_id}"}
+         self.store.stage(self.owner, "p1", revision, turn_id, action, reply)
+@@ -437,7 +435,7 @@ class StoreIntegrationTest(unittest.TestCase):
+ 
+     def test_stale_revision_cannot_choose(self):
+         self.store.create(self.owner, "p1", hero("hardcore", hp=9), [])
+-        snapshot = self.play(0, "t1", hp_after=0, dead=True)
++        self.play(0, "t1", hp_after=0, dead=True)
+         with self.assertRaises(PartyConflict):
+             self.store.death_choice(self.owner, "p1", 0, NEW_LIFE)
+ 
+diff --git a/tests/test_alpha54_runtime.py b/tests/test_alpha54_runtime.py
+index af9a833..a076369 100644
+--- a/tests/test_alpha54_runtime.py
++++ b/tests/test_alpha54_runtime.py
+@@ -171,7 +171,6 @@ class SoloDeltaValidationTest(unittest.TestCase):
+         self.messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+ 
+     def fetch(self, client):
+-        from engine.state import StateUnavailable
+         with patch.object(self.app, "client", client):
+             return self.app._fetch_state_delta("t", deepcopy(self.messages), False)
+ 
+diff --git a/tests/test_alpha550_offline_fixes.py b/tests/test_alpha550_offline_fixes.py
+index 537ac0c..46b4823 100644
+--- a/tests/test_alpha550_offline_fixes.py
++++ b/tests/test_alpha550_offline_fixes.py
+@@ -9,13 +9,11 @@
+   3. Мастер мог напрямую записать в лист «мёртв» и любое постороннее поле.
+   4. Урон лечил, а лечение калечило — подпись числа не сверялась со смыслом.
+ """
+-import copy
+ import json
+ import logging
+ import os
+ import tempfile
+ import unittest
+-from unittest.mock import patch
+ 
+ from engine.death import (DEAD, DYING, UNCONSCIOUS, announced_revival,
+                           settle_zero)
+diff --git a/tests/test_alpha596_repair.py b/tests/test_alpha596_repair.py
+index a592daa..ebccb9a 100644
+--- a/tests/test_alpha596_repair.py
++++ b/tests/test_alpha596_repair.py
+@@ -10,13 +10,12 @@ A — refusals were recorded and never acted on. Now a shape refusal earns exact
+ retry, evidence refusals earn none, and the retry is merged by the same functions as the
+ first pass.
+ """
+-import json
+ import unittest
+ from unittest.mock import patch
+ 
+ from engine import repair
+ from engine.journal import TurnJournal, read_entries
+-from engine.rejections import DUPLICATE, EVIDENCE, OVERFLOW, SHAPE, Rejections
++from engine.rejections import DUPLICATE, EVIDENCE, OVERFLOW, Rejections
+ from engine.turn_protocol import DeltaStream, payload_json
+ 
+ 
+diff --git a/tests/test_alpha598_parser_and_schema.py b/tests/test_alpha598_parser_and_schema.py
+index 71edb24..370bbcf 100644
+--- a/tests/test_alpha598_parser_and_schema.py
++++ b/tests/test_alpha598_parser_and_schema.py
+@@ -16,9 +16,8 @@ from inspect import getsource
+ from engine.journal import (JOURNAL_SCHEMA, TurnJournal, read_entries, schema_trusted,
+                             usable_entries)
+ from engine.turn_protocol import DeltaStream, payload_json
+-from engine.state import apply_state
+ 
+-from eval.corpus import SCENARIOS, scenario_state, scenarios_from_journal
++from eval.corpus import SCENARIOS, scenarios_from_journal
+ from eval.providers import make_scripted
+ from eval.run import model_calls, measure_extract, measure_inline, parse_json_payload
+ 
+diff --git a/tests/test_alpha599_narration_kept.py b/tests/test_alpha599_narration_kept.py
+index c5c10f2..6ea1a0a 100644
+--- a/tests/test_alpha599_narration_kept.py
++++ b/tests/test_alpha599_narration_kept.py
+@@ -10,7 +10,6 @@ a refusal.
+ These tests pin the two halves of the fix: a non-empty narration is never replaced, and the stub
+ survives only for a narration that is genuinely empty.
+ """
+-import re
+ import unittest
+ from inspect import getsource
+ 
+diff --git a/tests/test_alpha635_legacy_civilians.py b/tests/test_alpha635_legacy_civilians.py
+index 6704f74..df142e2 100644
+--- a/tests/test_alpha635_legacy_civilians.py
++++ b/tests/test_alpha635_legacy_civilians.py
+@@ -18,7 +18,6 @@
+   * сущность без HP — движок её бойцом ещё не считал;
+   * HP не по умолчанию из строки normal (не 21) — число назвал кто-то другой.
+ """
+-import json
+ import unittest
+ from copy import deepcopy
+ 
+@@ -26,7 +25,7 @@ from campaign import roll_result
+ from engine.combat import VICTORY_XP, combat_turn, profile
+ from engine.state import DEFAULT_STATE, apply_state
+ from engine.world import (CIVILIAN_HP, LEGACY_NORMAL_HP, legacy_peaceful_normal,
+-                          migrate_legacy_peaceful, THREAT_HP)
++                          migrate_legacy_peaceful)
+ 
+ LOCATION = "Двор"
+ NAME = "Торговец Тарек"
+diff --git a/tests/test_alpha636_workflows.py b/tests/test_alpha636_workflows.py
+index 410e4de..3cf76e1 100644
+--- a/tests/test_alpha636_workflows.py
++++ b/tests/test_alpha636_workflows.py
+@@ -136,7 +136,10 @@ class TestsWorkflowTest(unittest.TestCase):
+         self.assertNotIn("paths", self.on.get("push") or {}, "фильтра путей нет — гоняем всё")
+ 
+     def test_runs_the_whole_test_suite(self):
+-        self.assertIn("python -m pytest -q", self.text)
++        # 6.4.6: тесты идут под coverage, порог — в .coveragerc (fail_under = 80).
++        self.assertIn("-m pytest -q", self.text)
++        self.assertIn("coverage run", self.text)
++        self.assertIn("coverage report", self.text)
+ 
+     def test_audits_invariants_across_the_engine(self):
+         self.assertIn("tools.agent.invariants", self.text)
+diff --git a/tests/test_alpha640_death_save_server.py b/tests/test_alpha640_death_save_server.py
+index 10fbfd1..1836a8d 100644
+--- a/tests/test_alpha640_death_save_server.py
++++ b/tests/test_alpha640_death_save_server.py
+@@ -16,7 +16,7 @@ from copy import deepcopy
+ from unittest.mock import patch
+ 
+ from campaign import roll_result
+-from engine.death import (DEAD, DEATH_SAVE_DC, DYING, SAVE_TARGET, STABLE, STANDARD,
++from engine.death import (DEAD, DEATH_SAVE_DC, DYING, STABLE, STANDARD,
+                           death_save_check, death_save_like, normalize_death_check,
+                           server_death_save)
+ from engine.state import DEFAULT_STATE, apply_state
+diff --git a/tests/test_alpha646_observability.py b/tests/test_alpha646_observability.py
+new file mode 100644
+index 0000000..3deac79
+--- /dev/null
++++ b/tests/test_alpha646_observability.py
+@@ -0,0 +1,344 @@
++"""Alpha 6.4.6: покрытие — журнал токенов и служебные маршруты без модели.
++
++Замер coverage показал самые слабые места: token_usage.py (56%) и app.py (61%).
++Здесь то, что проверяется без сети и без ключей: запись и чтение журнала
++расхода токенов, панель /admin/tokens (пароль, 401, 404, 503), каталоги
++режимов смерти и исходов, бросок без проверки, партии (создать/список/
++удалить/заметка/режим смерти) и сохранения (запись, список, переименование,
++удаление, загрузка).
++"""
++import base64
++import importlib
++import os
++import secrets
++import shutil
++import sqlite3
++import subprocess
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++from uuid import uuid4
++
++from token_usage import TokenUsage, state_turn_id
++
++ROOT = Path(__file__).resolve().parent.parent
++
++
++def _app():
++    if "app" in sys.modules:
++        return sys.modules["app"]
++    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++                                 "OPENAI_BASE_URL": "http://invalid.invalid",
++                                 "SAVES_DIR": tempfile.mkdtemp(prefix="alpha646-")}):
++        return importlib.import_module("app")
++
++
++ADMITTED = {"admitted": True, "online": 1, "limit": 10, "playing": 1}
++
++
++class FakeUsage:
++    prompt_tokens = 10
++    completion_tokens = 5
++    total_tokens = 15
++
++
++def _usage_path(tmp):
++    return Path(tmp) / "usage.sqlite3"
++
++
++class TokenJournalTest(unittest.TestCase):
++    def setUp(self):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        self.path = _usage_path(folder.name)
++
++    def test_turn_id_accepts_a_uuid_and_mints_a_fresh_one_otherwise(self):
++        given = uuid4()
++        self.assertEqual(state_turn_id(str(given)), given.hex)
++        self.assertEqual(len(state_turn_id("")), 32)
++        self.assertEqual(len(state_turn_id("не-uuid")), 32)
++        self.assertNotEqual(state_turn_id(""), state_turn_id(""))
++
++    def test_record_without_numeric_usage_stores_nulls(self):
++        usage = TokenUsage(self.path)
++        usage.record("t1", "chat", "m", object(), latency_ms=120)
++        turns, more = usage.recent_turns(1)
++        self.assertFalse(more)
++        self.assertEqual(len(turns), 1)
++        self.assertEqual(turns[0]["missing"], 1)
++        self.assertEqual(turns[0]["total"], 0)
++        self.assertEqual(turns[0]["calls"][0]["latency_ms"], 120)
++
++    def test_record_logs_and_does_not_raise_on_a_broken_database(self):
++        from flask import Flask
++        flask_app = Flask(__name__)
++        broken = TokenUsage(Path(tempfile.mkdtemp()) / "no-such-dir" / "usage.sqlite3")
++        with flask_app.app_context():
++            broken.record("t1", "chat", "m", FakeUsage(), latency_ms=10)   # не должно упасть
++
++    def test_latency_summary_is_empty_without_rows(self):
++        usage = TokenUsage(self.path)
++        usage.record("t1", "chat", "m", FakeUsage())                       # без latency_ms
++        self.assertEqual(usage.latency_summary(), [])
++
++    def test_recent_turns_sums_tokens_and_groups_by_turn(self):
++        usage = TokenUsage(self.path)
++        usage.record("t1", "chat", "m", FakeUsage(), latency_ms=100)
++        usage.record("t1", "state", "m", FakeUsage(), latency_ms=50)
++        usage.record("t2", "chat", "m", FakeUsage(), latency_ms=10)
++        turns, more = usage.recent_turns(1)
++        self.assertFalse(more)
++        # Свежие ходы сверху: t2 записан последним, у него один вызов; у t1 — два.
++        self.assertEqual([t["total"] for t in turns], [15, 30])
++        self.assertEqual([len(t["calls"]) for t in turns], [1, 2])
++
++    def test_recent_turns_pages_fifty_at_a_time(self):
++        usage = TokenUsage(self.path)
++        usage._connect().close()
++        db = sqlite3.connect(self.path)
++        db.executemany(
++            "INSERT INTO model_usage (turn_id, recorded_at, stage, model, input_tokens,"
++            " output_tokens, total_tokens, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
++            [(f"turn-{i:03d}", "2026-12-20 00:00:00", "chat", "m", 1, 1, 2, 5) for i in range(55)],
++        )
++        db.commit()
++        db.close()
++        first, more_first = usage.recent_turns(1)
++        second, more_second = usage.recent_turns(2)
++        self.assertEqual((len(first), more_first), (50, True))
++        self.assertEqual((len(second), more_second), (5, False))
++        self.assertEqual(first[0]["calls"][0]["turn_id"], "turn-054")
++
++
++class TokenDashboardTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        from flask import Flask
++        cls.flask_app = Flask(__name__, template_folder=str(ROOT / "templates"))
++
++    def setUp(self):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        self.usage = TokenUsage(_usage_path(folder.name))
++
++    def _call(self, password=None, *, usage=None, path="/admin/tokens"):
++        headers = {}
++        if password is not None:
++            token = base64.b64encode(f"admin:{password}".encode()).decode()
++            headers["Authorization"] = f"Basic {token}"
++        with self.flask_app.test_request_context(path, headers=headers):
++            return (usage or self.usage).dashboard()
++
++    def test_dashboard_is_hidden_without_a_password(self):
++        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": ""}):
++            response = self._call()
++        self.assertEqual(response.status_code, 404)
++
++    def test_wrong_password_gets_401_with_a_challenge(self):
++        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "секрет"}):
++            anonymous = self._call()
++            wrong = self._call("не-тот")
++        self.assertEqual(anonymous.status_code, 401)
++        self.assertEqual(wrong.status_code, 401)
++        self.assertIn("Basic realm=", wrong.headers.get("WWW-Authenticate", ""))
++
++    def test_right_password_renders_the_page(self):
++        self.usage.record("t1", "chat", "m", FakeUsage(), latency_ms=120)
++        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "секрет"}):
++            response = self._call("секрет")
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
++        self.assertIn("noindex", response.headers.get("X-Robots-Tag", ""))
++        self.assertIn("Расход токенов", response.get_data(as_text=True))
++
++    def test_broken_database_is_503(self):
++        broken = TokenUsage(Path(tempfile.mkdtemp()) / "no-such-dir" / "usage.sqlite3")
++        with patch.dict(os.environ, {"TOKEN_ADMIN_PASSWORD": "секрет"}):
++            response = self._call("секрет", usage=broken)
++        self.assertEqual(response.status_code, 503)
++
++
++class ServiceRoutesTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.m = _app()
++
++    def setUp(self):
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        self.tmp = Path(folder.name)
++
++    def test_death_catalogues(self):
++        with patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            modes = http.get("/api/death-modes")
++            choices = http.get("/api/death-choices")
++        self.assertEqual(modes.status_code, 200)
++        self.assertEqual(modes.get_json()["current"], "standard")
++        self.assertEqual(len(modes.get_json()["modes"]), 3)
++        self.assertEqual(choices.status_code, 200)
++        self.assertTrue(choices.get_json()["choices"])
++
++    def test_roll_without_a_check_and_bad_body(self):
++        with patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            ok = http.post("/api/roll", json={"expr": "1d20"})
++            bad = http.post("/api/roll", json="не-объект")
++            broken = http.post("/api/roll", json={"expr": "не-формула"})
++        self.assertEqual(ok.status_code, 200)
++        body = ok.get_json()
++        self.assertEqual(len(body["rolls"]), 1)
++        self.assertTrue(1 <= body["rolls"][0] <= 20)
++        self.assertIn("receipt", body)
++        self.assertEqual(bad.status_code, 400)
++        self.assertEqual(broken.status_code, 400)
++
++    def test_party_create_list_get_delete(self):
++        party_id = uuid4().hex
++        with patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, secrets.token_urlsafe(32))
++            created = http.post("/api/parties", json={
++                "id": party_id,
++                "snapshot": {"state": {"name": "Сая", "notes": [{"id": "n1", "type": "note",
++                                                                 "title": "Заметка", "text": "текст"}]},
++                             "messages": []}})
++            self.assertEqual(created.status_code, 200)
++            listed = http.get("/api/parties")
++            self.assertEqual(listed.status_code, 200)
++            self.assertIn(party_id, [p["id"] for p in listed.get_json()])
++            fetched = http.get("/api/parties/" + party_id)
++            self.assertEqual(fetched.status_code, 200)
++            self.assertEqual(fetched.get_json()["id"], party_id)
++            # Заметка: прочитать, затем удалить — ревизия растёт с каждым шагом.
++            revision = fetched.get_json()["revision"]
++            note = http.post("/api/parties/" + party_id + "/notes",
++                             json={"id": "n1", "action": "read", "revision": revision})
++            self.assertEqual(note.status_code, 200)
++            self.assertEqual(note.get_json()["state"]["notes"][0]["unread"], False)
++            bad_note = http.post("/api/parties/" + party_id + "/notes",
++                                 json={"id": "n1", "action": "стереть", "revision": revision})
++            self.assertEqual(bad_note.status_code, 400)
++            removed = http.post("/api/parties/" + party_id + "/notes",
++                                json={"id": "n1", "action": "delete",
++                                      "revision": note.get_json()["revision"]})
++            self.assertEqual(removed.status_code, 200)
++            self.assertEqual(removed.get_json()["state"]["notes"], [])
++            # Режим смерти: строка обязательна, значение нормализуется.
++            mode = http.post("/api/parties/" + party_id + "/death-mode",
++                             json={"mode": "soft", "revision": removed.get_json()["revision"]})
++            self.assertEqual(mode.status_code, 200)
++            self.assertEqual(mode.get_json()["state"]["death_mode"], "soft")
++            missing = http.post("/api/parties/" + party_id + "/death-mode", json={"revision": 0})
++            self.assertEqual(missing.status_code, 400)
++            # Исход без выбора — 400, неизвестный — 400.
++            no_choice = http.post("/api/parties/" + party_id + "/death-choice", json={"revision": 0})
++            self.assertEqual(no_choice.status_code, 400)
++            deleted = http.delete("/api/parties/" + party_id)
++            self.assertEqual(deleted.status_code, 200)
++            self.assertEqual(http.get("/api/parties/" + party_id).status_code, 404)
++
++    def test_party_create_rejects_broken_snapshots(self):
++        with patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, secrets.token_urlsafe(32))
++            not_object = http.post("/api/parties", json=[1, 2])
++            no_snapshot = http.post("/api/parties", json={"id": uuid4().hex})
++            bad_history = http.post("/api/parties", json={
++                "id": uuid4().hex,
++                "snapshot": {"state": {}, "messages": [{"role": "не-роль", "content": "x"}]}})
++        self.assertEqual(not_object.status_code, 400)
++        self.assertEqual(no_snapshot.status_code, 400)
++        self.assertEqual(bad_history.status_code, 400)
++
++    def test_party_discard_without_a_draft_is_harmless(self):
++        party_id = uuid4().hex
++        with patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            http.set_cookie(self.m.OWNER_COOKIE, secrets.token_urlsafe(32))
++            created = http.post("/api/parties", json={
++                "id": party_id, "snapshot": {"state": {"name": "Сая"}, "messages": []}})
++            revision = created.get_json()["revision"]
++            discard = http.post("/api/parties/" + party_id + "/discard",
++                                json={"revision": revision, "request_id": uuid4().hex})
++            self.assertEqual(discard.status_code, 200)
++            stale = http.post("/api/parties/" + party_id + "/discard",
++                              json={"revision": revision - 1, "request_id": uuid4().hex})
++            self.assertEqual(stale.status_code, 400)
++
++    def test_save_roundtrip(self):
++        client = "k" * 32
++        with patch.object(self.m, "SAVES_DIR", self.tmp), \
++                patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            headers = {"X-Client-Id": client}
++            saved = http.post("/api/save", headers=headers, json={
++                "name": "слот 1", "state": {"name": "Сая"}, "messages": []})
++            self.assertEqual(saved.status_code, 200)
++            self.assertEqual(saved.get_json()["name"], "слот 1")
++            listed = http.get("/api/saves", headers=headers)
++            self.assertEqual(listed.status_code, 200)
++            self.assertIn("слот 1", [item["name"] for item in listed.get_json()])
++            loaded = http.get("/api/load/слот 1", headers=headers)
++            self.assertEqual(loaded.status_code, 200)
++            self.assertEqual(loaded.get_json()["state"]["name"], "Сая")
++            renamed = http.post("/api/save/rename", headers=headers,
++                                json={"name": "слот 1", "new_name": "слот 2"})
++            self.assertEqual(renamed.status_code, 200)
++            self.assertEqual(renamed.get_json()["name"], "слот 2")
++            same = http.post("/api/save/rename", headers=headers,
++                             json={"name": "слот 2", "new_name": "слот 2"})
++            self.assertEqual(same.status_code, 200)
++            nameless = http.post("/api/save/rename", headers=headers, json={"name": "слот 2"})
++            self.assertEqual(nameless.status_code, 400)
++            missing = http.post("/api/save/rename", headers=headers,
++                                json={"name": "нет такого", "new_name": "слот 3"})
++            self.assertEqual(missing.status_code, 404)
++            deleted = http.post("/api/save/delete", headers=headers, json={"name": "слот 2"})
++            self.assertEqual(deleted.status_code, 200)
++            self.assertIn(f"{client}~слот 2.json", deleted.get_json()["removed"])
++            gone = http.post("/api/save/delete", headers=headers, json={"name": "слот 2"})
++            self.assertEqual(gone.status_code, 404)
++            no_name = http.post("/api/save/delete", headers=headers, json={})
++            self.assertEqual(no_name.status_code, 400)
++            absent = http.get("/api/load/нет такого", headers=headers)
++            self.assertEqual(absent.status_code, 404)
++
++    def test_corrupted_save_is_500(self):
++        client = "l" * 32
++        (self.tmp / f"{client}~битый.json").write_text("{не json", encoding="utf-8")
++        with patch.object(self.m, "SAVES_DIR", self.tmp), \
++                patch.object(self.m, "_check_presence", return_value=ADMITTED), \
++                self.m.app.test_client() as http:
++            response = http.get("/api/load/битый", headers={"X-Client-Id": client})
++        self.assertEqual(response.status_code, 500)
++
++
++class CiGuardsTest(unittest.TestCase):
++    """То, что 6.4.6 добавил в CI, действительно лежит в файлах, а не только в отчёте."""
++
++    def test_coverage_threshold_is_eighty(self):
++        text = (ROOT / ".coveragerc").read_text(encoding="utf-8")
++        self.assertIn("branch = True", text)
++        self.assertRegex(text, r"fail_under\s*=\s*80")
++
++    def test_workflow_runs_linter_and_eval(self):
++        text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
++        self.assertIn("ruff check .", text)
++        self.assertIn("eval.run --provider scripted", text)
++        self.assertIn("coverage report", text)
++
++    def test_ruff_config_selects_only_errors(self):
++        text = (ROOT / "ruff.toml").read_text(encoding="utf-8")
++        self.assertIn('select = ["F", "E9"]', text)
++
++    @unittest.skipIf(shutil.which("ruff") is None, "ruff не установлен")
++    def test_ruff_is_clean(self):
++        result = subprocess.run(["ruff", "check", "."], cwd=ROOT, capture_output=True, text=True)
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index cc40172..9848eb9 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -1,7 +1,7 @@
+ """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
+ 
+-С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (32 раздела,
+-от 6.4.5 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
++С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (33 раздела,
++от 6.4.6 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+ README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
+ правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
+ это документация подпапки агента, на неё ссылается workflow.
+@@ -35,7 +35,7 @@ class ReadmeSingleFile(unittest.TestCase):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+         self.assertGreaterEqual(len(heads), 30)
+-        self.assertTrue(heads[0].startswith("Alpha 6.4.5"))
++        self.assertTrue(heads[0].startswith("Alpha 6.4.6"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):

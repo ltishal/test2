@@ -1,0 +1,460 @@
+diff --git a/README.txt b/README.txt
+index 42b90fb..ec62953 100644
+--- a/README.txt
++++ b/README.txt
+@@ -2,12 +2,17 @@
+ ================================================================================
+ 
+ Собрано 2026-12-18 из рабочего дерева (APP_REVISION = "world-alpha6.4.0"),
+-2026-12-20 дополнено выпусками 6.4.1 и 6.4.2 (APP_REVISION = "world-alpha6.4.2").
++2026-12-20 дополнено выпусками 6.4.1, 6.4.2 и 6.4.3 (APP_REVISION = "world-alpha6.4.3").
+ Здесь в одном файле — всё, что раньше лежало отдельными файлами: README-alpha*.txt,
+ README-FULL-PROJECT.txt и RELEASE-alpha*.txt. Документы идут от новых выпусков
+ к старым и приведены дословно. Код, тесты, патчи, манифесты и прошлые архивы —
+ рядом, в полном архиве проекта.
+ 
++Релиз 6.4.3 — баланс мелких существ (крыса без threat — minor: 8 HP, Защита 10, 25 опыта, а не normal
++21 HP при 14 HP у героя 1 уровня) и длинная партия: сорок ходов подряд через HTTP-путь приложения
++и SQLite-сохранение (api_chat -> коммит -> /api/parties) без расхождения состояния и роста его размера.
++Подробности — в разделе Alpha 6.4.3 ниже и в alpha643-balance-long-play.patch.
++
+ Релиз 6.4.2 — инвентарь, энциклопедия и каталог: списание использованного (зелье, паёк,
+ факел), локация и владелец у NPC, обратный выкуп проданного торговцу, топор и щит в
+ каталоге; база обычного оружия (engine/arsenal.py) и варианты поверх неё — редкость,
+@@ -37,6 +42,7 @@ DC 10 на всех путях; мастер не может назначить
+ 
+ Оглавление
+ ----------
++  Alpha 6.4.3 — баланс мелких существ (крыса — minor, 8 HP против 14 HP у героя) и длинная партия: 40 ходов через HTTP и SQLite
+   Alpha 6.4.2 — инвентарь/энциклопедия/NPC: списание использованного, локация и владелец, обратный выкуп, топор и щит; база оружия
+   Alpha 6.4.1 — квесты: принятие по подтверждённому факту, этапы из offered, списание предмета
+   Alpha 6.4.0 — один серверный спасбросок от смерти: флаг, DC 10 на всех путях, мастер не назначает свой
+@@ -68,6 +74,79 @@ DC 10 на всех путях; мастер не может назначить
+   Alpha 5.9.0 — подсказка правил при спасброске от смерти
+ 
+ 
++================================================================================
++Alpha 6.4.3 — баланс мелких существ и длинная партия: крыса 8 HP вместо 21, 40 ходов через HTTP и SQLite
++================================================================================
++
++Собрано 2026-12-20 из рабочего дерева (APP_REVISION = "world-alpha6.4.3").
++
++Что было
++--------
++
++1. Крыса без threat получала normal — 21 HP, Защиту 12, 50 опыта — при 14 HP у героя 1 уровня:
++   первый же бой с крысой был боем не на жизнь, а на смерть.
++2. Большой партии никто не проверял целиком: ходы по одному проверялись тестами, а сорок подряд
++   через HTTP-путь приложения и SQLite-сохранение — нет.
++
++Что добавлено и изменено
++------------------------
++
++engine/world.py:
++
++  * MINOR_CREATURE_WORDS — мелкие существа: крыса, крысёнок, мышь, гоблин, паук, змея, ящерица,
++    лягушка, жаба, скорпион, ворона, сороконожка, червь, слизень, кролик, белка; основа слова
++    считается engine/morph.word_stem — «крыса», «крысы», «крысой», «стая крыс» — одно и то же;
++  * minor_creature(entity) — существо (kind creature), в имени которого есть слово из списка;
++  * default_threat: мелкое существо без threat — minor (8 HP, Защита 10, 25 опыта), а не normal.
++    Большие звери (волк, медведь, тролль) — по-прежнему normal, threat от мастера важнее имени;
++  * WORLD_PROMPT: мастеру сказано, что мелкие звери и гоблины (крыса, мышь, гоблин, паук,
++    змея и подобные) — minor: 8 HP, Защита 10, 25 опыта.
++
++app.py: APP_REVISION = "world-alpha6.4.3".
++
++tests/test_alpha643_balance_long_play.py — новый файл, 10 тестов (14 subtests):
++
++  MinorCreatureThreatTest (8): крыса без threat — minor; регистр и словоформы — одно существо;
++    большие звери остаются normal; явный threat важнее имени; тариф minor (8 HP, 25 опыта);
++    удар по крысе даёт 8 HP и опыт minor; крыса без HP входит в бой как minor;
++    WORLD_PROMPT говорит мастеру о мелких животных.
++  LongPlayTest (2): сорок ходов подряд через HTTP-путь приложения и SQLite-сохранение — состояние
++    согласовано, повторный коммит не меняет ответ, ревизия растёт с 1 до 40, время идёт (восемь
++    часов ожидания плюс минуты на дорогу), размер состояния не растёт линейно (меньше 40000
++    символов, размах меньше 12000), сохранение перечитывается как есть, история — по две реплики
++    на ход; крыса встречает героя 1 уровня с 8 HP.
++
++README.txt и tests/test_readme_single.py: раздел дописан в единый README, тест-сторож
++ожидает 30 разделов и первую строку 6.4.3.
++
++Чего в патче нет
++----------------
++
++  * «мастеру обязательно актуальное состояние» — отдельный пункт, дороже и меняет протокол,
++    пойдёт после 6.3.8.
++
++Как это проверено
++-----------------
++
++    python3 -m pytest -q                                         # 1012 passed, 445 subtests
++    python3 -m pytest -q tests/test_alpha643_balance_long_play.py # 10 passed, 14 subtests
++    python3 -m tools.agent.invariants --paths engine app.py campaign.py
++
++Файлы, затронутые выпуском: engine/world.py, tests/test_alpha643_balance_long_play.py (новый),
++tests/test_readme_single.py, app.py (версия), README.txt.
++Дифф относительно alpha642 — рядом: alpha643-balance-long-play.patch.
++
++Как поставить
++-------------
++
++Заменить содержимое репозитория целиком (сохранив свои saves/ и .env) или поверх 6.4.2:
++
++    patch -p1 < alpha643-balance-long-play.patch
++    python3 -m pytest -q
++
++После деплоя в логах Railway: `[boot] app_revision=world-alpha6.4.3`.
++
++
+ ================================================================================
+ Alpha 6.4.2 — инвентарь/энциклопедия/NPC: списание использованного, локация и владелец, обратный выкуп, топор и щит; база оружия
+ ================================================================================
+@@ -247,8 +326,8 @@ app.py (версия), README.txt.
+ Что осталось из списка
+ -----------------------
+ 
+-  6.4.3 — баланс (крыса 21 HP против 14) и длинная партия на Railway;
+-  отдельно — «мастеру обязательно актуальное состояние» (дороже и меняет протокол).
++  отдельно — «мастеру обязательно актуальное состояние» (дороже и меняет протокол);
++  всё остальное из списка выпущено в 6.4.3.
+ 
+ Как поставить
+ -------------
+diff --git a/app.py b/app.py
+index fe11dd8..009d5ba 100644
+--- a/app.py
++++ b/app.py
+@@ -60,7 +60,7 @@ BASE_DIR = Path(__file__).resolve().parent
+ # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
+ # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
+ # меняется вместе с кодом, дата - нет, поэтому дата убрана.
+-APP_REVISION = "world-alpha6.4.2"
++APP_REVISION = "world-alpha6.4.3"
+ QWEN_SUMMARY_LIMIT = 480
+ QWEN_STATE_LIMIT = 1100
+ QWEN_STATE_SETUP_LIMIT = 2200
+diff --git a/engine/world.py b/engine/world.py
+index 55a1b08..c9b90b6 100644
+--- a/engine/world.py
++++ b/engine/world.py
+@@ -4,6 +4,7 @@ import json
+ from copy import deepcopy
+ from uuid import uuid4
+ 
++from engine.morph import word_stem
+ from engine.turn_protocol import evidence_ok
+ from engine.death import (ENTITY_DEAD_TEXT, ENTITY_DOWN_TEXT, TERMINAL_LIFE,
+                           entity_terminal, write_zero_state)
+@@ -13,6 +14,13 @@ KINDS = {'npc', 'creature', 'item', 'location', 'faction', 'ability', 'other'}
+ # civilian — мирный житель, не боец: тот, кому мастер не назначил класс угрозы (торговец, кузнец, крестьянин).
+ # За победу над ним платится 5 опыта, а не 50, как за бойца класса normal.
+ THREAT_HP = {'civilian': (6,10), 'minor': (4,12), 'normal': (13,30), 'dangerous': (31,65), 'elite': (66,130), 'legendary': (131,300)}
++# Мелкие существа без threat — minor (8 HP, Защита 10, 25 опыта), а не normal.
++# До 6.4.3 крыса без threat получала normal: 21 HP против 14 HP героя 1 уровня.
++# Слово сравнивается по основе (engine/morph): «крыса», «крысы», «крысой» — одно и то же.
++MINOR_CREATURE_WORDS = ('крыса', 'крысёнок', 'мышь', 'гоблин', 'паук', 'змея', 'ящерица',
++                        'лягушка', 'жаба', 'скорпион', 'ворона', 'сороконожка', 'червь',
++                        'слизень', 'кролик', 'белка')
++MINOR_CREATURE_STEMS = frozenset(word_stem(word) for word in MINOR_CREATURE_WORDS)
+ TEXT_FIELDS = {'description': 600, 'location': 180, 'status': 120, 'traits': 400, 'owner': 120}
+ # Владелец (owner) — кому принадлежит NPC, существо или предмет: «хозяин лавки», «служитель храма».
+ # Поле текстовое и принимается только с цитатой из подтверждённой реплики, как и остальные TEXT_FIELDS.
+@@ -179,18 +187,29 @@ def migrate_legacy_peaceful(entities):
+     return changed
+ 
+ 
++def minor_creature(entity):
++    """Мелкое существо (крыса, мышь, гоблин...): без threat это minor, а не normal."""
++    if not isinstance(entity, dict) or entity.get("kind") != "creature":
++        return False
++    return any(word_stem(word) in MINOR_CREATURE_STEMS
++               for word in re.findall(r"[а-я]+", key(entity.get("name"))))
++
++
+ def default_threat(entity):
+     """Класс угрозы тому, кому мастер его не назначил.
+ 
+     Мирный NPC (торговец, кузнец, крестьянин) — гражданский: 8 HP, Защита 10, 5 опыта за победу.
+-    Существо или тот, кто уже враждебен либо в бою, — normal, как раньше: засада и звери
+-    платят по боевой таблице, даже если threat не проставлен.
++    Мелкое существо (крыса, мышь, гоблин...) — minor: 8 HP, Защита 10, 25 опыта. Иначе существо
++    или тот, кто уже враждебен либо в бою, — normal, как раньше: засада и звери платят по
++    боевой таблице, даже если threat не проставлен. Класс, названный мастером, важнее.
+     """
+     threat = entity.get("threat")
+     if isinstance(threat, str) and threat in THREAT_HP:
+         return threat
+     if entity.get("kind") == "npc" and not hostile(entity):
+         return "civilian"
++    if minor_creature(entity):
++        return "minor"
+     return "normal"
+ 
+ 
+@@ -1126,5 +1145,5 @@ NPC_CONTINUITY_PROMPT = (
+ 
+ 
+ WORLD_PROMPT = '''
+-ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). Мирный NPC без threat (торговец, кузнец, крестьянин) считается civilian — не боец: 8 HP, Защита 10, 5 опыта за победу; враждебный NPC или существо без threat считаются normal. HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя, поэтому для тёзки всегда указывай role — без неё записи не различить. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
++ДИНАМИЧЕСКИЙ МИР. Не ограничивай фантазию каталогом. Вноси в энциклопедию каждого названного NPC, которого герой действительно встретил, включая нанимателя и получателя доставки в промежуточной сцене. Если герой за ход посетил несколько мест, укажи место каждой встречи и процитируй фразу с ним. Для NPC с одинаковым именем сохраняй их роль и не заменяй место встречи итоговой локацией героя. Для новых значимых существ, NPC, предметов, локаций, фракций и способностей верни world_entities: [{kind,name,description,location,traits,status,evidence}]. kind: npc, creature, item, location, faction, ability или other. Для боевого существа можешь при создании или при вступлении ранее мирного NPC в бой указать threat: minor, normal, dangerous, elite, legendary (относительная сила в мире, не подстраивай под героя). Мирный NPC без threat (торговец, кузнец, крестьянин) считается civilian — не боец: 8 HP, Защита 10, 5 опыта за победу; враждебный NPC без threat считается normal; существо без threat — normal, а мелкие звери и гоблины (крыса, мышь, гоблин, паук, змея и подобные) — minor: 8 HP, Защита 10, 25 опыта. HP вычисляет сервер в пределах диапазона силы, не возвращай hp/max_hp. Для разных одноимённых объектов передавай new_entity:true только при первом появлении, для обновления обязательно ID; одноимённые NPC могут иметь одинаковое имя, поэтому для тёзки всегда указывай role — без неё записи не различить. Для предмета с экипировкой передай mechanics:{slot:weapon,dice,element,stat} или {slot:armor,defense,dex_cap}. Для обновления существующей записи используй точный id из world_entities контекста, не меняй имя и вид напрямую. Если NPC назвал своё имя, обнови прежний id и укажи known_name, подтверждённое фразой evidence; не создавай дубль. Для локации указывай access: open, closed или restricted по фактическому доступу, отдельно от факта обнаружения. evidence — дословная фраза нового видимого повествования, не фантазия игрока и не пересказ. Не сохраняй неподтверждённые догадки как события. Не воскрешай побеждённых существ без особого сюжетного разрешения. Для новой проверки урона по зарегистрированному существу добавь в pending_check точный world_target_id и target (имя этого существа). Если существо впервые создаётся этим же ходом, вместо ID передай world_target: true и точное имя target. npc_rule_effect — уже вычисленный итог броска по существу, не пересчитывай его. Не объявляй окончательное убийство до разрешения броска. Новые необычные свойства допустимы как сюжетные факты, но не создают автоматическую игровую механику сами по себе.
+ '''
+diff --git a/tests/test_alpha643_balance_long_play.py b/tests/test_alpha643_balance_long_play.py
+new file mode 100644
+index 0000000..1ec3e52
+--- /dev/null
++++ b/tests/test_alpha643_balance_long_play.py
+@@ -0,0 +1,230 @@
++"""Alpha 6.4.3: баланс мелких существ и длинная партия (много ходов подряд).
++
++Баланс. Крыса без threat получала normal — 21 HP, Защита 12, 50 опыта — при 14 HP у героя
++1 уровня. Теперь мелкое существо без threat (крыса, мышь, гоблин, паук, змея...) — minor:
++8 HP, Защита 10, 25 опыта. Большие звери (волк, тролль) по-прежнему normal, а класс,
++названный мастером, важнее любого вывода из имени.
++
++Длинная партия. Сорок ходов подряд через настоящий HTTP-путь приложения (api_chat ->
++коммит в SQLite -> /api/parties): состояние остаётся согласованным, сохранение
++переживает перечитывание, размер состояния не растёт с каждым ходом.
++"""
++import importlib.util
++import json
++import os
++import sys
++import tempfile
++import types
++import unittest
++from contextlib import ExitStack
++from pathlib import Path
++from unittest.mock import patch
++from uuid import uuid4
++
++from engine.combat import VICTORY_XP, combat_turn
++from engine.turn_protocol import END, START
++from engine.world import THREAT_HP, combat_ready, default_threat, minor_creature
++
++LOCATION = "Амбар"
++
++
++def animal(name, **over):
++    entity = {"id": "rat1", "name": name, "kind": "creature", "location": LOCATION,
++              "status": "рычит", "life_state": "alive"}
++    entity.update(over)
++    return entity
++
++
++def hero(entities):
++    return {"name": "Лия", "hp": 14, "max_hp": 14, "xp": 0, "gold": 10, "silver": 0, "copper": 0,
++            "scene": {"location": LOCATION}, "stats": {"dex": 14, "int": 16},
++            "world_entities": entities}
++
++
++class MinorCreatureThreatTest(unittest.TestCase):
++    """Мелкое существо без threat — minor, а не normal."""
++
++    def test_rat_without_threat_is_minor(self):
++        self.assertEqual(default_threat(animal("Крыса")), "minor")
++
++    def test_case_and_inflections_are_the_same_creature(self):
++        for name in ("крысы", "Крысу", "крысой", "стая крыс", "Гигантская крыса",
++                     "Гоблин-разведчик", "гоблины", "мышь", "Паук"):
++            with self.subTest(name=name):
++                self.assertEqual(default_threat(animal(name)), "minor")
++        self.assertTrue(minor_creature(animal("Крыса")))
++        self.assertFalse(minor_creature(animal("Волк")))
++
++    def test_big_animals_stay_normal(self):
++        for name in ("Волк", "Медведь", "Тролль", "Наёмник", ""):
++            with self.subTest(name=name):
++                self.assertEqual(default_threat(animal(name)), "normal")
++
++    def test_explicit_threat_beats_the_name(self):
++        self.assertEqual(default_threat(animal("Крыса", threat="normal")), "normal")
++        self.assertEqual(default_threat(animal("Крыса", threat="dangerous")), "dangerous")
++
++    def test_minor_tariff_numbers(self):
++        self.assertEqual(sum(THREAT_HP["minor"]) // 2, 8)
++        self.assertEqual(VICTORY_XP["minor"], 25)
++        ready = animal("Крыса")
++        combat_ready(ready, default_threat(ready))
++        self.assertEqual((ready["threat"], ready["hp"], ready["max_hp"]), ("minor", 8, 8))
++
++    def test_attack_on_rat_gives_eight_hp_and_minor_xp(self):
++        entity = animal("Крыса", hp=1, max_hp=1)
++        out, _ = combat_turn(hero([entity]), "/attack", "Крыса", roller=lambda low, high: high)
++        struck = out["world_entities"][0]
++        self.assertEqual((struck["threat"], struck["hp"]), ("minor", 0))
++        self.assertEqual(out["xp"], VICTORY_XP["minor"])
++
++    def test_rat_without_hp_enters_combat_as_minor(self):
++        entity = animal("Крыса")
++        out, _ = combat_turn(hero([entity]), "/attack", "Крыса", roller=lambda low, high: high)
++        struck = out["world_entities"][0]
++        self.assertEqual((struck["threat"], struck["max_hp"]), ("minor", 8))
++        self.assertLessEqual(struck["hp"], struck["max_hp"])
++        self.assertLess(struck["max_hp"], hero([])["max_hp"])
++
++    def test_prompt_tells_the_master_about_minor_animals(self):
++        from engine.world import WORLD_PROMPT
++        self.assertIn("крыса, мышь, гоблин", WORLD_PROMPT)
++        self.assertIn("minor: 8 HP", WORLD_PROMPT)
++
++
++class LongPlayTest(unittest.TestCase):
++    """Сорок ходов подряд через HTTP-путь приложения и SQLite-сохранение."""
++
++    TURNS = 40
++    ROTATION = (
++        ("Осматриваю окрестности.", "Ты осматриваешь окрестности: всё спокойно."),
++        ("Иду по улице дальше.", "Ты идёшь по улице дальше."),
++        ("Прислушиваюсь к разговорам.", "Ты слышишь обычные разговоры горожан."),
++    )
++
++    @classmethod
++    def setUpClass(cls):
++        cls.temp = tempfile.TemporaryDirectory()
++        cls.stack = ExitStack()
++        cls.stack.enter_context(patch.dict(os.environ, {
++            "OPENAI_API_KEY": "test-only", "YANDEX_API_KEY": "",
++            "SAVES_DIR": cls.temp.name, "INLINE_STATE_ENABLED": "1",
++            "OPENAI_BASE_URL": "http://invalid.invalid",
++        }))
++        spec = importlib.util.spec_from_file_location(
++            "rpg_long_play_app", Path(__file__).resolve().parents[1] / "app.py")
++        mod = importlib.util.module_from_spec(spec)
++        sys.modules[spec.name] = mod
++        spec.loader.exec_module(mod)
++        cls.m = mod
++
++    @classmethod
++    def tearDownClass(cls):
++        cls.m._SUMMARY_EXECUTOR.shutdown(wait=True)
++        cls.stack.close()
++        cls.temp.cleanup()
++
++    def setUp(self):
++        self.m = type(self).m
++        self.owner = "owner"
++        self.party = uuid4().hex
++        self.m.PARTIES.create(self.owner, self.party, {
++            **self.m.DEFAULT_STATE, "name": "Лия", "race": "человек", "class": "воин",
++            "background": "Странница", "character_setup_pending": False,
++            "hp": 14, "max_hp": 14, "world_minute": 540,
++            "scene": {"location": "Рынок", "time": "День 1, 09:00", "participants": [],
++                      "goal": "", "situation": ""},
++            "world_entities": [{"id": "oren", "name": "Орен", "role": "торговец", "kind": "npc",
++                                "location": "Рынок"}],
++        }, [])
++        self.data = {"party_id": self.party, "request_id": uuid4().hex, "revision": 0,
++                     "action": {"content": self.ROTATION[0][0]}}
++
++    # --- тот же путь, которым играет браузер: stream_narration -> commit -----------------
++
++    def stream(self, wire):
++        class FakeStream:
++            def __init__(self, text):
++                self.text = text
++
++            def __iter__(self):
++                yield types.SimpleNamespace(usage=None, choices=[types.SimpleNamespace(
++                    finish_reason="stop", delta=types.SimpleNamespace(content=self.text))])
++
++            def close(self):
++                pass
++
++        streams = iter([FakeStream(wire)])
++        req = types.SimpleNamespace(get_json=lambda **kw: self.data, headers={}, cookies={})
++        with patch.multiple(self.m, request=req, _owner=lambda: self.owner,
++                            _check_presence=lambda *a, **kw: {"admitted": True},
++                            _finish_chat_presence=lambda *a: None,
++                            _start_stream=lambda *a, **kw: next(streams),
++                            Response=lambda value, **kw: value,
++                            stream_with_context=lambda value: value):
++            answer = self.m.api_chat()
++            return answer if isinstance(answer, str) else "".join(answer)
++
++    def commit(self):
++        with patch.multiple(self.m, _owner=lambda: self.owner,
++                            _snapshot_response=lambda x: x,
++                            _schedule_summary=lambda *a, **kw: None):
++            return self.m._commit_party_turn(self.data)
++
++    def script(self, index):
++        action, story = self.ROTATION[index % len(self.ROTATION)]
++        if index % 5 == 4:
++            story += " Проходит час."
++            return "Жду у прилавка.", story, {"elapsed": {"minutes": 60, "evidence": "Проходит час."}}
++        return action, story, {}
++
++    def test_long_party_keeps_state_and_saves_consistent(self):
++        sizes, minutes = [], []
++        for index in range(self.TURNS):
++            action, story, delta = self.script(index)
++            self.data.update(action={"content": action}, request_id=uuid4().hex)
++            answer = self.stream(story + START + json.dumps(delta, ensure_ascii=False) + END)
++            self.assertTrue(answer.endswith(self.m.TURN_COMPLETE), answer[-120:])
++            saved = self.commit()
++            self.assertEqual(saved, self.commit(), "повтор коммита не меняет ответ")
++            self.assertEqual(saved["revision"], index + 1)
++            self.data.update(revision=saved["revision"])
++            state = saved["state"]
++            self.assertTrue(0 <= state["hp"] <= state["max_hp"])
++            self.assertGreaterEqual(state["level"], 1)
++            self.assertEqual(state["name"], "Лия")
++            sizes.append(len(json.dumps(state, ensure_ascii=False)))
++            minutes.append(state["world_minute"])
++        # Время идёт: восемь часов ожидания за сорок ходов, плюс минуты на дорогу.
++        self.assertEqual(minutes[0], 540)
++        self.assertGreaterEqual(minutes[-1], 540 + 8 * 60)
++        self.assertLessEqual(minutes[-1], 540 + 8 * 60 + self.TURNS)
++        self.assertTrue(all(b >= a for a, b in zip(minutes, minutes[1:])))
++        # Размер состояния не растёт линейно: последние ходы не толще первых.
++        self.assertLess(max(sizes[self.TURNS // 2:]), 40000)
++        self.assertLess(max(sizes) - min(sizes), 12000)
++        # Сохранение перечитывается как есть, история — по две реплики на ход.
++        reloaded = self.m.PARTIES.get(self.owner, self.party)
++        self.assertEqual(reloaded["state"], state)
++        self.assertEqual(len(reloaded["messages"]), 2 * self.TURNS)
++        self.assertEqual(reloaded["revision"], self.TURNS)
++
++    def test_rat_meets_a_first_level_hero_at_eight_hp(self):
++        rat = {"kind": "creature", "name": "Крыса", "location": "Рынок", "status": "враждебна"}
++        story = "На прилавок выскакивает крыса."
++        self.data["action"] = {"content": "Бью крысу."}
++        self.stream(story + START + json.dumps(
++            {"world_entities": [{**rat, "evidence": "На прилавок выскакивает крыса."}]},
++            ensure_ascii=False) + END)
++        state = self.commit()["state"]
++        self.data.update(revision=1)
++        from engine.combat import combat_turn as engine_attack
++        out, _ = engine_attack(state, "/attack", "Крыса", roller=lambda low, high: high)
++        rat_out = next(e for e in out["world_entities"] if e.get("name") == "Крыса")
++        self.assertEqual(rat_out["threat"], "minor")
++        self.assertEqual(rat_out["max_hp"], 8)
++        self.assertLessEqual(rat_out["max_hp"], state["max_hp"] + 1)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_readme_single.py b/tests/test_readme_single.py
+index da7bad5..d44b2ab 100644
+--- a/tests/test_readme_single.py
++++ b/tests/test_readme_single.py
+@@ -1,7 +1,7 @@
+ """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
+ 
+ С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (27 разделов,
+-от 6.4.2 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
++от 6.4.3 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+ README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
+ правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
+ это документация подпапки агента, на неё ссылается workflow.
+@@ -34,8 +34,8 @@ class ReadmeSingleFile(unittest.TestCase):
+     def test_all_release_sections_are_here(self):
+         text = README.read_text(encoding="utf-8")
+         heads = SECTION.findall(text)
+-        self.assertGreaterEqual(len(heads), 29)
+-        self.assertTrue(heads[0].startswith("Alpha 6.4.2"))
++        self.assertGreaterEqual(len(heads), 30)
++        self.assertTrue(heads[0].startswith("Alpha 6.4.3"))
+         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
+ 
+     def test_agent_readme_is_not_a_release_note(self):
