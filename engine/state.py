@@ -21,6 +21,7 @@ from engine.story_mode import (
     SKIP_CHECK_COMMAND, extract_prompt as story_extract_prompt,
     is_free, normalize_story_mode, skippable_check,
 )
+from engine.content_mode import normalize_content_fields
 from engine.combat import (
     COMBAT_PROMPT, SHOT_EVENT, announced_advantage, attack_defense, attack_target,
     bind_ranged_weapon, bounded_int,
@@ -100,7 +101,11 @@ DEFAULT_STATE = {
     # Правило нуля хитов. Влияет только на переход при hp 0.
     "death_mode": "standard",
     # Режим истории: сколько кубиков в рассказе. Меняется только игроком отдельным запросом.
-    "story_mode": "standard"
+    "story_mode": "standard",
+    # Режим содержания: обычный или 18+. Поле сервера: модель его не меняет, включает
+    # игрок отдельным запросом и только по согласию (content_consent — запись согласия).
+    "content_mode": "standard",
+    "content_consent": None
 }
 
 # Основные поля листа и краткие условия текущих квестов для мастера.
@@ -977,6 +982,7 @@ def _normalize_merged(current, merged):
         merged["cover"] = "нет"
     merged["dc_modifier"] = int(merged.get("dc_modifier", 0) or 0)
     merged["story_mode"] = normalize_story_mode(merged.get("story_mode"))
+    merged.update(normalize_content_fields(merged))
     for f in ("race", "class", "background", "position", "cover", "weapon_in_hand"):
         if not isinstance(merged.get(f), str): merged[f] = current.get(f, DEFAULT_STATE[f])
     if not isinstance(merged.get("restrained"), bool): merged["restrained"] = bool(current.get("restrained", False))
@@ -1076,6 +1082,7 @@ def apply_state(messages, current_state, turn_id=None, result=None, *, inline_de
     current["abilities"] = normalize_abilities(current.get("abilities"))
     # Режим истории читается с листа каждым ходом: битое сохранённое значение приводим к виду.
     current["story_mode"] = normalize_story_mode(current.get("story_mode"))
+    current.update(normalize_content_fields(current))
     next_upgrade_level = _next_upgrade_level(current)
     last_index = len(messages) - 1
     last_reply = messages[-1] if messages and messages[-1].get("role") == "assistant" else None

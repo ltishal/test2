@@ -270,6 +270,8 @@
   }
   #character-builder textarea { resize: vertical; }
   .character-summary { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .character-consent { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; font-size: 13px; color: var(--text-primary); }
+  #character-builder .character-consent input { width: auto; flex: none; margin-top: 3px; }
   .character-footer { display: flex; justify-content: flex-end; gap: 8px; }
   .save-item { padding: 12px 14px; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 8px; cursor: pointer; font-size: 14px; }
   .save-item:active { background: #3a342f; }
@@ -579,7 +581,7 @@ const EMPTY_STATE = {
   position:"стоит", cover:"нет",
   weapon_in_hand:"", restrained:false,
   level_history:[], xp_event_ids:[], level_pending:0,
-  story_mode:"standard"
+  story_mode:"standard", content_mode:"standard", content_consent:null
 };
 
 const NOTE_TYPES = {
@@ -655,6 +657,18 @@ function storyModeLabel(mode) {
 function storyModeSummary(mode) {
   return (STORY_MODES.find(m => m.mode === mode) || STORY_MODES[0]).summary;
 }
+/* Режим содержания: обычный или 18+. Тот же список и текст дисклеймера, что в engine/content_mode.py. */
+const CONTENT_MODES = [
+  { mode:'standard', label:'Обычный', summary:'Сцены без смакования: жестокость и интим — намёком.' },
+  { mode:'mature',   label:'18+',     summary:'Жёстче: кровь, пытки, казни, брань; интим — романтика и накал чувств без откровенных описаний.' }
+];
+const CONTENT_DISCLAIMER = 'Режим 18+ делает сцены жёстче: жестокость и насилие — кровь, ранения, пытки, казни, брань; интимные сцены — романтика и накал чувств, без откровенных описаний: сцена закрывается на многоточии. Числа и правила мира не меняются. Секс с несовершеннолетними и сексуальное насилие не описываются ни в каком режиме. Включается только по согласию, выключается в любой момент в настройках партии.';
+function contentModeLabel(mode) {
+  return (CONTENT_MODES.find(m => m.mode === mode) || CONTENT_MODES[0]).label;
+}
+function contentModeSummary(mode) {
+  return (CONTENT_MODES.find(m => m.mode === mode) || CONTENT_MODES[0]).summary;
+}
 const CHARACTER_CUSTOM_KEY = 'rpg_character_options_v1';
 const CHARACTER_CUSTOM_ICON = '✦';
 const CHARACTER_CATEGORIES = [
@@ -703,6 +717,8 @@ function openCharacterBuilder(world = null) {
   let name = '';
   let scene = '';
   let storyMode = 'standard';
+  let contentMode = 'standard';
+  let contentConsent = false;
 
   document.getElementById('character-world').textContent =
     world ? world.name + ' · ' + world.desc : '';
@@ -730,6 +746,48 @@ function openCharacterBuilder(world = null) {
         document.getElementById('character-story-mode-summary').textContent = storyModeSummary(storyMode);
       };
     });
+  }
+
+  function contentModeButtons() {
+    return `<div class="character-fields">
+      <span id="character-content-mode-label">Содержание</span>
+      <div class="character-grid" role="group" aria-labelledby="character-content-mode-label">
+        ${CONTENT_MODES.map(m => `<button type="button" class="btn character-tile"
+          data-content-mode="${m.mode}" aria-pressed="${contentMode === m.mode}">
+          <span class="character-icon" aria-hidden="true">${m.mode === 'mature' ? '🔞' : '🛡'}</span>
+          <span>${esc(m.label)}</span>
+          <span class="character-check" aria-hidden="true">✓</span></button>`).join('')}
+      </div>
+      <p class="character-summary" id="character-content-mode-summary">${esc(contentModeSummary(contentMode))}</p>
+      <div id="character-content-disclaimer"${contentMode === 'mature' ? '' : ' hidden'}>
+        <p class="character-summary" role="note">${esc(CONTENT_DISCLAIMER)}</p>
+        <label class="character-consent">
+          <input type="checkbox" id="character-content-consent"${contentConsent ? ' checked' : ''}>
+          <span>Мне 18+, я понимаю, что будут жестокие и интимные сцены, и согласен(на) играть в этом режиме</span>
+        </label>
+        <p class="character-summary" id="character-content-consent-note" role="alert"></p>
+      </div>
+    </div>`;
+  }
+
+  function bindContentModeButtons() {
+    stepPanel.querySelectorAll('[data-content-mode]').forEach(button => {
+      button.onclick = () => {
+        contentMode = button.dataset.contentMode;
+        if (contentMode !== 'mature') contentConsent = false;
+        stepPanel.querySelectorAll('[data-content-mode]').forEach(b =>
+          b.setAttribute('aria-pressed', String(b.dataset.contentMode === contentMode)));
+        document.getElementById('character-content-mode-summary').textContent = contentModeSummary(contentMode);
+        document.getElementById('character-content-disclaimer').hidden = contentMode !== 'mature';
+        document.getElementById('character-content-consent').checked = contentConsent;
+        document.getElementById('character-content-consent-note').textContent = '';
+      };
+    });
+    const box = document.getElementById('character-content-consent');
+    box.onchange = () => {
+      contentConsent = box.checked;
+      if (contentConsent) document.getElementById('character-content-consent-note').textContent = '';
+    };
   }
 
   function selectOption(category, value) {
@@ -778,10 +836,12 @@ function openCharacterBuilder(world = null) {
           <label for="character-scene">Герой и завязка (необязательно)</label>
           <textarea id="character-scene" rows="4" maxlength="2000" placeholder="Например, я следопыт из горного клана и ищу пропавшего проводника.">${esc(scene)}</textarea>
         </div>
-        ${storyModeButtons()}`;
+        ${storyModeButtons()}
+        ${contentModeButtons()}`;
       document.getElementById('character-name').oninput = event => { name = event.target.value; };
       document.getElementById('character-scene').oninput = event => { scene = event.target.value; };
       bindStoryModeButtons();
+      bindContentModeButtons();
       return;
     }
 
@@ -838,10 +898,18 @@ function openCharacterBuilder(world = null) {
       goToStep(step + 1);
       return;
     }
+    if (contentMode === 'mature' && !contentConsent) {
+      document.getElementById('character-content-disclaimer').hidden = false;
+      document.getElementById('character-content-consent-note').textContent =
+        'Отметьте согласие, чтобы играть в режиме 18+, или выберите режим «Обычный».';
+      document.getElementById('character-content-consent').focus();
+      return;
+    }
     if (busy || draftTurn || !gameAccess
         || (messages.length && !confirm('Начать новую игру? Текущая партия останется в списке сохранений.'))) return;
     characterDialog.close();
-    startCharacterGame({name: name.trim(), ...choices, story_mode: storyMode}, world, scene.trim());
+    startCharacterGame({name: name.trim(), ...choices, story_mode: storyMode,
+      content_mode: contentMode, content_consent: contentMode === 'mature' && contentConsent}, world, scene.trim());
   };
   renderStep();
   characterDialog.showModal();
@@ -2061,6 +2129,12 @@ async function doSheet() {
       </select>
       <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;max-width:210px">${esc(storyModeSummary(state.story_mode || 'standard'))}</div>
     </span></div>
+    <div class="kv" style="align-items:flex-start"><span class="k">Содержание</span><span class="v" style="text-align:right">
+      <select id="contentModeSelect" onchange="setContentMode(this.value)" style="background:var(--bg-secondary,#1a1a1a);color:inherit;border:1px solid #444;border-radius:6px;padding:4px 6px;font-size:12px">
+        ${CONTENT_MODES.map(m => `<option value="${m.mode}"${m.mode === (state.content_mode || 'standard') ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}
+      </select>
+      <div style="font-size:11px;color:var(--text-secondary);margin-top:4px;max-width:210px">${esc(contentModeSummary(state.content_mode || 'standard'))}</div>
+    </span></div>
     <div class="kv"><span class="k">Монеты</span><span class="v">${formatCoins(state, true)}</span></div>
     <h3 style="margin-top:12px;font-size:15px">Характеристики</h3>
     <div class="stats-grid">${['str','dex','con','int','wis','cha'].map(k =>
@@ -2136,6 +2210,30 @@ async function setStoryMode(mode) {
     addMsg('system', 'Режим истории: ' + storyModeLabel(applied) + '. ' + storyModeSummary(applied));
   } catch (error) {
     addMsg('system', 'Не удалось сменить режим истории: ' + error.message);
+    renderStatus();
+  } finally { setTurnBusy(false); }
+}
+
+/* Режим содержания (обычный / 18+). Включение — только по согласию: дисклеймер показывается
+   ещё раз, и запрос уходит с consent: true. Выключение согласия не спрашивает. */
+async function setContentMode(mode) {
+  if (!state) return;
+  const wanted = mode === 'mature' ? 'mature' : 'standard';
+  if (busy || draftTurn) { alert('Сначала завершите текущий ход.'); renderStatus(); return; }
+  if (wanted === 'mature' && state.content_mode !== 'mature'
+      && !confirm(CONTENT_DISCLAIMER + '\n\nВключить режим 18+?')) { renderStatus(); return; }
+  setTurnBusy(true);
+  try {
+    if (!partyRef || partyRef.revision == null) await ensureParty();
+    const snapshot = await partyRequest('/api/parties/' + partyRef.id + '/content-mode', {
+      revision: partyRef.revision, mode: wanted, consent: wanted === 'mature',
+    });
+    useParty(snapshot);
+    renderStatus();
+    const applied = snapshot.state.content_mode;
+    addMsg('system', 'Содержание: ' + contentModeLabel(applied) + '. ' + contentModeSummary(applied));
+  } catch (error) {
+    addMsg('system', 'Не удалось сменить режим содержания: ' + error.message);
     renderStatus();
   } finally { setTurnBusy(false); }
 }

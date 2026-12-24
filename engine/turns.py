@@ -16,6 +16,7 @@ from engine.death import (CHOICE_PROMPT, DEATH_PROMPT, begin_choice,
 from engine.story_mode import (
     SKIP_CHECK_COMMAND, is_free, skip_narration, story_prompt,
 )
+from engine.content_mode import content_prompt
 from engine.clock import advance_action
 from engine.combat import (
     COMBAT_PROMPT, advance_combat_round, combat_action_resolved, combat_context,
@@ -576,7 +577,8 @@ def prepare_narration(messages, game_state, action, check, result, *,
         "content": (state_note + json.dumps(state_context, ensure_ascii=False) + length_note),
     }] + messages[-1:]
     inline_enabled = bool(party and not setup_turn and next_upgrade_level is None and inline_state_enabled)
-    messages[0]["content"] += NPC_CONTINUITY_PROMPT + story_prompt(game_state.get("story_mode"))
+    messages[0]["content"] += (NPC_CONTINUITY_PROMPT + story_prompt(game_state.get("story_mode"))
+                                   + content_prompt(game_state.get("content_mode")))
     if inline_enabled:
         messages[0]["content"] += ("\n\n" + PROTOCOL_PROMPT + STATE_EXTRACT_PROMPT + WORLD_PROMPT
                                      + EFFECT_PROMPT + COMBAT_PROMPT + DEATH_PROMPT + CHOICE_PROMPT

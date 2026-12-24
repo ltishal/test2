@@ -34,6 +34,9 @@ from engine.death import (choice_catalog, death_mode_catalog, normalize_choice,
                           normalize_death_mode)
 from engine.story_mode import (SKIP_CHECK_COMMAND, SKIP_CHECK_ERROR, is_free,
                                normalize_story_mode, skippable_check, story_mode_catalog)
+from engine.content_mode import (CONSENT_REQUIRED, CONSENT_VERSION, DISCLAIMER_TEXT, MATURE,
+                                 content_mode_catalog, normalize_content_fields,
+                                 normalize_content_mode)
 from engine.effects import control_restriction
 from engine.equipment import require_ammo
 from engine import repair
@@ -63,7 +66,7 @@ BASE_DIR = Path(__file__).resolve().parent
 # полгода носил метку 5.9.2, и в логе запуска, в smoke.py и в /api-ответе ревизия была
 # неверной - при этом ничего не падало, потому что метку никто не сверяет. Номер версии
 # меняется вместе с кодом, дата - нет, поэтому дата убрана.
-APP_REVISION = "world-alpha7.0.1"
+APP_REVISION = "world-alpha7.0.2"
 QWEN_SUMMARY_LIMIT = 480
 QWEN_STATE_LIMIT = 1100
 QWEN_STATE_SETUP_LIMIT = 2200
@@ -1173,7 +1176,10 @@ def api_parties():
             raise ValueError("Сохранение содержит недопустимые данные.")
         # Режим истории — поле сервера: даже в снимке при создании партии значение
         # приводится к известному (как в apply_state), а не сохраняется как прислано.
-        state = {**state, "story_mode": normalize_story_mode(state.get("story_mode"))}
+        # Режим содержания: 18+ в снимке засчитывается только с согласием — записью согласия
+        # (пересохранение) или галочкой из диалога создания (литерал true). Без согласия — обычный.
+        state = {**state, "story_mode": normalize_story_mode(state.get("story_mode")),
+                 **normalize_content_fields(state, accepted=state.get("content_consent") is True)}
         token = _owner_token() or secrets.token_urlsafe(32)
         owner = _owner(token)
         known = {item["id"] for item in PARTIES.list(owner)}
@@ -1253,6 +1259,27 @@ def api_party_story_mode(party_id):
 @app.route("/api/story-modes")
 def api_story_modes():
     return jsonify({"modes": story_mode_catalog(), "current": "standard"})
+
+
+@app.route("/api/parties/<party_id>/content-mode", methods=["POST"])
+def api_party_content_mode(party_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get("mode"), str):
+        return jsonify({"error": "Не указан режим содержания."}), 400
+    mode = normalize_content_mode(data.get("mode"))
+    consent = data.get("consent") is True
+    if mode == MATURE and not consent:
+        return jsonify({"error": CONSENT_REQUIRED, "code": "consent_required"}), 400
+    try:
+        return _snapshot_response(PARTIES.content_mode(_owner(), party_id, _revision(data), mode, consent))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/content-modes")
+def api_content_modes():
+    return jsonify({"modes": content_mode_catalog(), "disclaimer": DISCLAIMER_TEXT,
+                    "consent_version": CONSENT_VERSION, "current": "standard"})
 
 
 @app.route("/api/parties/<party_id>/death-choice", methods=["POST"])

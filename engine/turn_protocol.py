@@ -37,6 +37,8 @@ SERVER_OWNED = {
     'down', 'death_mode', 'deaths', 'rewinds', 'death_choice', 'checkpoint',
     # Режим истории — настройка рассказчика: её меняет игрок отдельным запросом, а не дельта.
     'story_mode',
+    # Режим содержания и запись согласия на него: включает только игрок отдельным запросом.
+    'content_mode', 'content_consent',
     'finished', 'fallen', 'character_setup_pending', 'last_state_event_id',
     # Репутацию считает engine/crime.py по свидетелям; мастер её не двигает.
     'reputation',

@@ -8,6 +8,7 @@ from time import time
 from engine.death import (END, NEW_LIFE, REWIND, REWIND_LIMIT,
                           REWIND_SILENCE, death_choice_pending, is_finished,
                           resolve, rewinds_left)
+from engine.content_mode import CONSENT_REQUIRED, MATURE, consent_record, normalize_content_mode
 
 
 class PartyMissing(Exception):
@@ -262,6 +263,28 @@ class PartyStore:
             if mode == "free":
                 # Свободный режим: бросков нет, ожидающая карточка проверки теряет смысл.
                 state["pending_check"] = None
+            db.execute("UPDATE party SET state=?,revision=revision+1,updated_at=? WHERE id=?",
+                       (_encode(state), time(), party_id))
+            return self._snapshot(db, self._party(db, owner, party_id))
+
+    def content_mode(self, owner, party_id, revision, mode, consent=False):
+        """Смена режима содержания: обычный или 18+.
+
+        18+ включается только с согласием в этом же запросе: запись согласия хранит редакцию
+        дисклеймера (CONSENT_VERSION), на которую согласился игрок. Выключение согласия не
+        требует. Как и режим истории — настройка листа, а не событие истории.
+        """
+        mode = normalize_content_mode(mode)
+        if mode == MATURE and not consent:
+            raise ValueError(CONSENT_REQUIRED)
+        with self._write() as db:
+            party = self._party(db, owner, party_id)
+            self._check_revision(party, revision)
+            if self._pending(db, party):
+                raise PartyConflict("Сначала завершите текущий ход.")
+            state = json.loads(party["state"])
+            state["content_mode"] = mode
+            state["content_consent"] = consent_record() if mode == MATURE else None
             db.execute("UPDATE party SET state=?,revision=revision+1,updated_at=? WHERE id=?",
                        (_encode(state), time(), party_id))
             return self._snapshot(db, self._party(db, owner, party_id))
