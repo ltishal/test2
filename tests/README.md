@@ -1,7 +1,7 @@
 # tests/ — индекс тестов
 
-Всё, что проверяет проект, лежит здесь: 59 файлов `test_*.py`, на Alpha 6.4.7 —
-1091 тест и 445 подтестов, около 13 секунд на прогон. Сеть и ключи не нужны:
+Всё, что проверяет проект, лежит здесь: 65 файлов `test_*.py`, на Alpha 7.0.2 —
+1228 тестов и 457 подтестов, около 16 секунд на прогон. Сеть и ключи не нужны:
 модель везде подменяется заглушкой, eval идёт с `--provider scripted`.
 
 ## Запуск
@@ -77,6 +77,12 @@
 | `test_alpha645_master_state.py` | 18 | Alpha 6.4.5: мастеру — актуальное состояние перед ответом |
 | `test_alpha646_observability.py` | 21 | Alpha 6.4.6: покрытие — журнал токенов и служебные маршруты без модели |
 | `test_alpha647_gunicorn_timeout.py` | 7 | Alpha 6.4.7: gunicorn — gthread и таймаут длиннее хода; голая команда, порт из PORT, живой прогон 2-секундного запроса |
+| `test_alpha648_enchant_dice.py` | 18 | Alpha 6.4.8: чары оружия — свой кубик урона к основному и сумма бросков |
+| `test_alpha650_story_mode.py` | 25 | Alpha 6.5.0: режимы истории — обычный, облегчённый и свободный; /skip-check и спасбросок без броска |
+| `test_alpha700_engine_brief.py` | 20 | Alpha 7.0.0: сводка хода — движок сам читает рассказ (время, урон, монеты); флаг ENGINE_BRIEF |
+| `test_alpha700_rules.py` | 12 | Alpha 7.0.0: числа мира в engine/rules.py и те же объекты в campaign и engine.combat |
+| `test_alpha701_passive_rules.py` | 21 | Alpha 7.0.1: способности классов по D&D 5e (PHB 2014) — Боевой стиль Воина, Защита без доспехов Монаха, мастерство только за владение |
+| `test_alpha702_content_mode.py` | 41 | Alpha 7.0.2: режим содержания 18+ — согласие с дисклеймером, редакция, запрет дельты, промпт |
 | `test_campaign.py` | 18 | campaign.py: проверки и кости, урон и лечение, отдых и траты, дыхание дракона |
 | `test_dynamic_world.py` | 15 | протокол динамического мира: границы чанков, битый/усечённый/null-ответ, защищённые поля |
 | `test_effects.py` | 13 | эффекты: урон и лечение без мутации, смерть не отменяется лечением, дубли и знаки hp |
@@ -95,24 +101,29 @@
     `test_alpha640_death_save_server.py`, `test_effects.py`;
   * инвентарь, экономика, ремёсла — `test_alpha4.py`, `test_alpha411.py`, `test_alpha412.py`,
     `test_alpha592_inventory_economy.py`, `test_alpha642_inventory_world.py`,
-    `test_alpha642_variants_shop.py`, `test_alpha644_armor_variants.py`;
+    `test_alpha642_variants_shop.py`, `test_alpha644_armor_variants.py`, `test_alpha648_enchant_dice.py`;
   * квесты, мир, NPC — `test_alpha41.py`, `test_alpha601_engine_first.py`, `test_campaign.py`,
     `test_dynamic_world.py`, `test_npc_identity.py`, `test_alpha641_quest_accept.py`;
   * состояние, ход, протокол — `test_alpha54_runtime.py`, `test_alpha594_per_field_delta.py`,
     `test_alpha595_nested_rejections.py`, `test_alpha596_repair.py`,
     `test_alpha597_inert_and_format.py`, `test_alpha598_parser_and_schema.py`,
     `test_alpha599_narration_kept.py`, `test_alpha633_state_fuzz.py`,
-    `test_alpha645_master_state.py`, `test_inline_integration.py`;
+    `test_alpha645_master_state.py`, `test_alpha650_story_mode.py`, `test_alpha700_engine_brief.py`,
+    `test_inline_integration.py`;
+  * классы и правила персонажа — `test_alpha700_rules.py`, `test_alpha701_passive_rules.py`;
   * сервер, доступ, партии, сохранения — `test_alpha53_provider.py`, `test_alpha633_access.py`,
     `test_alpha638_party_delete.py`, `test_alpha640_death_save_server.py`,
     `test_alpha646_observability.py`, `test_party_store.py`;
   * eval и его защита — `test_alpha53_eval.py`, `test_alpha593_eval_baseline.py`,
     `test_alpha632_eval_truncated.py`;
   * инфраструктура и мета-правила — `test_agent_tools.py`, `test_readme_single.py`,
-    `test_alpha633_inv6_guards.py`, `test_alpha636_workflows.py`, `test_alpha647_gunicorn_timeout.py`.
+    `test_alpha633_inv6_guards.py`, `test_alpha636_workflows.py`, `test_alpha647_gunicorn_timeout.py`;
+  * режим содержания 18+ — `test_alpha702_content_mode.py`.
 
 ## Как устроены отдельные файлы
 
+  * `test_alpha702_content_mode.py` — новый в 7.0.2: режим содержания 18+ — нормализация и
+    согласие (редакция дисклеймера), промпт рассказчика, запрет дельты, HTTP и разметка;
   * `test_alpha701_passive_rules.py` — новый в 7.0.1: пассивные способности классов и правило
     бонусов навыков сверены с D&D 5e (PHB 2014) — Ки = уровень, кара и канал со 2 ур.,
     2 ячейки у мага, 1 у колдуна на коротком отдыхе, мастерство только за владение;

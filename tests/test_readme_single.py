@@ -1,7 +1,7 @@
 """Один README: заметки о выпусках — только в README.txt, не россыпью файлов.
 
-С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (36 разделов,
-от 6.5.0 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
+С 2026-12-19 весь выпускной дневник сведён в корневой README.txt (39 разделов,
+от 7.0.2 до 5.9.0). Тест стережёт правило: в корне нет README-alpha*,
 README-FULL-PROJECT* и RELEASE-alpha*, а README.txt читается и содержит шапку,
 правило ведения и оглавление. tools/agent/README.md — не выпускная заметка,
 это документация подпапки агента, на неё ссылается workflow.
@@ -35,7 +35,7 @@ class ReadmeSingleFile(unittest.TestCase):
         text = README.read_text(encoding="utf-8")
         heads = SECTION.findall(text)
         self.assertGreaterEqual(len(heads), 30)
-        self.assertTrue(heads[0].startswith("Alpha 7.0.1"))
+        self.assertTrue(heads[0].startswith("Alpha 7.0.2"))
         self.assertTrue(heads[-1].startswith("Alpha 5.9.0"))
 
     def test_agent_readme_is_not_a_release_note(self):
